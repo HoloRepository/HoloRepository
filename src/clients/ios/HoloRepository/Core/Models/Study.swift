@@ -13,6 +13,24 @@ enum Modality: String, Codable, Hashable, Sendable {
     case ct
 }
 
+/// Where a clinician is in looking through a scan. Separate from the report's status:
+/// a reviewed scan can still have a report waiting for approval.
+enum StudyReviewStatus: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
+    case needsReview
+    case inReview
+    case reviewed
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .needsReview: "Needs review"
+        case .inReview: "In review"
+        case .reviewed: "Reviewed"
+        }
+    }
+}
+
 /// One imaging study (scan) for a patient. Every study has a 3D model (`StudyModel`).
 struct Study: Codable, Identifiable, Hashable, Sendable {
     let id: String
@@ -25,6 +43,10 @@ struct Study: Codable, Identifiable, Hashable, Sendable {
     let patientFriendlyName: String?
     /// One or two plain sentences for the patient app.
     let patientDescription: String?
+    /// Clinician review of the scan itself (not the report).
+    let reviewStatus: StudyReviewStatus
+    /// Lowercase region used for filtering, e.g. "abdomen", "chest".
+    let bodyRegion: String
 }
 
 // MARK: - Display helpers

@@ -36,7 +36,7 @@ struct DoctorTabView: View {
                 .tag(DoctorTab.patients)
 
             // The Imaging tab, shown as "Scans".
-            StudyListView(path: $imagingPath, model: patientsModel)
+            StudyListView(path: $imagingPath, model: patientsModel, home: homeModel)
                 .tabItem { Label("Scans", systemImage: "cube") }
                 .tag(DoctorTab.scans)
 
