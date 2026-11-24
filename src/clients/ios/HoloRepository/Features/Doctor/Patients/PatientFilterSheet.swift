@@ -11,7 +11,6 @@ import SwiftUI
 struct PatientFilterSheet: View {
     let onApply: (PatientFilterOptions) -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var options: PatientFilterOptions
     @State private var limitsExamDate: Bool
     @State private var examFrom: Date
@@ -27,58 +26,41 @@ struct PatientFilterSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle("Assigned to me", isOn: $options.assignedToMe)
-                } footer: {
-                    Text("Only patients you're the responsible clinician for.")
-                }
-
-                Section("Review status") {
-                    Picker("Review status", selection: $options.reviewStatus) {
-                        ForEach(PatientFilterOptions.ReviewStatus.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Section("Priority") {
-                    Picker("Priority", selection: $options.priority) {
-                        ForEach(PatientFilterOptions.Priority.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Section("Latest exam date") {
-                    Toggle("Limit by date", isOn: $limitsExamDate.animation())
-                    if limitsExamDate {
-                        DatePicker("From", selection: $examFrom, in: ...examTo, displayedComponents: .date)
-                        DatePicker("To", selection: $examTo, in: examFrom..., displayedComponents: .date)
-                    }
-                }
+        FilterSheet(title: "Filter patients") {
+            onApply(PatientFilterOptions())
+        } onApply: {
+            var applied = options
+            applied.examDateRange = limitsExamDate ? examFrom...max(examFrom, examTo) : nil
+            onApply(applied)
+        } content: {
+            Section {
+                Toggle("Assigned to me", isOn: $options.assignedToMe)
+            } footer: {
+                Text("Only patients you're the responsible clinician for.")
             }
-            .navigationTitle("Filter patients")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Clear") {
-                        onApply(PatientFilterOptions())
-                        dismiss()
-                    }
-                    .accessibilityLabel("Clear all filters")
+
+            Section("Review status") {
+                Picker("Review status", selection: $options.reviewStatus) {
+                    ForEach(PatientFilterOptions.ReviewStatus.allCases) { Text($0.title).tag($0) }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Apply") {
-                        var applied = options
-                        applied.examDateRange = limitsExamDate ? examFrom...max(examFrom, examTo) : nil
-                        onApply(applied)
-                        dismiss()
-                    }
-                    .accessibilityLabel("Apply filters")
+                .pickerStyle(.menu)
+            }
+
+            Section("Priority") {
+                Picker("Priority", selection: $options.priority) {
+                    ForEach(PatientFilterOptions.Priority.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section("Latest exam date") {
+                Toggle("Limit by date", isOn: $limitsExamDate.animation())
+                if limitsExamDate {
+                    DatePicker("From", selection: $examFrom, in: ...examTo, displayedComponents: .date)
+                    DatePicker("To", selection: $examTo, in: examFrom..., displayedComponents: .date)
                 }
             }
         }
-        .tint(Theme.doctorAccent)
     }
 }
 

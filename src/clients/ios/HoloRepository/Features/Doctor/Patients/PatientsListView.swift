@@ -52,13 +52,15 @@ struct PatientsListView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.m) {
-                    header(count: allItems.count)
-                    searchBar
+                    ListCountHeader(title: "Patients", count: allItems.count, noun: "patient")
+                    ListSearchField(text: $searchText, prompt: "Search name, patient ID or scan",
+                                    accessibilityLabel: "Search patients")
                     FilterChipBar(options: PatientQuickFilter.allCases, selection: $quickFilter, title: \.title) { filter in
                         let count = allItems.matching(filter).count
                         return "\(count) \(count == 1 ? "patient" : "patients")"
                     }
-                    filterAndSortRow
+                    FilterSortBar(activeFilterCount: options.activeCount, onFilter: { isShowingFilters = true },
+                                  sort: $sort, sortOptions: PatientSort.allCases, sortTitle: \.title)
 
                     if visible.isEmpty {
                         emptyState(hasPatients: !allItems.isEmpty)
@@ -86,86 +88,6 @@ struct PatientsListView: View {
             .navigationDestination(for: PatientsRoute.self) { route in
                 destination(for: route)
             }
-        }
-    }
-
-    // MARK: Header, search, filter and sort
-
-    private func header(count: Int) -> some View {
-        (Text("Patients").font(.title2.weight(.semibold))
-            + Text("  · \(count) \(count == 1 ? "patient" : "patients")")
-                .font(.subheadline)
-                .foregroundStyle(.secondary))
-            .padding(.top, Theme.Spacing.s)
-            .accessibilityLabel("Patients, \(count) \(count == 1 ? "patient" : "patients")")
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: Theme.Spacing.s) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            TextField("Search name, patient ID or scan", text: $searchText)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .accessibilityLabel("Search patients")
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, Theme.Spacing.m)
-        .frame(minHeight: 44)
-        .background(Theme.card, in: Capsule())
-        .overlay(Capsule().stroke(Theme.cardBorder, lineWidth: 1))
-    }
-
-    private var filterAndSortRow: some View {
-        HStack {
-            Button {
-                isShowingFilters = true
-            } label: {
-                HStack(spacing: Theme.Spacing.xs) {
-                    Label("Filter", systemImage: "line.3.horizontal.decrease")
-                    if options.activeCount > 0 {
-                        Text(options.activeCount, format: .number)
-                            .font(.caption.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.card)
-                            .padding(.horizontal, Theme.Spacing.s - 2)
-                            .padding(.vertical, 2)
-                            .background(Theme.doctorAccent, in: Capsule())
-                    }
-                }
-                .font(.subheadline.weight(.semibold))
-                .frame(minHeight: 44)
-            }
-            .accessibilityLabel(options.activeCount > 0 ? "Filter, \(options.activeCount) active" : "Filter")
-
-            Spacer(minLength: Theme.Spacing.m)
-
-            Menu {
-                Picker("Sort by", selection: $sort) {
-                    ForEach(PatientSort.allCases) { sort in
-                        Text(sort.title).tag(sort)
-                    }
-                }
-            } label: {
-                Label("Sort", systemImage: "arrow.up.arrow.down")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
-            }
-            .accessibilityLabel("Sort")
-            .accessibilityValue(sort.title)
         }
     }
 
