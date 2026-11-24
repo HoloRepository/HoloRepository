@@ -40,8 +40,11 @@ final class LocalReportStore: ReportStore {
             .appending(path: "report-changes.json")
     }
 
+    /// Mock reports with saved changes, then reports created on the device (e.g. new drafts).
     func allReports() -> [Report] {
-        baseReports.map { savedReports[$0.id] ?? $0 }
+        let baseIds = Set(baseReports.map(\.id))
+        let created = savedReports.values.filter { !baseIds.contains($0.id) }.sorted { $0.createdAt < $1.createdAt }
+        return baseReports.map { savedReports[$0.id] ?? $0 } + created
     }
 
     func save(_ report: Report) throws {

@@ -10,6 +10,8 @@ import SwiftUI
 /// Edits a report's findings and patient-friendly summary. Edited findings need review again until approved.
 struct ReportEditSheet: View {
     let report: Report
+    /// Shows the note that AI drafts come later (for empty drafts made with "Generate report").
+    var showsDraftNote = false
     /// Called with the edited finding texts (keyed by finding id) and patient summary.
     let onSave: ([String: String], String) -> Void
 
@@ -17,8 +19,9 @@ struct ReportEditSheet: View {
     @State private var findingTexts: [String: String]
     @State private var patientSummary: String
 
-    init(report: Report, onSave: @escaping ([String: String], String) -> Void) {
+    init(report: Report, showsDraftNote: Bool = false, onSave: @escaping ([String: String], String) -> Void) {
         self.report = report
+        self.showsDraftNote = showsDraftNote
         self.onSave = onSave
         _findingTexts = State(initialValue: Dictionary(uniqueKeysWithValues: report.findings.map { ($0.id, $0.text) }))
         _patientSummary = State(initialValue: report.patientSummary)
@@ -27,6 +30,13 @@ struct ReportEditSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if showsDraftNote {
+                    Section {
+                        Label("AI-generated drafts arrive in March.", systemImage: "info.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Section {
                     ForEach(Array(report.findings.enumerated()), id: \.element.id) { index, finding in
                         TextField("Finding \(index + 1)", text: binding(for: finding), axis: .vertical)

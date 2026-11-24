@@ -28,8 +28,17 @@ struct Patient: Codable, Identifiable, Hashable, Sendable {
     let authorisedDoctorIds: [String]
     /// Key conditions, as short plain-text lines.
     let conditions: [String]
-    /// Previous procedures, as short plain-text lines.
-    let previousProcedures: [String]
+    /// Previous procedures, newest first in the record screen.
+    let previousProcedures: [Procedure]
+    /// Short clinical summary written by the care team. Nil if none.
+    let clinicalSummary: String?
+}
+
+/// A previous procedure. Date and department are optional: show only what's recorded.
+struct Procedure: Codable, Hashable, Sendable {
+    let name: String
+    let date: Date?
+    let department: String?
 }
 
 // MARK: - Display helpers

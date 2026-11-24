@@ -98,9 +98,10 @@ extension MDTSession {
         return "\(start) – \(end)"
     }
 
-    /// "Urology · Room 4B" or "Respiratory · Online".
+    /// "Urology · Room 4B", "Respiratory · Online" or "Follow-up · Online".
     var detailText: String {
-        [specialty, location ?? "Online"].compactMap { $0 }.joined(separator: " · ")
+        let type = effectiveKind == .mdt ? nil : effectiveKind.displayName
+        return [type, specialty, location ?? "Online"].compactMap { $0 }.joined(separator: " · ")
     }
 
     func accessibilityText(at now: Date = .now) -> String {

@@ -31,7 +31,7 @@ struct DoctorTabView: View {
                 .tabItem { Label("Home", systemImage: "house") }
                 .tag(DoctorTab.home)
 
-            PatientsListView(path: $patientsPath, model: patientsModel)
+            PatientsListView(path: $patientsPath, model: patientsModel, home: homeModel)
                 .tabItem { Label("Patients", systemImage: "person.2") }
                 .tag(DoctorTab.patients)
 
@@ -54,10 +54,10 @@ struct DoctorTabView: View {
             let doctorId = appState.currentUser?.id
             if !patientsModel.hasLoaded {
                 patientsModel.load(from: appState.dataService, reportStore: appState.reportStore,
-                                   doctorId: doctorId)
+                                   noteStore: appState.noteStore, doctorId: doctorId)
             }
             if !homeModel.hasLoaded {
-                homeModel.load(from: appState.dataService, doctorId: doctorId)
+                homeModel.load(from: appState.dataService, meetingStore: appState.meetingStore, doctorId: doctorId)
             }
         }
     }

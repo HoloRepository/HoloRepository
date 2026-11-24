@@ -8,21 +8,6 @@
 import Foundation
 import Observation
 
-/// The two patient list filters.
-enum PatientFilter: String, CaseIterable, Identifiable, Hashable {
-    case assignedToMe
-    case allAuthorised
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .assignedToMe: "Assigned to me"
-        case .allAuthorised: "All authorised"
-        }
-    }
-}
-
 /// Clinical data for the doctor's Patients, Imaging and Reports tabs, loaded from `MockDataService`
 /// and the `ReportStore`. Holds only patients the signed-in doctor is authorised to see, and their records,
 /// so all three tabs share one authorisation check and see the same report approvals.
@@ -37,15 +22,20 @@ final class PatientsModel {
     private(set) var hasLoaded = false
 
     private var reportStore: (any ReportStore)?
+    private var noteStore: (any NoteStore)?
     private var studiesByPatient: [String: [Study]] = [:]
-    private var consultationsByPatient: [String: [MDTSession]] = [:]
+    private var appointmentsByPatient: [String: [Appointment]] = [:]
+    private var notesByPatient: [String: [ClinicalNote]] = [:]
     private var studyModelsByStudy: [String: StudyModel] = [:]
 
-    /// `reportStore` nil keeps report changes in memory (previews).
-    func load(from service: MockDataService, reportStore: (any ReportStore)? = nil, doctorId: String?) {
+    /// Store arguments that are nil keep changes in memory (previews).
+    func load(from service: MockDataService, reportStore: (any ReportStore)? = nil,
+              noteStore: (any NoteStore)? = nil, doctorId: String?) {
         self.doctorId = doctorId
         let reportStore = reportStore ?? LocalReportStore.inMemory(baseReports: service.reports)
         self.reportStore = reportStore
+        let noteStore = noteStore ?? LocalNoteStore.inMemory()
+        self.noteStore = noteStore
         // Authorisation is the first filter: nothing else in the tab can see other patients.
         patients = service.patients
             .filter { patient in doctorId.map { patient.authorisedDoctorIds.contains($0) } ?? false }
@@ -63,25 +53,13 @@ final class PatientsModel {
         allReports = reportStore.allReports()
             .filter { allowedIds.contains($0.patientId) }
             .sorted { $0.createdAt > $1.createdAt }
-        consultationsByPatient = Dictionary(grouping: service.mdtSessions.filter { allowedIds.contains($0.patientId) },
-                                            by: \.patientId)
-            .mapValues { $0.sorted { $0.startTime > $1.startTime } }
+        appointmentsByPatient = Dictionary(grouping: service.appointments.filter { allowedIds.contains($0.patientId) },
+                                           by: \.patientId)
+            .mapValues { $0.sorted { $0.date > $1.date } }
+        notesByPatient = Dictionary(grouping: noteStore.allNotes().filter { allowedIds.contains($0.patientId) },
+                                    by: \.patientId)
+            .mapValues { $0.sorted { $0.createdAt > $1.createdAt } }
         hasLoaded = true
-    }
-
-    /// Patients for the list, after the segmented filter and search (name or hospital number).
-    func patients(for filter: PatientFilter, matching query: String) -> [Patient] {
-        let filtered = switch filter {
-        case .assignedToMe: patients.filter { $0.assignedDoctorId != nil && $0.assignedDoctorId == doctorId }
-        case .allAuthorised: patients
-        }
-
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return filtered }
-        return filtered.filter {
-            $0.name.localizedCaseInsensitiveContains(trimmed)
-                || $0.hospitalNumber.localizedCaseInsensitiveContains(trimmed)
-        }
     }
 
     func patient(id: String) -> Patient? {
@@ -106,7 +84,39 @@ final class PatientsModel {
         allReports.first { $0.id == id }
     }
 
+    /// Newest first.
+    func appointments(for patientId: String) -> [Appointment] {
+        appointmentsByPatient[patientId] ?? []
+    }
+
+    /// Clinicians' notes, newest first.
+    func notes(for patientId: String) -> [ClinicalNote] {
+        notesByPatient[patientId] ?? []
+    }
+
+    /// Saves a note on an authorised patient.
+    func addNote(_ text: String, patientId: String, author: String, at date: Date = .now) throws {
+        guard patient(id: patientId) != nil else { return }
+        let note = ClinicalNote(id: "note-\(UUID().uuidString)", patientId: patientId, text: text,
+                                createdAt: date, author: author)
+        try noteStore?.save(note)
+        notesByPatient[patientId, default: []].insert(note, at: 0)
+    }
+
     // MARK: Report review
+
+    /// Creates an empty draft report (Requires review, no findings) for a study, to be written by the clinician.
+    /// No AI: AI-generated drafts arrive in March.
+    func createDraftReport(studyId: String, at date: Date = .now) throws -> Report? {
+        guard let study = study(id: studyId) else { return nil }
+        let report = Report(id: "r-draft-\(UUID().uuidString)", patientId: study.patientId, studyId: study.id,
+                            title: "\(study.shortName) report", summary: "Draft report, not yet written.",
+                            createdAt: date, verificationState: .requiresReview, approvedForPatient: false,
+                            findings: [], impression: "", recommendations: "", patientSummary: "",
+                            approvedBy: nil, approvedAt: nil)
+        try save(report)
+        return report
+    }
 
     /// Approves a report for the patient and saves it.
     func approveReport(id: String, by approver: String, at date: Date = .now) throws {
@@ -124,12 +134,9 @@ final class PatientsModel {
         try reportStore?.save(report)
         if let index = allReports.firstIndex(where: { $0.id == report.id }) {
             allReports[index] = report
+        } else {
+            allReports.insert(report, at: 0)
         }
-    }
-
-    /// Newest first, so upcoming meetings are above past ones.
-    func consultations(for patientId: String) -> [MDTSession] {
-        consultationsByPatient[patientId] ?? []
     }
 
     func study(id: String) -> Study? {

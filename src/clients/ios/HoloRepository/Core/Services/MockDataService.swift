@@ -12,8 +12,8 @@ import Foundation
 /// All names and numbers are fake. No network calls. A DaemonService with the same interface replaces this later.
 ///
 /// Notes on the data:
-/// - p-001 and p-002 are assigned to the demo doctor; p-003 is a colleague's patient the demo doctor may view.
-///   p-004 is not authorised for the demo doctor and must never appear in their app.
+/// - p-001, p-002, p-005, p-006 and p-008 are assigned to the demo doctor; p-003 and p-007 are a colleague's patients
+///   the demo doctor may view. p-004 and p-009 are not authorised for the demo doctor and must never appear in their app.
 /// - The active MDT session, upcoming MDTs, activity and notifications use relative dates
 ///   so the demo always shows a live session, future meetings and "2 h ago" style times.
 struct MockDataService: Sendable {
