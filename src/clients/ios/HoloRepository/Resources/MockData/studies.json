@@ -4,5 +4,17 @@
   { "id": "s-003", "patientId": "p-002", "modality": "ct", "bodyPart": "Chest",
     "date": "2026-11-03T09:00", "description": "CT chest, routine", "patientFriendlyName": "Scan of your chest", "patientDescription": "A CT scan of your chest. It shows your lungs, your heart and the blood vessels nearby." },
   { "id": "s-006", "patientId": "p-003", "modality": "ct", "bodyPart": "Chest",
-    "date": "2026-10-21T09:00", "description": "CT chest after fall", "patientFriendlyName": "Chest scan after your fall", "patientDescription": "A CT scan of your chest and ribs, taken after your fall." }
+    "date": "2026-10-21T09:00", "description": "CT chest after fall", "patientFriendlyName": "Chest scan after your fall", "patientDescription": "A CT scan of your chest and ribs, taken after your fall." },
+  { "id": "s-010", "patientId": "p-005", "modality": "ct", "bodyPart": "Abdomen",
+    "date": { "daysFromNow": -6, "time": "11:15" }, "description": "CT abdomen with contrast, kidney follow-up" },
+  { "id": "s-015", "patientId": "p-005", "modality": "ct", "bodyPart": "Abdomen",
+    "date": "2026-05-20T10:00", "description": "CT abdomen with contrast" },
+  { "id": "s-011", "patientId": "p-006", "modality": "ct", "bodyPart": "Chest",
+    "date": { "daysFromNow": -2, "time": "08:40" }, "description": "CT chest with contrast, suspected lung mass" },
+  { "id": "s-012", "patientId": "p-007", "modality": "ct", "bodyPart": "Abdomen",
+    "date": "2026-07-14T14:30", "description": "CT abdomen and pelvis, Crohn's review" },
+  { "id": "s-013", "patientId": "p-008", "modality": "ct", "bodyPart": "Chest",
+    "date": { "daysFromNow": -40, "time": "09:30" }, "description": "CT chest, post-treatment check" },
+  { "id": "s-014", "patientId": "p-009", "modality": "ct", "bodyPart": "Chest",
+    "date": { "daysFromNow": -3, "time": "16:00" }, "description": "CT pulmonary angiogram" }
 ]

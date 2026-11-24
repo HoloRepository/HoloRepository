@@ -364,42 +364,6 @@ struct PatientHomeView: View {
 
 // MARK: - Pieces
 
-/// A dark tile with a few dots in the study's structure colours, standing in for an image of the 3D model.
-/// Lesion pink is left out: it's reserved for the 3D view.
-private struct ScanThumbnail: View {
-    let studyModel: StudyModel
-    @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 72
-
-    private var colours: [String] {
-        let relevant = studyModel.structures.filter {
-            $0.group != .lesions && studyModel.relevantStructureIDs.contains($0.id)
-        }
-        let others = studyModel.structures.filter { $0.group != .lesions && !relevant.contains($0) }
-        return Array((relevant + others).prefix(4).map(\.colorHex))
-    }
-
-    var body: some View {
-        let dot = size / 5
-        RoundedRectangle(cornerRadius: Theme.Radius.button)
-            .fill(Theme.viewerBackground)
-            .frame(width: size, height: size)
-            .overlay {
-                Grid(horizontalSpacing: dot / 2, verticalSpacing: dot / 2) {
-                    ForEach(Array(stride(from: 0, to: colours.count, by: 2)), id: \.self) { start in
-                        GridRow {
-                            ForEach(colours[start..<min(start + 2, colours.count)], id: \.self) { hex in
-                                Circle()
-                                    .fill(Color(hex: hex))
-                                    .frame(width: dot, height: dot)
-                            }
-                        }
-                    }
-                }
-            }
-            .accessibilityHidden(true)
-    }
-}
-
 /// Date block, then who, when and what, then a chevron.
 private struct AppointmentRow: View {
     let appointment: Appointment

@@ -126,17 +126,33 @@ struct ColouredBadge: View {
     }
 }
 
-/// The four filter chips in a horizontally scrolling row. Selected chip in the doctor accent.
+/// The four task filter chips.
 struct TaskFilterBar: View {
     @Binding var selection: TaskFilter
     /// Task count per filter, for VoiceOver.
     let count: (TaskFilter) -> Int
 
     var body: some View {
+        FilterChipBar(options: TaskFilter.allCases, selection: $selection, title: \.title) { filter in
+            "\(count(filter)) \(count(filter) == 1 ? "task" : "tasks")"
+        }
+    }
+}
+
+/// Filter chips in a horizontally scrolling row. Selected chip in the doctor accent, others neutral.
+/// Chips never truncate at large text sizes: the row scrolls instead.
+struct FilterChipBar<Option: Hashable & Identifiable>: View {
+    let options: [Option]
+    @Binding var selection: Option
+    let title: (Option) -> String
+    /// Read after the title by VoiceOver, e.g. "3 tasks".
+    var accessibilityValue: (Option) -> String = { _ in "" }
+
+    var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Theme.Spacing.s) {
-                ForEach(TaskFilter.allCases) { filter in
-                    chip(filter)
+                ForEach(options) { option in
+                    chip(option)
                 }
             }
             .padding(.vertical, Theme.Spacing.xs)
@@ -145,23 +161,23 @@ struct TaskFilterBar: View {
         .scrollClipDisabled()
     }
 
-    private func chip(_ filter: TaskFilter) -> some View {
-        let isSelected = filter == selection
+    private func chip(_ option: Option) -> some View {
+        let isSelected = option == selection
         return Button {
-            selection = filter
+            selection = option
         } label: {
-            Text(filter.title)
+            Text(title(option))
                 .font(.subheadline.weight(isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Theme.doctorAccent : .primary)
                 .padding(.horizontal, Theme.Spacing.m)
                 .frame(minHeight: 44)
                 .background(isSelected ? Theme.doctorAccent.opacity(0.15) : Theme.card, in: Capsule())
                 .overlay(Capsule().stroke(isSelected ? Theme.doctorAccent : Theme.cardBorder, lineWidth: 1))
-                // Never truncate: the row scrolls instead.
                 .fixedSize()
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(filter.title), \(count(filter)) \(count(filter) == 1 ? "task" : "tasks")")
+        .accessibilityLabel(title(option))
+        .accessibilityValue(accessibilityValue(option))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

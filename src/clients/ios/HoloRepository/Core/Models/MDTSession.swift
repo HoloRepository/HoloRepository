@@ -15,6 +15,23 @@ enum MDTSessionStatus: String, Codable, Hashable, Sendable {
     case completed
 }
 
+/// The type of meeting. Nil in the data means an MDT.
+enum MDTSessionKind: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
+    case mdt
+    case followUp
+    case videoConsultation
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .mdt: "MDT"
+        case .followUp: "Follow-up"
+        case .videoConsultation: "Video consultation"
+        }
+    }
+}
+
 /// One case discussed in an MDT session: a patient and their CT study.
 struct MDTCase: Codable, Hashable, Sendable {
     let patientId: String
@@ -39,6 +56,15 @@ struct MDTSession: Codable, Identifiable, Hashable, Sendable {
     let participants: [String]?
     /// Cases to discuss. Nil means just `patientId`'s case.
     let cases: [MDTCase]?
+    /// Nil means an MDT.
+    var kind: MDTSessionKind? = nil
+
+    var effectiveKind: MDTSessionKind { kind ?? .mdt }
+
+    /// True if the patient is the main patient or one of the cases.
+    func involves(patientId: String) -> Bool {
+        self.patientId == patientId || (cases ?? []).contains { $0.patientId == patientId }
+    }
 }
 
 /// Status shown on screen, worked out from the session times.

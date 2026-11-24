@@ -16,5 +16,10 @@
     "reportId": null, "studyId": "s-006", "sessionId": "m-003", "verificationState": null },
   { "id": "t-006", "patientId": "p-001", "kind": "reviewScan", "title": "Review scan",
     "status": "completed", "priority": "normal", "dueDate": { "daysFromNow": -1, "time": "17:00" },
-    "reportId": null, "studyId": "s-001", "sessionId": null, "verificationState": null }
+    "reportId": null, "studyId": "s-001", "sessionId": null, "verificationState": null },
+  {"id": "t-007", "patientId": "p-005", "kind": "approveReport", "title": "Approve clinical report", "status": "notStarted", "priority": "normal", "dueDate": {"daysFromNow": 3, "time": "17:00"}, "reportId": "r-010", "studyId": "s-010", "sessionId": null, "verificationState": "requiresReview"},
+  {"id": "t-008", "patientId": "p-006", "kind": "reviewScan", "title": "Review scan", "status": "inProgress", "priority": "urgent", "dueDate": {"daysFromNow": 0, "time": "15:00"}, "reportId": null, "studyId": "s-011", "sessionId": null, "verificationState": null},
+  {"id": "t-009", "patientId": "p-006", "kind": "approveReport", "title": "Approve clinical report", "status": "notStarted", "priority": "urgent", "dueDate": {"daysFromNow": 1, "time": "12:00"}, "reportId": "r-011", "studyId": "s-011", "sessionId": null, "verificationState": "aiGenerated"},
+  {"id": "t-010", "patientId": "p-008", "kind": "reviewAnnotations", "title": "Review annotations", "status": "completed", "priority": "normal", "dueDate": {"daysFromNow": -20, "time": "17:00"}, "reportId": null, "studyId": "s-013", "sessionId": null, "verificationState": null},
+  {"id": "t-011", "patientId": "p-009", "kind": "reviewScan", "title": "Review scan", "status": "notStarted", "priority": "urgent", "dueDate": {"daysFromNow": 0, "time": "18:00"}, "reportId": null, "studyId": "s-014", "sessionId": null, "verificationState": null}
 ]

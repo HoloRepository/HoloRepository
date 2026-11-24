@@ -49,7 +49,8 @@ enum TaskFilter: String, CaseIterable, Identifiable, Hashable {
 final class DoctorHomeModel {
     /// Urgent first, then by due date.
     private(set) var tasks: [DoctorTask] = []
-    /// Not yet finished, soonest first. Use `activeSession(at:)` / `upcomingSessions(at:)`.
+    /// Every authorised session (mock data and ones scheduled in the app), soonest first, including past ones.
+    /// Use `activeSession(at:)` / `upcomingSessions(at:)` for what's coming.
     private(set) var sessions: [MDTSession] = []
     /// Newest first.
     private(set) var notifications: [AppNotification] = []
@@ -57,12 +58,17 @@ final class DoctorHomeModel {
 
     private var patientNames: [String: String] = [:]
     private var studies: [String: Study] = [:]
+    private var meetingStore: (any MeetingStore)?
 
     var unreadNotificationCount: Int {
         notifications.filter { !$0.isRead }.count
     }
 
-    func load(from service: MockDataService, doctorId: String?, now: Date = .now) {
+    /// `meetingStore` nil keeps scheduled meetings in memory (previews).
+    func load(from service: MockDataService, meetingStore: (any MeetingStore)? = nil,
+              doctorId: String?, now: Date = .now) {
+        let meetingStore = meetingStore ?? LocalMeetingStore.inMemory()
+        self.meetingStore = meetingStore
         // Authorisation first: nothing about other patients reaches Home.
         let patients = service.patients.filter { patient in
             doctorId.map { patient.authorisedDoctorIds.contains($0) } ?? false
@@ -78,8 +84,8 @@ final class DoctorHomeModel {
                 if lhs.isUrgent != rhs.isUrgent { return lhs.isUrgent }
                 return (lhs.dueDate ?? .distantFuture) < (rhs.dueDate ?? .distantFuture)
             }
-        sessions = service.mdtSessions
-            .filter { allowed.contains($0.patientId) && $0.liveStatus(at: now) != .completed }
+        sessions = (service.mdtSessions + meetingStore.scheduledSessions())
+            .filter { allowed.contains($0.patientId) }
             .sorted { $0.startTime < $1.startTime }
         notifications = service.notifications
             .filter { $0.patientId.map(allowed.contains) ?? true }
@@ -101,10 +107,23 @@ final class DoctorHomeModel {
             ?? sessions.first { $0.liveStatus(at: now) == .startingSoon }
     }
 
-    /// Scheduled sessions (not live or starting soon), soonest first.
+    /// Sessions still to come (not the active one), soonest first.
     func upcomingSessions(at now: Date = .now) -> [MDTSession] {
         let active = activeSession(at: now)?.id
         return sessions.filter { $0.id != active && $0.liveStatus(at: now) != .completed }
+    }
+
+    /// Every session involving the patient, newest first.
+    func sessions(for patientId: String) -> [MDTSession] {
+        sessions.filter { $0.involves(patientId: patientId) }.sorted { $0.startTime > $1.startTime }
+    }
+
+    /// Saves a meeting scheduled in the app. It then shows in Home, Video Meeting and the patient's history.
+    func schedule(_ session: MDTSession) throws {
+        guard patientNames[session.patientId] != nil else { return }
+        try meetingStore?.save(session)
+        sessions.append(session)
+        sessions.sort { $0.startTime < $1.startTime }
     }
 
     func session(id: String) -> MDTSession? {
