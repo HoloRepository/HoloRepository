@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
 
 import SimpleITK as sitk
-import torch
 
+from segmentation.devices import Device
 from segmentation.timing import StageTimer
 
 
@@ -10,8 +10,8 @@ class Engine(ABC):
     """A base segmentation model. Created and loaded once at startup, then runs every job."""
 
     @abstractmethod
-    def load(self, device: torch.device) -> None:
-        """Load the weights onto the device and warm up."""
+    def load(self, device: Device) -> None:
+        """Load the weights onto the device (from devices.setup) and warm up."""
 
     @abstractmethod
     def segment(self, ct: sitk.Image, timer: StageTimer) -> tuple[sitk.Image, dict[int, str]]:

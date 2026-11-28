@@ -3,14 +3,15 @@
 from abc import ABC, abstractmethod
 
 import SimpleITK as sitk
-import torch
+
+from segmentation.devices import Device
 
 
 class AddOn(ABC):
     """An optional refinement of the base label map. Prepared once at startup, its model loaded on each run."""
 
     @abstractmethod
-    def prepare(self, device: torch.device) -> bool:
+    def prepare(self, device: Device) -> bool:
         """Download the weights if missing and keep the device; False when unavailable (extra not installed)."""
 
     @abstractmethod
@@ -23,7 +24,7 @@ class AddOn(ABC):
 
 
 class KidneyAddOn(AddOn):
-    def prepare(self, device: torch.device) -> bool:
+    def prepare(self, device: Device) -> bool:
         raise NotImplementedError("Kidney add-on: step 6")
 
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
@@ -34,7 +35,7 @@ class KidneyAddOn(AddOn):
 
 
 class LiverAddOn(AddOn):
-    def prepare(self, device: torch.device) -> bool:
+    def prepare(self, device: Device) -> bool:
         raise NotImplementedError("Liver add-on: step 6")
 
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
