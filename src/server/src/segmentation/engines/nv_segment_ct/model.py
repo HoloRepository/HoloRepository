@@ -26,7 +26,7 @@ def build(weights: Path, device: Device) -> VISTA3D:
     return model.eval().to(device.device)
 
 
-def forward(model: VISTA3D, windows: torch.Tensor, coords: list[Sequence[slice]], device: Device) -> torch.Tensor:
+def forward(model: VISTA3D, windows: torch.Tensor, coords: Sequence[Sequence[slice]], device: Device) -> torch.Tensor:
     """Scores [n, 117, 128³] for windows [n, 1, 128³], called as MONAI's sliding window does.
 
     `coords`: each window's slices in the padded volume (with_coord=True).
@@ -34,14 +34,18 @@ def forward(model: VISTA3D, windows: torch.Tensor, coords: list[Sequence[slice]]
     classes = torch.tensor(EVERYTHING, device=device.device).unsqueeze(1)  # [117, 1]
     reduced = device.precision is not None
     with torch.inference_mode(), torch.autocast(device.type, dtype=device.precision, enabled=reduced):
-        return model(windows, patch_coords=coords, class_vector=classes, transpose=True)
+        return model(windows, patch_coords=list(coords), class_vector=classes, transpose=True)
 
 
-def warm_up(model: VISTA3D, device: Device) -> None:
-    """Run one dummy window, so the first job doesn't pay for kernel setup."""
+def warm_up(model: VISTA3D, device: Device) -> float | None:
+    """Run one dummy window, so the first job doesn't pay for kernel setup. Returns the GB one window needs (None
+    when it can't be measured: CPU)."""
+    device.reset_peak()
+    before = device.used_gb()
     window = torch.zeros(1, 1, WINDOW, WINDOW, WINDOW, device=device.device)
-    coords: list[Sequence[slice]] = [(slice(0, 1), slice(None), slice(0, WINDOW), slice(0, WINDOW), slice(0, WINDOW))]
+    coords = [(slice(0, 1), slice(None), slice(0, WINDOW), slice(0, WINDOW), slice(0, WINDOW))]
     scores = forward(model, window, coords, device)
     if scores.shape[1] != len(EVERYTHING):
         raise RuntimeError(f"NV-Segment-CT returned {scores.shape[1]} classes, expected {len(EVERYTHING)}")
-    device.sync()
+    peak, _ = device.peak_gb()  # syncs first
+    return None if peak is None or before is None else round(max(peak - before, 0.0), 2)

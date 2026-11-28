@@ -43,6 +43,14 @@ class Device:
             return round((torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()) / GB, 2)
         return None
 
+    def used_gb(self) -> float | None:
+        """Memory in use now (reserved on CUDA / XPU, the driver's on MPS); None on the CPU."""
+        if self.type in ("cuda", "xpu"):
+            return round(getattr(torch, self.type).memory_reserved(self.device) / GB, 2)
+        if self.type == "mps":
+            return round(torch.mps.driver_allocated_memory() / GB, 2)
+        return None
+
     def sync(self) -> None:
         """Wait for queued device work, so times and peaks are complete."""
         if self.type != "cpu":

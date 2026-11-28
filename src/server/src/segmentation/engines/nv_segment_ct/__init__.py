@@ -9,7 +9,7 @@ import torch
 from segmentation.devices import Device
 from segmentation.engines.base import Engine
 from segmentation.engines.nv_segment_ct import model
-from segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows
+from segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows, stream
 from segmentation.engines.nv_segment_ct.preprocess import preprocess
 from segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from segmentation.timing import StageTimer
@@ -23,6 +23,7 @@ class NVSegmentCT(Engine):
     def __init__(self) -> None:
         self.device: Device | None = None
         self.model: model.VISTA3D | None = None
+        self.window_gb: float | None = None  # memory one window needs, from warm-up
 
     def load(self, device: Device) -> None:
         start = time.perf_counter()
@@ -31,11 +32,11 @@ class NVSegmentCT(Engine):
             torch.backends.cudnn.benchmark = True  # fastest conv algorithms for the fixed window size
         self.model = model.build(weights, device)
         loaded = time.perf_counter()
-        model.warm_up(self.model, device)
+        self.window_gb = model.warm_up(self.model, device)
         self.device = device
         log.info(
-            "NV-Segment-CT loaded on %s in %.1f s, warm-up %.1f s",
-            device.device, loaded - start, time.perf_counter() - loaded,
+            "NV-Segment-CT loaded on %s in %.1f s, warm-up %.1f s, %s GB per window",
+            device.device, loaded - start, time.perf_counter() - loaded, self.window_gb,
         )  # fmt: skip
 
     def segment(self, ct: sitk.Image, timer: StageTimer) -> tuple[sitk.Image, dict[int, str]]:
@@ -43,9 +44,13 @@ class NVSegmentCT(Engine):
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
             prepared = preprocess(ct, self.device)
-        with timer("inference"):
-            padded, padding = pad(prepared.image)
-            rows = plan_rows(tuple(padded.shape[2:]))
+        padded, padding = pad(prepared.image)
+        x, y, z = padded.shape[2:]
+        rows = plan_rows((x, y, z))
+        for slab in stream(self.model, padded, padding, rows, self.device, self.window_gb, timer):  # times "inference"
+            with timer("mapping back"):
+                ...  # use slab.z and slab.scores (3.6)
+
         raise NotImplementedError("NV-Segment-CT segment: steps 3.4-3.6")
 
     def describe(self) -> dict:
