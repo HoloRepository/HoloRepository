@@ -6,17 +6,19 @@ import time
 import SimpleITK as sitk
 import torch
 
+from segmentation import labels
 from segmentation.devices import Device
 from segmentation.engines.base import Engine
 from segmentation.engines.nv_segment_ct import model
 from segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows, stream
+from segmentation.engines.nv_segment_ct.mapping import Choice, LabelMap
 from segmentation.engines.nv_segment_ct.preprocess import preprocess
 from segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from segmentation.timing import StageTimer
 
 log = logging.getLogger(__name__)
 
-LABEL_CHOICE = "original"  # labels chosen on the CT grid; "nvidia": on the 1.5 mm grid
+LABEL_CHOICE: Choice = "original"  # labels chosen on the CT grid; "nvidia": on the 1.5 mm grid
 
 
 class NVSegmentCT(Engine):
@@ -47,11 +49,14 @@ class NVSegmentCT(Engine):
         padded, padding = pad(prepared.image)
         x, y, z = padded.shape[2:]
         rows = plan_rows((x, y, z))
+        label_map = LabelMap(ct, prepared, self.device, LABEL_CHOICE)
         for slab in stream(self.model, padded, padding, rows, self.device, self.window_gb, timer):  # times "inference"
             with timer("mapping back"):
-                ...  # use slab.z and slab.scores (3.6)
-
-        raise NotImplementedError("NV-Segment-CT segment: steps 3.4-3.6")
+                label_map.add(slab)
+        with timer("mapping back"):
+            image = label_map.image()
+        names = {i: labels.name_of(i) for i in model.EVERYTHING}
+        return image, names
 
     def describe(self) -> dict:
         return {

@@ -69,12 +69,15 @@ def to_tensor(ct: sitk.Image) -> MetaTensor:
     """The CT as a [1, X, Y, Z] float32 MetaTensor with its RAS affine, as LoadImage would read it."""
     array = sitk.GetArrayFromImage(ct)  # [Z, Y, X]
     image = torch.from_numpy(array.transpose(2, 1, 0).astype("float32"))[None]  # [1, X, Y, Z]
+    return MetaTensor(image, affine=ct_affine(ct))
 
-    # As MONAI's ITKReader._get_affine.
+
+def ct_affine(ct: sitk.Image) -> torch.Tensor:
+    """The CT's voxel → RAS world affine (4 × 4 float64), as MONAI's ITKReader._get_affine builds it."""
     lps = np.eye(4)
     lps[:3, :3] = np.reshape(ct.GetDirection(), (3, 3)) @ np.diag(ct.GetSpacing())
     lps[:3, 3] = ct.GetOrigin()
-    return MetaTensor(image, affine=torch.from_numpy(orientation_ras_lps(lps)))
+    return torch.from_numpy(orientation_ras_lps(lps))
 
 
 def require_foreground(image: torch.Tensor) -> None:
