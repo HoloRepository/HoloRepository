@@ -9,13 +9,13 @@ import torch
 from segmentation.devices import Device
 from segmentation.engines.base import Engine
 from segmentation.engines.nv_segment_ct import model
+from segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows
 from segmentation.engines.nv_segment_ct.preprocess import preprocess
 from segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from segmentation.timing import StageTimer
 
 log = logging.getLogger(__name__)
 
-OVERLAP = 0.25  # the release's automatic mode (0.3 is for point clicks)
 LABEL_CHOICE = "original"  # labels chosen on the CT grid; "nvidia": on the 1.5 mm grid
 
 
@@ -42,7 +42,10 @@ class NVSegmentCT(Engine):
         if self.device is None or self.model is None:
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
-            preprocess(ct, self.device)
+            prepared = preprocess(ct, self.device)
+        with timer("inference"):
+            padded, padding = pad(prepared.image)
+            rows = plan_rows(tuple(padded.shape[2:]))
         raise NotImplementedError("NV-Segment-CT segment: steps 3.4-3.6")
 
     def describe(self) -> dict:
