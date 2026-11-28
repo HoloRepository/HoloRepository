@@ -1,4 +1,4 @@
-"""NV-Segment-CT engine (nvidia/NV-Segment-CT in MONAI's vista3d132). Loading done (3.2); segment from 3.3 on."""
+"""NV-Segment-CT engine (nvidia/NV-Segment-CT in MONAI's vista3d132). Loading (3.2) and preprocessing (3.3) done."""
 
 import logging
 import time
@@ -9,6 +9,7 @@ import torch
 from segmentation.devices import Device
 from segmentation.engines.base import Engine
 from segmentation.engines.nv_segment_ct import model
+from segmentation.engines.nv_segment_ct.preprocess import preprocess
 from segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from segmentation.timing import StageTimer
 
@@ -38,7 +39,11 @@ class NVSegmentCT(Engine):
         )  # fmt: skip
 
     def segment(self, ct: sitk.Image, timer: StageTimer) -> tuple[sitk.Image, dict[int, str]]:
-        raise NotImplementedError("NV-Segment-CT segment: step 3.3-3.6")
+        if self.device is None or self.model is None:
+            raise RuntimeError("NV-Segment-CT: call load() before segment()")
+        with timer("preprocessing"):
+            preprocess(ct, self.device)  # its result feeds inference (3.4-3.5)
+        raise NotImplementedError("NV-Segment-CT segment: steps 3.4-3.6")
 
     def describe(self) -> dict:
         return {
