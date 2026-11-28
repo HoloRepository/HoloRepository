@@ -1,0 +1,247 @@
+"""NV-Segment-CT engine without the real model: preprocessing, window plan, streaming and mapping back.
+
+Streaming and mapping run with a small window and 5 classes (patched), so MONAI's whole-volume references stay tiny.
+"""
+
+import dataclasses
+from itertools import pairwise
+
+import numpy as np
+import pytest
+import SimpleITK as sitk
+import torch
+import torch.nn.functional as F
+from monai.data.utils import dense_patch_slices
+from monai.inferers.utils import _get_scan_interval, sliding_window_inference
+from monai.transforms.compose import Compose
+from monai.transforms.io.array import LoadImage
+
+from segmentation import devices
+from segmentation.engines.nv_segment_ct import inference, mapping
+from segmentation.engines.nv_segment_ct.inference import Slab, pad, plan_rows, stream, windows_per_pass
+from segmentation.engines.nv_segment_ct.mapping import LabelMap, choose
+from segmentation.engines.nv_segment_ct.model import EVERYTHING
+from segmentation.engines.nv_segment_ct.preprocess import (
+    CROP_SCALE_ORIENT,
+    RESAMPLE_WITH_MONAI,
+    NoBodyError,
+    Prepared,
+    preprocess,
+    resample_on_device,
+    to_tensor,
+)
+from segmentation.timing import StageTimer
+
+CPU = devices.setup("cpu")
+TILTED = (np.array(sitk.VersorTransform((0.1, 0.2, 1.0), 0.3).GetMatrix()).reshape(3, 3) @ np.diag([1, -1, 1])).ravel()
+AXIAL = np.eye(3).ravel()
+
+
+def make_ct(direction=TILTED, radii=(40, 30, 25), size=(100, 90, 60), spacing=(0.8, 0.8, 2.5)) -> sitk.Image:
+    """An ellipsoid "body" at 40 HU in air, centred, on the given grid."""
+    z, y, x = np.mgrid[: size[2], : size[1], : size[0]]
+    centre = [n / 2 for n in size]
+    body = sum(((axis - c) / r) ** 2 for axis, c, r in zip((x, y, z), centre, radii, strict=True)) < 1
+    ct = sitk.GetImageFromArray(np.where(body, 40, -1000).astype(np.int16))
+    ct.SetSpacing(spacing)
+    ct.SetOrigin((-40.0, -36.0, 100.0))
+    ct.SetDirection(tuple(float(v) for v in direction))
+    return ct
+
+
+def body_mask(ct: sitk.Image) -> np.ndarray:
+    return sitk.GetArrayFromImage(ct) > 0  # [Z, Y, X]
+
+
+# ---------------------------------------------------------------- preprocessing
+
+
+@pytest.mark.parametrize("direction", [AXIAL, TILTED])
+def test_to_tensor_matches_load_image(tmp_path, direction):
+    ct = make_ct(direction)
+    sitk.WriteImage(ct, tmp_path / "ct.nii")
+    ours, monai = to_tensor(ct), LoadImage(image_only=True, ensure_channel_first=True)(tmp_path / "ct.nii")
+    assert torch.equal(ours.as_tensor(), monai.as_tensor().float())
+    assert torch.allclose(ours.affine, monai.affine.double(), atol=1e-6)  # NIfTI stores geometry as float32
+
+
+@pytest.mark.parametrize(
+    ("direction", "spacing"), [(AXIAL, (0.7, 0.8, 2.5)), (TILTED, (0.9, 1.1, 2.0)), (AXIAL, (1.5, 1.5, 1.5))]
+)
+def test_resampling_matches_spacing(direction, spacing):
+    image = to_tensor(make_ct(direction, spacing=spacing))
+    ours, monai = resample_on_device(image, CPU), RESAMPLE_WITH_MONAI(image)
+    assert ours.shape == monai.shape
+    assert torch.allclose(ours.affine, monai.affine)
+    assert torch.allclose(ours.as_tensor(), monai.as_tensor(), atol=0.05)  # HU, float32 vs MONAI's float64
+
+
+@pytest.mark.parametrize("grid_sample", [True, False])
+def test_preprocess_matches_release_chain(tmp_path, grid_sample):
+    """Axis-aligned scans match exactly (oblique ones may pick a grid up to a voxel apart: brief 3.3)."""
+    ct = make_ct(AXIAL)
+    sitk.WriteImage(ct, tmp_path / "ct.nii")
+    release = Compose([LoadImage(image_only=True, ensure_channel_first=True), RESAMPLE_WITH_MONAI, CROP_SCALE_ORIENT])
+    expected = release(tmp_path / "ct.nii")
+    prepared = preprocess(ct, dataclasses.replace(CPU, grid_sample=grid_sample))
+    assert prepared.image.shape == (1, *expected.shape)
+    assert torch.allclose(prepared.image[0], expected.as_tensor(), atol=1e-4)
+    assert torch.allclose(prepared.affine, expected.affine.double(), atol=1e-6)
+
+
+def test_scan_without_body_raises():
+    with pytest.raises(NoBodyError):
+        preprocess(make_ct(radii=(0.1, 0.1, 0.1)), CPU)
+
+
+# ---------------------------------------------------------------- window plan
+
+
+@pytest.mark.parametrize("shape", [(100, 130, 61), (128, 128, 128), (127, 300, 1), (200, 140, 300), (377, 377, 734)])
+def test_window_plan_matches_monai(shape):
+    image = torch.rand(1, 1, *shape)
+    padded, padding = pad(image)
+    diff = [max(128 - n, 0) for n in shape]
+    expected = F.pad(image, [a for d in reversed(diff) for a in (d // 2, d - d // 2)], mode="replicate")  # MONAI's
+    assert torch.equal(padded, expected)
+    assert all(before + after == d for (before, after), d in zip(padding, diff, strict=True))
+
+    size = padded.shape[2:]
+    monai = dense_patch_slices(size, (128,) * 3, _get_scan_interval(size, (128,) * 3, 3, (0.25,) * 3))
+    rows = plan_rows(size)
+    assert [r.z_start for r in rows] == sorted({int(w[2].start) for w in monai})
+    assert all(w[2].start == r.z_start for r in rows for w in r.windows)
+    flat = [tuple((s.start, s.stop) for s in w) for r in rows for w in r.windows]
+    assert sorted(flat) == sorted(tuple((int(s.start), int(s.stop)) for s in w) for w in monai)
+
+
+@pytest.mark.parametrize(
+    ("free", "window", "expected"), [(None, None, 1), (7, 4.3, 1), (11.8, 4.3, 2), (30, 4.3, 4), (0.5, 4.3, 1)]
+)
+def test_windows_per_pass(free, window, expected):
+    assert windows_per_pass(free, window) == expected
+
+
+# ---------------------------------------------------------------- streaming and mapping (small window, 5 classes)
+
+SMALL = 16
+CLASSES = EVERYTHING[:5]
+
+
+@pytest.fixture
+def small(monkeypatch):
+    monkeypatch.setattr(inference, "WINDOW", SMALL)
+    monkeypatch.setattr(inference, "EVERYTHING", CLASSES)
+    monkeypatch.setattr(mapping, "EVERYTHING", CLASSES)
+
+
+class Fake(torch.nn.Module):
+    """5 channels from the voxel values and each window's position, so a misplaced window changes the result."""
+
+    def forward(self, x, patch_coords, class_vector=None, transpose=True):
+        k = torch.arange(1, len(CLASSES) + 1, dtype=x.dtype).view(1, -1, 1, 1, 1)
+        where = torch.tensor([c[4].start + 3 * c[3].start + 7 * c[2].start for c in patch_coords], dtype=x.dtype)
+        return torch.sin(x * 7 + k) + k * x + where.view(-1, 1, 1, 1, 1) / 1000
+
+
+@pytest.mark.parametrize("shape", [(10, 20, 50), (16, 16, 16), (33, 17, 45)])
+@pytest.mark.parametrize("per_pass", [1, 4])
+def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: per_pass)
+    image = torch.rand(1, 1, *shape)
+    padded, padding = pad(image)
+    slabs = list(stream(Fake(), padded, padding, plan_rows(padded.shape[2:]), CPU, None, StageTimer()))
+
+    assert slabs[0].z.start == 0 and slabs[-1].z.stop == shape[2]
+    assert all(a.z.stop == b.z.start for a, b in pairwise(slabs))  # contiguous, no gaps
+    ours = torch.cat([s.scores for s in slabs], dim=-1)
+    whole = sliding_window_inference(
+        image, SMALL, 4, lambda x, patch_coords: Fake()(x, patch_coords),
+        overlap=0.25, mode="constant", padding_mode="replicate", with_coord=True,
+    )[0]  # fmt: skip
+    assert torch.allclose(ours, whole, atol=1e-5)
+    assert torch.equal(choose(ours), choose(whole))
+
+
+def test_label_rule():
+    scores = torch.full((5, 4), -1.0)
+    scores[:, 1] = torch.tensor([0.1, 0.5, 0.2, -2.0, 0.0])  # best: channel 1
+    scores[:, 2] = torch.tensor([0.3, 0.3, 0.0, 0.0, 0.0])  # tie: argmax keeps the first
+    scores[:, 3] = 0.0  # all ≤ 0: background
+    assert choose(scores).tolist() == [0, EVERYTHING[1], EVERYTHING[0], 0]
+
+
+def tilted_prepared(shape=(14, 12, 20)) -> tuple[sitk.Image, Prepared, torch.Tensor]:
+    """A small tilted CT, a model grid covering part of it, and smooth random scores on that grid."""
+    ct = make_ct(TILTED, size=(24, 20, 16), spacing=(1.0, 1.1, 2.0))
+    affine = torch.eye(4, dtype=torch.float64)
+    affine[:3, :3] = torch.diag(torch.tensor([1.5, 1.5, 1.5], dtype=torch.float64))
+    affine[:3, 3] = torch.tensor([30.0, 25.0, 95.0], dtype=torch.float64)
+    torch.manual_seed(0)
+    scores = F.interpolate(torch.randn(1, len(CLASSES), 4, 4, 4), size=shape, mode="trilinear")[0]
+    return ct, Prepared(image=torch.zeros(1, 1, *shape), affine=affine), scores
+
+
+@pytest.mark.parametrize("cuts", [[20], [7, 13, 20], [1, 2, 19, 20]])
+def test_original_in_streaming_equals_whole_volume(small, cuts):
+    ct, prepared, scores = tilted_prepared()
+    label_map = LabelMap(ct, prepared, CPU, "original")
+    start = 0
+    for stop in cuts:
+        label_map.add(Slab(z=slice(start, stop), scores=scores[..., start:stop].clone()))
+        start = stop
+
+    ijk = torch.stack(torch.meshgrid(*[torch.arange(n) for n in ct.GetSize()], indexing="ij"), -1).reshape(-1, 3)
+    xyz = label_map._to_model(ijk)
+    inside = ((xyz >= -0.5) & (xyz < torch.tensor(scores.shape[1:]) - 0.5)).all(-1)
+    expected = torch.zeros(len(ijk), dtype=torch.uint8)
+    expected[inside] = choose(mapping._interpolate(scores, xyz[inside]))
+    assert 0 < inside.sum() < len(ijk)  # part of the CT is outside the grid
+    assert torch.equal(label_map.labels.reshape(-1), expected)
+
+
+@pytest.mark.parametrize("choice", ["original", "nvidia"])
+def test_mapping_back_on_oblique_ct(small, choice):
+    """The body comes back in place for both label choices; outside the cropped box stays 0; CT geometry kept."""
+    ct = make_ct(TILTED, radii=(30, 25, 15))
+    prepared = preprocess(ct, CPU)
+    scores = torch.full((len(CLASSES), *prepared.image.shape[2:]), -1.0)
+    scores[0] = prepared.image[0, 0] - 0.25  # positive inside the body: halfway between air (0) and 40 HU (0.50)
+    label_map = LabelMap(ct, prepared, CPU, choice)
+    cuts = list(range(0, scores.shape[-1], 7)) + [scores.shape[-1]]
+    for start, stop in pairwise(cuts):
+        label_map.add(Slab(z=slice(start, stop), scores=scores[..., start:stop].clone()))
+    out = label_map.image()
+
+    assert (out.GetSize(), out.GetSpacing(), out.GetOrigin()) == (ct.GetSize(), ct.GetSpacing(), ct.GetOrigin())
+    assert np.allclose(out.GetDirection(), ct.GetDirection())
+    labelled, body = sitk.GetArrayFromImage(out) == EVERYTHING[0], body_mask(ct)
+    assert 2 * (labelled & body).sum() / (labelled.sum() + body.sum()) > 0.95
+
+    # Every score positive: the whole cropped box is labelled, the far corners (outside it) stay 0.
+    scores[:] = 1.0
+    label_map = LabelMap(ct, prepared, CPU, choice)
+    label_map.add(Slab(z=slice(0, scores.shape[-1]), scores=scores))
+    everything = sitk.GetArrayFromImage(label_map.image())
+    assert everything[body_mask(ct)].min() > 0
+    assert everything[0, 0, 0] == everything[-1, -1, -1] == 0
+
+
+# ---------------------------------------------------------------- real model (opt-in)
+
+
+@pytest.mark.slow
+def test_segment_end_to_end():
+    from segmentation.engines import ENGINES
+
+    device = devices.setup()
+    engine = ENGINES["nv-segment-ct"]()
+    engine.load(device)
+    ct = make_ct(AXIAL, radii=(110, 90, 60), size=(256, 256, 120), spacing=(1.2, 1.2, 2.5))
+    timer = StageTimer(device)
+    labels, names = engine.segment(ct, timer)
+
+    assert (labels.GetSize(), labels.GetSpacing(), labels.GetOrigin()) == (ct.GetSize(), ct.GetSpacing(), ct.GetOrigin())
+    assert labels.GetPixelIDValue() == sitk.sitkUInt16
+    assert set(names) == set(EVERYTHING)
+    assert {"preprocessing", "inference", "mapping back"} <= set(timer.report()["stages"])
