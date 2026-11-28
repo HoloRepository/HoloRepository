@@ -1,7 +1,4 @@
-"""The compute device: detected once at startup (CUDA → XPU → MPS → CPU), shared by the engine and the add-ons.
-
-No override setting (decided 2026-11-28): the server always detects; tools pass their own `--device` to `setup`.
-"""
+"""The compute device, detected once at startup (CUDA → XPU → MPS → CPU) and shared by the engine and add-ons."""
 
 import ctypes
 import logging
@@ -17,28 +14,28 @@ import torch.nn.functional as F
 log = logging.getLogger(__name__)
 
 GB = 1024**3
-ORDER = ("cuda", "xpu", "mps")  # the CPU when none of these is available
-# Autocast dtype per device type; None = plain fp32, no autocast. XPU and MPS stay fp32 until step 4 decides.
+ORDER = ("cuda", "xpu", "mps")  # else the CPU
+# Autocast dtype per device type; None = plain fp32. XPU and MPS: fp32 until step 4 picks.
 PRECISION: dict[str, torch.dtype | None] = {"cuda": torch.float16, "xpu": None, "mps": None, "cpu": None}
 
 
 @dataclass(frozen=True)
 class Device:
-    """One device and how to use it. Build with `setup`; per job: reset_peak → work → peak_gb."""
+    """A device and how to use it. Per job: reset_peak → work → peak_gb."""
 
     device: torch.device
     name: str
     total_gb: float | None
     precision: torch.dtype | None
-    grid_sample: bool  # 3D grid_sample usable here; if not, resampling runs on the CPU (step 3.3)
+    grid_sample: bool  # False: resample on the CPU instead
 
     @property
     def type(self) -> str:
-        """"cuda", "xpu", "mps" or "cpu": also the device_type torch.autocast expects."""
+        """"cuda", "xpu", "mps" or "cpu", as torch.autocast expects."""
         return self.device.type
 
     def free_gb(self) -> float | None:
-        """Free memory now (read it after the model is loaded). None on the CPU."""
+        """Free memory now; None on the CPU."""
         if self.type in ("cuda", "xpu"):
             free, _ = getattr(torch, self.type).mem_get_info(self.device)
             return round(free / GB, 2)
@@ -47,7 +44,7 @@ class Device:
         return None
 
     def sync(self) -> None:
-        """Wait for queued device work; call before reading times or peaks."""
+        """Wait for queued device work, so times and peaks are complete."""
         if self.type != "cpu":
             getattr(torch, self.type).synchronize()
 
@@ -58,11 +55,11 @@ class Device:
             torch.mps.empty_cache()
 
     def peak_gb(self) -> tuple[float | None, str]:
-        """Peak device memory since reset_peak, with a label saying what kind of figure it is."""
+        """Peak memory since reset_peak, and what kind of figure it is."""
         self.sync()
         if self.type in ("cuda", "xpu"):
             return round(getattr(torch, self.type).max_memory_reserved(self.device) / GB, 2), "peak reserved"
-        if self.type == "mps":  # no peak counter on MPS (decided 2026-11-28)
+        if self.type == "mps":  # MPS has no peak counter
             return round(torch.mps.driver_allocated_memory() / GB, 2), "in use after the job, not a true peak"
         return None, "not measured on the CPU"
 
@@ -78,16 +75,16 @@ class Device:
 
 
 def detect() -> torch.device:
-    """The first available device in the plan's order."""
+    """The first available device in ORDER, else the CPU."""
     for kind in ORDER:
-        backend = torch.backends.mps if kind == "mps" else getattr(torch, kind, None)  # torch.xpu may be missing
+        backend = torch.backends.mps if kind == "mps" else getattr(torch, kind, None)  # some builds lack torch.xpu
         if backend is not None and backend.is_available():
             return torch.device(kind)
     return torch.device("cpu")
 
 
 def setup(device: torch.device | str | None = None) -> Device:
-    """Describe the given device, or the detected one, and log it once."""
+    """Describe and log the given device (a tool's --device) or the detected one."""
     device = torch.device(device) if device is not None else detect()
     name, total = _name_and_total(device)
     result = Device(device, name, total, PRECISION[device.type], _grid_sample_works(device))
@@ -104,13 +101,13 @@ def _name_and_total(device: torch.device) -> tuple[str, float | None]:
     if device.type in ("cuda", "xpu"):
         props = getattr(torch, device.type).get_device_properties(device)
         return props.name, round(props.total_memory / GB, 2)
-    if device.type == "mps":  # memory shared with system RAM; this is what Metal lets one process use
+    if device.type == "mps":  # shared RAM: what Metal allows one process
         return _cpu_name(), round(torch.mps.recommended_max_memory() / GB, 2)
     return _cpu_name(), _system_ram_gb()
 
 
 def _cpu_name() -> str:
-    if sys.platform == "darwin":  # e.g. "Apple M4"; platform.processor() only says "arm"
+    if sys.platform == "darwin":  # "Apple M4"; platform.processor() only says "arm"
         out = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True, check=False)
         if out.stdout.strip():
             return out.stdout.strip()
@@ -135,19 +132,19 @@ def _system_ram_gb() -> float | None:
 
 
 def _grid_sample_works(device: torch.device) -> bool:
-    """A tiny float32 3D grid_sample on the device matches the CPU (points outside the volume included)."""
+    """Whether a tiny float32 3D grid_sample on the device matches the CPU's."""
     if device.type == "cpu":
         return True
     gen = torch.Generator().manual_seed(0)
     image = torch.rand(1, 2, 10, 9, 8, generator=gen)
-    grid = torch.rand(1, 6, 5, 4, 3, generator=gen) * 2.2 - 1.1  # some points outside, to exercise border padding
+    grid = torch.rand(1, 6, 5, 4, 3, generator=gen) * 2.2 - 1.1  # some points outside: tests border padding
 
     def sample(img: torch.Tensor, grd: torch.Tensor) -> torch.Tensor:
         return F.grid_sample(img, grd, mode="bilinear", padding_mode="border", align_corners=False)
 
     try:
         diff = (sample(image.to(device), grid.to(device)).cpu() - sample(image, grid)).abs().max().item()
-    except RuntimeError as error:  # an unsupported op (NotImplementedError is a RuntimeError) or a driver error
+    except RuntimeError as error:  # unsupported op or driver error
         log.warning("3D grid_sample fails on %s (%s); resampling will run on the CPU", device, error)
         return False
     if diff > 1e-4:

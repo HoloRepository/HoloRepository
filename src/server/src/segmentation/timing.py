@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 
 class StageTimer:
-    """Seconds per stage of one job; the engine and the pipeline share it: with timer("inference"): ..."""
+    """Seconds per stage of one job: `with timer("inference"): ...`. Repeated stages add up."""
 
     def __init__(self) -> None:
         self.seconds: dict[str, float] = {}

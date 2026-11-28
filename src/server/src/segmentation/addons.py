@@ -1,4 +1,4 @@
-"""Optional add-ons that refine a base label map: the AddOn interface and the lookup table. Stubs until step 6."""
+"""Optional add-ons that refine the base label map, looked up by name. Stubs until step 6."""
 
 from abc import ABC, abstractmethod
 
@@ -8,15 +8,15 @@ from segmentation.devices import Device
 
 
 class AddOn(ABC):
-    """An optional refinement of the base label map. Prepared once at startup, its model loaded on each run."""
+    """Prepared once at startup; its model is loaded on each run."""
 
     @abstractmethod
     def prepare(self, device: Device) -> bool:
-        """Download the weights if missing and keep the device; False when unavailable (extra not installed)."""
+        """Download missing weights; False when unavailable (extra not installed)."""
 
     @abstractmethod
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
-        """The merged label map, or None when skipped (organ missing or tiny). Raises on failure."""
+        """The merged label map, or None when skipped (organ missing or tiny)."""
 
     @abstractmethod
     def describe(self) -> dict:
@@ -45,7 +45,7 @@ class LiverAddOn(AddOn):
         return {"addon": "liver"}
 
 
-# Dictionary order is the run order: kidney before liver.
+# Run order.
 ADDONS: dict[str, type[AddOn]] = {
     "kidney": KidneyAddOn,
     "liver": LiverAddOn,

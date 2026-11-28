@@ -1,4 +1,4 @@
-"""NV-Segment-CT engine (nvidia/NV-Segment-CT in MONAI's vista3d132). Loading (3.2) and preprocessing (3.3) done."""
+"""NV-Segment-CT engine (nvidia/NV-Segment-CT)."""
 
 import logging
 import time
@@ -15,8 +15,8 @@ from segmentation.timing import StageTimer
 
 log = logging.getLogger(__name__)
 
-OVERLAP = 0.25  # MONAI's default; the release's 0.3 is only for point clicks
-LABEL_CHOICE = "original"  # labels chosen on the CT grid; "nvidia" = on the 1.5 mm grid (step 4 compares both)
+OVERLAP = 0.25  # the release's automatic mode (0.3 is for point clicks)
+LABEL_CHOICE = "original"  # labels chosen on the CT grid; "nvidia": on the 1.5 mm grid
 
 
 class NVSegmentCT(Engine):
@@ -28,7 +28,7 @@ class NVSegmentCT(Engine):
         start = time.perf_counter()
         weights = ensure_weights()[WEIGHTS]
         if device.type == "cuda":
-            torch.backends.cudnn.benchmark = True  # picks the fastest conv algorithms for the fixed window size
+            torch.backends.cudnn.benchmark = True  # fastest conv algorithms for the fixed window size
         self.model = model.build(weights, device)
         loaded = time.perf_counter()
         model.warm_up(self.model, device)
@@ -42,7 +42,7 @@ class NVSegmentCT(Engine):
         if self.device is None or self.model is None:
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
-            preprocess(ct, self.device)  # its result feeds inference (3.4-3.5)
+            preprocess(ct, self.device)
         raise NotImplementedError("NV-Segment-CT segment: steps 3.4-3.6")
 
     def describe(self) -> dict:

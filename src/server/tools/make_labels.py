@@ -1,10 +1,9 @@
-"""Write src/segmentation/labels.json, the shared label list, from NV-Segment-CT's metadata.json (not shipped).
+"""Write src/segmentation/labels.json from NV-Segment-CT's metadata.json (not shipped).
 
-Run from src/server (downloads the model files first if they are missing):
-    uv run python tools/make_labels.py
+Run from src/server: uv run python tools/make_labels.py
 
-Ids and names are NV-Segment-CT's own, exactly as in metadata.json of the pinned revision; background (0) is left
-out. Parents are set only where a structure sits inside an organ that is itself output (decided 2026-11-27).
+Ids and names exactly as metadata.json, background left out. Parents only where a structure sits inside an organ
+that is itself output.
 """
 
 import json

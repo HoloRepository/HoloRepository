@@ -11,11 +11,11 @@ class Engine(ABC):
 
     @abstractmethod
     def load(self, device: Device) -> None:
-        """Load the weights onto the device (from devices.setup) and warm up."""
+        """Load the weights onto the device and warm up."""
 
     @abstractmethod
     def segment(self, ct: sitk.Image, timer: StageTimer) -> tuple[sitk.Image, dict[int, str]]:
-        """Standard CT (Int16 HU) → uint16 label map on exactly the CT's grid, and {id: name} it can output."""
+        """Standard CT (Int16 HU) → uint16 label map on the CT's grid, and {id: name} of the ids it can output."""
 
     @abstractmethod
     def describe(self) -> dict:
