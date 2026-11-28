@@ -56,6 +56,13 @@ class NVSegmentCT(Engine):
         with timer("mapping back"):
             image = label_map.image()
         names = {i: labels.name_of(i) for i in model.EVERYTHING}
+        stages = timer.report()["stages"]
+        log.info(
+            "NV-Segment-CT: %d x %d x %d CT, %d rows; %s",
+            *ct.GetSize(), len(rows),
+            ", ".join(f"{stage} {v['seconds']} s (device {v['device_gb']} GB, RAM {v['ram_gb']} GB)"
+                      for stage, v in stages.items() if stage in ("preprocessing", "inference", "mapping back")),
+        )  # fmt: skip
         return image, names
 
     def describe(self) -> dict:
