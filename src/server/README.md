@@ -16,6 +16,13 @@ Always repeat the same extra, or uv swaps torch back to the CPU build.
 
 Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.3 GB of model files downloaded on first start (NV-Segment-CT and the TotalSegmentator add-ons).
 
+The server doesn't load the models yet (`/new-job` isn't wired), so fetch them ahead of time from `src/`:
+
+```sh
+uv run python -m segmentation.engines.nv_segment_ct.weights     # NV-Segment-CT, 872 MB
+uv run python -c "from segmentation import devices; from segmentation.addons import ADDONS; d = devices.setup(); print([a().prepare(d) for a in ADDONS.values()])"   # add-ons, 473 MB
+```
+
 ## Run
 
 ```sh
