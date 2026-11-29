@@ -1,4 +1,4 @@
-"""Step 0.3 smoke check: can this machine's GPU do what the NV-Segment-CT engine needs? (not shipped)
+"""Smoke check: can this machine's GPU do what the NV-Segment-CT engine needs? (not shipped)
 
 Run from src/server, after the uv sync for this machine:
     uv run python tools/smoke.py [--out smoke-report.json]

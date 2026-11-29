@@ -78,7 +78,7 @@ def test_resampling_matches_spacing(direction, spacing):
 
 @pytest.mark.parametrize("grid_sample", [True, False])
 def test_preprocess_matches_release_chain(tmp_path, grid_sample):
-    """Axis-aligned scans match exactly (oblique ones may pick a grid up to a voxel apart: brief 3.3)."""
+    """Axis-aligned scans match exactly (oblique ones may pick a grid up to a voxel apart)."""
     ct = make_ct(AXIAL)
     sitk.WriteImage(ct, tmp_path / "ct.nii")
     release = Compose([LoadImage(image_only=True, ensure_channel_first=True), RESAMPLE_WITH_MONAI, CROP_SCALE_ORIENT])

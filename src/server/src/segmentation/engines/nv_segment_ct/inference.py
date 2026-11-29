@@ -89,8 +89,7 @@ def stream(
     """Run the rows in Z order on the padded image, yielding each slab as soon as it is final, padding stripped.
 
     Keeps one row's depth of scores and window counts on the device, or in system RAM when they don't fit there
-    (very wide scans on small GPUs: same sums, so the same labels, only slower). Each row's work is timed as
-    "inference".
+    (same sums, slower). Each row's work is timed as "inference".
     """
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding

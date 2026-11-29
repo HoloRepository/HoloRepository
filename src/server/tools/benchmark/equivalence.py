@@ -1,4 +1,4 @@
-"""Step 4: does the new engine reproduce the demo's label maps? (not shipped)
+"""Does the engine reproduce the demo's label maps? (not shipped)
 
 Run from src/server, in three steps:
     uv run python tools/benchmark/equivalence.py run --manifest <eval4_labels/manifest.csv> --out <dir> [--extra ct...]

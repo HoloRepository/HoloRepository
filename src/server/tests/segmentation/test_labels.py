@@ -5,13 +5,14 @@ import pytest
 
 from segmentation import labels
 from segmentation.engines.nv_segment_ct.weights import weights_dir
+from segmentation.postprocess import SINGLE_PIECE_ORGANS
 
 LABELS_JSON = Path(labels.__file__).parent / "labels.json"
-# Organ names the add-ons (step 6) and post-processing (step 5) ask for; grows with those steps.
-NAMES_USED = [
-    "liver", "spleen", "colon", "left kidney", "right kidney",
-    "left kidney cyst", "right kidney cyst", "hepatic vessel",
+# Organ names the add-ons (step 6) and post-processing ask for.
+ADDON_NAMES = [
+    "liver", "spleen", "colon", "left kidney", "right kidney", "left kidney cyst", "right kidney cyst", "hepatic vessel",
 ]  # fmt: skip
+NAMES_USED = list(dict.fromkeys([*SINGLE_PIECE_ORGANS, *ADDON_NAMES]))
 
 
 def test_labels_json_is_consistent():

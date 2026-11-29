@@ -4,7 +4,7 @@ from models import SegmentationModel
 from segmentation.addons import ADDONS, AddOn
 from segmentation.engines import ENGINES, Engine
 
-# No engine until step 7 removes these values from SegmentationModel (step 2, open question 4).
+# No engine until step 7 removes these values from SegmentationModel.
 NO_ENGINE = {"ts-specialist-kidney", "ts-specialist-liver", "ts-specialist-head-n-neck"}
 
 
