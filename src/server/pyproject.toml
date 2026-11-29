@@ -77,3 +77,5 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 markers = ["slow: needs the real model files (run with -m slow)"]
 addopts = "-m 'not slow'"
+# MONAI's LoadImage (used only by tests, as the reference) tries NVIDIA's decoder whenever pydicom is installed.
+filterwarnings = ["ignore:NvImgCodecPydicomReader:UserWarning"]
