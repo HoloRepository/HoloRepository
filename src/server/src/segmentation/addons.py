@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from importlib.metadata import version
 from pathlib import Path
 
+import numpy as np
 import SimpleITK as sitk
 
 from segmentation import labels
@@ -36,6 +37,7 @@ SHARED_NAME = {
     "liver_vessels": "hepatic vessel",
 }
 DROPPED = {"liver_tumor"}  # add-on outputs left out of the label map
+MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
 
 
 class AddOn(ABC):
@@ -59,12 +61,14 @@ class TotalSegmentatorAddOn(AddOn):
 
     name: str
     task: str  # TotalSegmentator task name
+    main: tuple[str, ...]  # shared names of the organs it is for: it runs when any of them reaches MIN_ML
     # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
     config: dict  # the task's settings over TotalSegmentator's defaults (trainer, resampling, model, folds, ...)
     task_id: int
     crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around
     margin: list[int]  # voxels added around the crop on each axis
     outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
+    main_ids: frozenset[int]
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -73,6 +77,7 @@ class TotalSegmentatorAddOn(AddOn):
         cls.crop_ids = frozenset(_shared_id(name) for name in cls.config["crop"])
         cls.margin = list(cls.config["crop_addon"])
         cls.outputs = {value: _shared_id(name) for value, name in class_map[cls.task].items() if name not in DROPPED}
+        cls.main_ids = frozenset(labels.id_of(name) for name in cls.main)
 
     def __init__(self) -> None:
         self.device: Device | None = None
@@ -100,8 +105,21 @@ class TotalSegmentatorAddOn(AddOn):
             return False
         return True
 
+    def main_organ_ml(self, label_map: sitk.Image) -> float:
+        """Volume in mL of the largest main organ in the base map."""
+        counts = np.bincount(sitk.GetArrayViewFromImage(label_map).ravel(), minlength=max(self.main_ids) + 1)
+        return max(int(counts[i]) for i in self.main_ids) * float(np.prod(label_map.GetSpacing())) / 1000
+
+    def crop_mask(self, label_map: sitk.Image) -> np.ndarray:
+        """The crop organs' voxels, [Z, Y, X] uint8 on the label map's grid."""
+        return np.isin(sitk.GetArrayViewFromImage(label_map), list(self.crop_ids)).astype(np.uint8)
+
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
-        raise NotImplementedError(f"{self.name} add-on: run not written yet")
+        ml = self.main_organ_ml(label_map)
+        if ml < MIN_ML:
+            log.info("%s add-on skipped: %s at %.1f mL (under %.0f mL)", self.name, " / ".join(self.main), ml, MIN_ML)
+            return None
+        raise NotImplementedError(f"{self.name} add-on: prediction not written yet")
 
     def describe(self) -> dict:
         return {
@@ -121,11 +139,11 @@ def _has_checkpoint(folder: Path) -> bool:
 
 
 class KidneyAddOn(TotalSegmentatorAddOn):
-    name, task = "kidney", "kidney_cysts"
+    name, task, main = "kidney", "kidney_cysts", ("left kidney", "right kidney")
 
 
 class LiverAddOn(TotalSegmentatorAddOn):
-    name, task = "liver", "liver_vessels"
+    name, task, main = "liver", "liver_vessels", ("liver",)
 
 
 # Run order.
