@@ -5,3 +5,4 @@ __pycache__/
 smoke-report*.json
 cap-test-report*.json
 docs/steps/linear-issues.md
+addon-ram*.jsonl
