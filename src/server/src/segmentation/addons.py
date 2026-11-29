@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from importlib.metadata import version
 from pathlib import Path
 
+import nibabel as nib
 import numpy as np
 import SimpleITK as sitk
 
@@ -128,6 +129,43 @@ class TotalSegmentatorAddOn(AddOn):
             "task": self.task,
             "task_id": self.task_id,
         }
+
+
+def to_nifti(image: sitk.Image | np.ndarray, reference: sitk.Image | None = None) -> nib.Nifti1Image:
+    """An in-memory NIfTI (RAS, [X, Y, Z]) of a SimpleITK image, or of a [Z, Y, X] array on `reference`'s grid.
+
+    The voxels are a transposed view, not a copy: keep the image alive while the NIfTI is in use.
+    """
+    if isinstance(image, sitk.Image):
+        reference, array = image, sitk.GetArrayViewFromImage(image)
+    else:
+        array = image
+    assert reference is not None
+    return nib.Nifti1Image(array.transpose(2, 1, 0), ras_affine(reference))
+
+
+def from_nifti(nifti: nib.Nifti1Image, reference: sitk.Image) -> sitk.Image:
+    """A NIfTI on `reference`'s grid back as a SimpleITK image with exactly its geometry; raises if the grids differ."""
+    affine = nifti.affine
+    if (
+        tuple(nifti.shape) != reference.GetSize()
+        or affine is None
+        or not np.allclose(affine, ras_affine(reference), atol=1e-4)
+    ):
+        raise ValueError(
+            f"Add-on output is not on the CT's grid (shape {nifti.shape} vs {reference.GetSize()}, or its affine)"
+        )
+    image = sitk.GetImageFromArray(np.asarray(nifti.dataobj).transpose(2, 1, 0))
+    image.CopyInformation(reference)
+    return image
+
+
+def ras_affine(image: sitk.Image) -> np.ndarray:
+    """Voxel index (i, j, k) → RAS millimetres: SimpleITK's LPS geometry with the first two axes flipped."""
+    affine = np.eye(4)
+    affine[:3, :3] = np.reshape(image.GetDirection(), (3, 3)) @ np.diag(image.GetSpacing())
+    affine[:3, 3] = image.GetOrigin()
+    return np.diag([-1.0, -1.0, 1.0, 1.0]) @ affine
 
 
 def _shared_id(totalsegmentator_name: str) -> int:
