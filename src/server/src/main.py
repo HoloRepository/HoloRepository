@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from pydantic import BeforeValidator
 
 from log import setup_logging
 from models import (
@@ -43,6 +44,11 @@ async def lifespan(app: FastAPI):
     runner.stop()
 
 
+def _split_addons(values: list[str]) -> list[str]:
+    """Accept `addons` repeated (curl, clients) or comma-separated in one value (Swagger UI); drop empty values."""
+    return [name.strip() for value in values for name in value.split(",") if name.strip()]
+
+
 setup_logging()
 app = FastAPI(title="HoloRepository API", version="0.1.0", description=DESCRIPTION, lifespan=lifespan)
 
@@ -67,10 +73,11 @@ async def create_job(
     model: Annotated[SegmentationModel, Form()] = SegmentationModel.nv_segment_ct,
     addons: Annotated[
         list[SegmentationAddon],
+        BeforeValidator(_split_addons),
         Form(
             description="Add-ons to run after the model, repeating the field for each; skipped when the organ is absent"
         ),
-    ] = [],
+    ] = [],  # noqa: B006 (FastAPI copies the default for each request)
 ) -> Job:
     """Upload a file and start processing it.
 

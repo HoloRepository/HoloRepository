@@ -255,13 +255,14 @@ def test_meshing_error_fails_job_after_labels(server, tmp_path):
         ({"liver": AddOn("skip")}, {"unavailable": ["kidney"], "skipped": ["liver"], "ran": False}),
     ],
 )
-def test_addon_outcomes_recorded_and_job_continues(start_server, tmp_path, ready, expected):
+@pytest.mark.parametrize("sent", [["liver", "", "kidney", "liver"], ["liver,kidney", "liver"]])  # curl; Swagger UI
+def test_addon_outcomes_recorded_and_job_continues(start_server, tmp_path, ready, expected, sent):
     server = start_server(addons=ready)
-    job_id = server.post(nifti(tmp_path), addons=["liver", "kidney", "liver"]).json()["id"]
+    job_id = server.post(nifti(tmp_path), addons=sent).json()["id"]
     wait(job_id, "done")
     folder = folder_of(job_id, tmp_path)
     outcome = json.loads((folder / "run.json").read_text(encoding="utf-8"))["addons"]
-    assert outcome["requested"] == ["liver", "kidney"]  # repeats dropped
+    assert outcome["requested"] == ["liver", "kidney"]  # split on commas; repeats and empty values dropped
     assert outcome["failed"] == expected.get("failed", {})
     assert outcome["unavailable"] == expected.get("unavailable", [])
     assert outcome["skipped"] == expected.get("skipped", [])
@@ -272,8 +273,9 @@ def test_addon_outcomes_recorded_and_job_continues(start_server, tmp_path, ready
         assert table[str(VESSEL)] == {"name": "hepatic vessel", "parent": LIVER}
 
 
-def test_addons_only_when_requested(server, tmp_path):
-    job_id = server.post(nifti(tmp_path)).json()["id"]
+@pytest.mark.parametrize("data", [{}, {"addons": ""}])  # Swagger UI sends one empty item by default
+def test_addons_only_when_requested(server, tmp_path, data):
+    job_id = server.post(nifti(tmp_path), **data).json()["id"]
     wait(job_id, "done")
     outcome = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text(encoding="utf-8"))["addons"]
     assert outcome == {"requested": [], "run": [], "skipped": [], "unavailable": [], "failed": {}}
