@@ -15,8 +15,9 @@ log = logging.getLogger(__name__)
 
 GB = 1024**3
 ORDER = ("cuda", "xpu", "mps")  # else the CPU
-# Autocast dtype per device type; None = plain fp32. XPU and MPS: fp32 until step 4 picks.
-PRECISION: dict[str, torch.dtype | None] = {"cuda": torch.float16, "xpu": None, "mps": None, "cpu": None}
+# Autocast dtype per device type; None = plain fp32. MPS fp16 from step 4 (agrees as well as fp32); XPU: fp32 until
+# step 4's Arc check.
+PRECISION: dict[str, torch.dtype | None] = {"cuda": torch.float16, "xpu": None, "mps": torch.float16, "cpu": None}
 
 
 @dataclass(frozen=True)

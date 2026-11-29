@@ -23,7 +23,7 @@ def test_cpu_device():
     assert (device.type, device.precision, device.grid_sample) == ("cpu", None, True)
     assert device.free_gb() is None and device.peak_gb() == (None, "not measured on the CPU")
     assert device.describe()["precision"] == "float32"
-    assert devices.PRECISION["cuda"] == torch.float16
+    assert devices.PRECISION["cuda"] == devices.PRECISION["mps"] == torch.float16
 
 
 def test_grid_sample_check_fails_safely():
