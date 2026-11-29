@@ -10,6 +10,7 @@ from pathlib import Path
 
 import SimpleITK as sitk
 
+from segmentation import labels
 from segmentation.devices import Device
 from settings import data_dir
 
@@ -18,9 +19,23 @@ os.environ["TOTALSEG_HOME_DIR"] = str(data_dir() / "totalsegmentator")
 
 from totalsegmentator.config import get_weights_dir
 from totalsegmentator.libs import download_pretrained_weights
-from totalsegmentator.map_tasks_config import TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
+from totalsegmentator.map_tasks_config import DEFAULT_CONFIG, TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
+from totalsegmentator.map_to_binary import class_map
 
 log = logging.getLogger(__name__)
+
+# TotalSegmentator names → shared names, for the crop organs and the add-ons' outputs.
+SHARED_NAME = {
+    "kidney_left": "left kidney",
+    "kidney_right": "right kidney",
+    "liver": "liver",
+    "spleen": "spleen",
+    "colon": "colon",
+    "kidney_cyst_left": "left kidney cyst",
+    "kidney_cyst_right": "right kidney cyst",
+    "liver_vessels": "hepatic vessel",
+}
+DROPPED = {"liver_tumor"}  # add-on outputs left out of the label map
 
 
 class AddOn(ABC):
@@ -44,14 +59,23 @@ class TotalSegmentatorAddOn(AddOn):
 
     name: str
     task: str  # TotalSegmentator task name
+    # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
+    config: dict  # the task's settings over TotalSegmentator's defaults (trainer, resampling, model, folds, ...)
+    task_id: int
+    crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around
+    margin: list[int]  # voxels added around the crop on each axis
+    outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
+
+    def __init_subclass__(cls, **kwargs) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.config = {**DEFAULT_CONFIG, **TASK_CONFIGS[cls.task]}
+        cls.task_id = cls.config["task_id"]
+        cls.crop_ids = frozenset(_shared_id(name) for name in cls.config["crop"])
+        cls.margin = list(cls.config["crop_addon"])
+        cls.outputs = {value: _shared_id(name) for value, name in class_map[cls.task].items() if name not in DROPPED}
 
     def __init__(self) -> None:
-        self.config = TASK_CONFIGS[self.task]
         self.device: Device | None = None
-
-    @property
-    def task_id(self) -> int:
-        return self.config["task_id"]
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -86,6 +110,10 @@ class TotalSegmentatorAddOn(AddOn):
             "task": self.task,
             "task_id": self.task_id,
         }
+
+
+def _shared_id(totalsegmentator_name: str) -> int:
+    return labels.id_of(SHARED_NAME[totalsegmentator_name])
 
 
 def _has_checkpoint(folder: Path) -> bool:
