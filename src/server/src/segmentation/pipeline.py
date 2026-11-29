@@ -1,18 +1,29 @@
 """One job end to end, without HTTP: `load()` once, then `run(job, loaded)` per job (the runner; step 8's benchmark)."""
 
+import json
 import logging
+import math
 import os
+import platform
 import time
+import traceback
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
+import monai
+import numpy as np
 import SimpleITK as sitk
+import torch
 
 from models import SegmentationModel
-from segmentation import devices
+from segmentation import devices, labels
 from segmentation.addons import ADDONS, AddOn
+from segmentation.ct_input import write_ct
 from segmentation.devices import Device
 from segmentation.engines import ENGINES, Engine
+from segmentation.postprocess import remove_stray_pieces
+from segmentation.timing import StageTimer
 
 log = logging.getLogger(__name__)
 
@@ -63,5 +74,78 @@ def load() -> Loaded:
 
 
 def run(job: Job, loaded: Loaded) -> None:
-    """Segment one job and write its files to job.folder; raises on failure."""
-    raise NotImplementedError
+    """Segment one job and write its files to job.folder; raises on failure (run.json is written either way)."""
+    timer = StageTimer(loaded.device)
+    record: dict = {
+        "job": job.id,
+        "started": datetime.now(UTC).isoformat(timespec="seconds"),
+        "model": job.model,
+        "voxels": math.prod(job.ct.GetSize()),
+        "ct": {"size": job.ct.GetSize(), "spacing": job.ct.GetSpacing()},
+        "versions": _versions(),
+        "addons": {"requested": list(job.addons), "run": [], "skipped": [], "unavailable": [], "failed": {}},
+    }
+    start = time.perf_counter()
+    try:
+        with timer("writing ct"):
+            write_ct(job.ct, job.folder / "ct.nii")
+        engine = loaded.engines[job.model]
+        record["engine"] = engine.describe()
+        label_map, _ = engine.segment(job.ct, timer)
+        label_map = _run_addons(job, loaded, label_map, timer, record["addons"])
+        with timer("post-processing"):
+            label_map = remove_stray_pieces(label_map)
+        with timer("writing labels"):
+            label_map = sitk.Cast(label_map, sitk.sitkUInt16)
+            sitk.WriteImage(label_map, str(job.folder / "labels.nii"), useCompression=False)
+            ids = np.unique(sitk.GetArrayViewFromImage(label_map))
+            (job.folder / "labels.json").write_text(json.dumps(labels.table_for(ids), indent=2), encoding="utf-8")
+        with timer("meshing"):
+            _mesh(job.folder)
+        record["status"] = "done"
+    except Exception as error:
+        record |= {"status": "error", "error": str(error), "traceback": traceback.format_exc()}
+        raise
+    finally:
+        record["seconds"] = round(time.perf_counter() - start, 2)
+        record["timing"] = timer.report()
+        (job.folder / "run.json").write_text(json.dumps(record, indent=2, default=str), encoding="utf-8")
+        log.info("Job %s %s in %.1f s", job.id, record.get("status", "error"), record["seconds"])
+
+
+def _run_addons(job: Job, loaded: Loaded, label_map: sitk.Image, timer: StageTimer, record: dict) -> sitk.Image:
+    """The requested add-ons in ADDONS order; each one's outcome goes in `record`, and the job continues in every case."""
+    for name in ADDONS:
+        if name not in job.addons:
+            continue
+        addon = loaded.addons.get(name)
+        if addon is None:
+            record["unavailable"].append(name)
+            continue
+        try:
+            with timer(f"add-on {name}"):
+                merged = addon.run(job.ct, label_map)
+        except Exception as error:
+            log.exception("%s add-on failed on job %s", name, job.id)
+            record["failed"][name] = str(error)
+            continue
+        if merged is None:
+            record["skipped"].append(name)
+        else:
+            label_map = merged
+            record["run"].append(addon.describe())
+    return label_map
+
+
+def _mesh(folder: Path) -> None:
+    """Meshing of labels.nii, to be connected by the meshing teammate; an exception here fails the job."""
+    log.info("Meshing not connected yet: %s", folder / "labels.nii")
+
+
+def _versions() -> dict:
+    return {
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "monai": monai.__version__,
+        "simpleitk": sitk.Version.VersionString(),
+    }

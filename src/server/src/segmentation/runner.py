@@ -14,6 +14,8 @@ from segmentation.pipeline import Job, Loaded
 
 log = logging.getLogger(__name__)
 
+MSG_CHARS = 200  # error message shown to the client; the full text goes to the log
+
 _STOP = object()
 _queue: queue.Queue[Job | object] = queue.Queue()
 _statuses: dict[str, JobStatus] = {}
@@ -67,7 +69,7 @@ def _load(job: Job | None = None) -> Loaded | None:
         return pipeline.load()
     except Exception as error:
         log.exception("Loading the segmentation engine failed")
-        msg = f"The segmentation engine could not start: {error}"
+        msg = f"The segmentation engine could not start: {_short(error)}"
         for failed in ([job] if job else []) + _drain():
             _set(failed.id, Status.error, msg)
         return None
@@ -97,6 +99,14 @@ def _run(job: Job, loaded: Loaded) -> None:
         pipeline.run(job, loaded)
     except Exception as error:
         log.exception("Job %s failed", job.id)
-        _set(job.id, Status.error, str(error) or type(error).__name__)
+        _set(job.id, Status.error, _short(error))
     else:
         _set(job.id, Status.done)
+
+
+def _short(error: Exception) -> str:
+    """The error's first line (SimpleITK's: its `sitk::ERROR:` line), at most MSG_CHARS long, for the client."""
+    lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+    sitk_error = [line.split("sitk::ERROR:", 1)[1].strip() for line in lines if "sitk::ERROR:" in line]
+    text = (sitk_error or lines or [type(error).__name__])[0]
+    return text if len(text) <= MSG_CHARS else text[: MSG_CHARS - 1] + "…"
