@@ -18,7 +18,7 @@ from monai.transforms.io.array import LoadImage
 
 from segmentation import devices
 from segmentation.engines.nv_segment_ct import inference, mapping
-from segmentation.engines.nv_segment_ct.inference import Slab, pad, plan_rows, stream, windows_per_pass
+from segmentation.engines.nv_segment_ct.inference import Slab, buffer_device, pad, plan_rows, stream, windows_per_pass
 from segmentation.engines.nv_segment_ct.mapping import LabelMap, choose
 from segmentation.engines.nv_segment_ct.model import EVERYTHING
 from segmentation.engines.nv_segment_ct.preprocess import (
@@ -139,8 +139,9 @@ class Fake(torch.nn.Module):
     """5 channels from the voxel values and each window's position, so a misplaced window changes the result."""
 
     def forward(self, x, patch_coords, class_vector=None, transpose=True):
-        k = torch.arange(1, len(CLASSES) + 1, dtype=x.dtype).view(1, -1, 1, 1, 1)
-        where = torch.tensor([c[4].start + 3 * c[3].start + 7 * c[2].start for c in patch_coords], dtype=x.dtype)
+        k = torch.arange(1, len(CLASSES) + 1, dtype=x.dtype, device=x.device).view(1, -1, 1, 1, 1)
+        where = [c[4].start + 3 * c[3].start + 7 * c[2].start for c in patch_coords]
+        where = torch.tensor(where, dtype=x.dtype, device=x.device)
         return torch.sin(x * 7 + k) + k * x + where.view(-1, 1, 1, 1, 1) / 1000
 
 
@@ -161,6 +162,31 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     )[0]  # fmt: skip
     assert torch.allclose(ours, whole, atol=1e-5)
     assert torch.equal(choose(ours), choose(whole))
+
+
+@pytest.mark.parametrize(
+    ("free", "buffer", "window", "expected"),
+    [(None, 5.0, 3.0, "gpu"), (20.0, 5.0, 3.0, "gpu"), (7.0, 5.0, 3.0, "cpu"), (7.0, 5.0, None, "gpu")],
+)
+def test_buffer_goes_to_ram_only_when_it_does_not_fit(free, buffer, window, expected):
+    gpu = dataclasses.replace(CPU, device=torch.device("meta"))  # stands in for a GPU
+    object.__setattr__(gpu, "free_gb", lambda: free)
+    assert buffer_device(buffer, gpu, window).type == {"gpu": "meta", "cpu": "cpu"}[expected]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available() and not torch.cuda.is_available(), reason="needs a GPU")
+def test_buffer_in_ram_gives_the_same_scores(small, monkeypatch):
+    gpu = devices.setup()
+    image = torch.rand(1, 1, 20, 30, 50, device=gpu.device)
+    padded, padding = pad(image)
+    rows = plan_rows(padded.shape[2:])
+
+    def run():
+        return torch.cat([s.scores for s in stream(Fake(), padded, padding, rows, gpu, None, StageTimer())], dim=-1).cpu()
+
+    on_gpu = run()
+    monkeypatch.setattr(inference, "buffer_device", lambda *_: torch.device("cpu"))
+    assert torch.allclose(run(), on_gpu, atol=1e-6)
 
 
 def test_label_rule():

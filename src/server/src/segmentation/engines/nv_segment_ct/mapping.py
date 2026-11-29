@@ -14,7 +14,7 @@ from segmentation.engines.nv_segment_ct.model import EVERYTHING
 from segmentation.engines.nv_segment_ct.preprocess import Prepared, ct_affine
 
 Choice = Literal["original", "nvidia"]
-CHUNK = 1_000_000  # CT voxels interpolated at once: 117 float32 scores each, about 0.5 GB
+CHUNK = 250_000  # CT voxels interpolated at once: 117 float32 scores each, about 0.1 GB
 
 
 def choose(scores: torch.Tensor) -> torch.Tensor:

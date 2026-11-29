@@ -40,7 +40,8 @@ def cap(device: devices.Device, cap_gb: float) -> None:
         return
     backend = getattr(torch, device.type)
     total = backend.get_device_properties(device.device).total_memory
-    backend.set_per_process_memory_fraction(min(cap_gb * GB / total, 1.0), device.device)
+    index = device.device.index if device.device.index is not None else backend.current_device()  # needs one
+    backend.set_per_process_memory_fraction(min(cap_gb * GB / total, 1.0), index)
 
     def free_under_cap(self: devices.Device) -> float:
         real = backend.mem_get_info(self.device)[0] / GB
