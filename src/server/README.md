@@ -12,9 +12,9 @@ Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automaticall
 | NVIDIA GPU (driver 580+) | `uv sync --extra cuda` |
 | Intel Arc GPU | `uv sync --extra xpu` |
 
-Add `--extra addons` for the optional TotalSegmentator add-ons. Always repeat the same extras, or uv swaps torch back to the CPU build.
+Always repeat the same extra, or uv swaps torch back to the CPU build.
 
-Disk: about 1 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 0.8 GB of model files downloaded on first start.
+Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.3 GB of model files downloaded on first start (NV-Segment-CT and the TotalSegmentator add-ons).
 
 ## Run
 

@@ -1,10 +1,26 @@
-"""Optional add-ons that refine the base label map, looked up by name. Stubs until step 6."""
+"""Add-ons that refine the base label map with TotalSegmentator models, looked up by name."""
 
+import logging
+import os
+import shutil
+import time
 from abc import ABC, abstractmethod
+from importlib.metadata import version
+from pathlib import Path
 
 import SimpleITK as sitk
 
 from segmentation.devices import Device
+from settings import data_dir
+
+# TotalSegmentator keeps its weights and config under this folder; set before any of its modules is imported.
+os.environ["TOTALSEG_HOME_DIR"] = str(data_dir() / "totalsegmentator")
+
+from totalsegmentator.config import get_weights_dir
+from totalsegmentator.libs import download_pretrained_weights
+from totalsegmentator.map_tasks_config import TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
+
+log = logging.getLogger(__name__)
 
 
 class AddOn(ABC):
@@ -12,37 +28,76 @@ class AddOn(ABC):
 
     @abstractmethod
     def prepare(self, device: Device) -> bool:
-        """Download missing weights; False when unavailable (extra not installed)."""
+        """Download missing weights; False when they can't be had (the add-on is then unavailable)."""
 
     @abstractmethod
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
-        """The merged label map, or None when skipped (organ missing or tiny)."""
+        """The merged label map, or None when skipped (organ under 2 mL)."""
 
     @abstractmethod
     def describe(self) -> dict:
         """TotalSegmentator version, task id and settings, for the job's run.json."""
 
 
-class KidneyAddOn(AddOn):
+class TotalSegmentatorAddOn(AddOn):
+    """An add-on backed by one TotalSegmentator task, run with that task's own settings."""
+
+    name: str
+    task: str  # TotalSegmentator task name
+
+    def __init__(self) -> None:
+        self.config = TASK_CONFIGS[self.task]
+        self.device: Device | None = None
+
+    @property
+    def task_id(self) -> int:
+        return self.config["task_id"]
+
+    def weights_dir(self) -> Path:
+        return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
+
     def prepare(self, device: Device) -> bool:
-        raise NotImplementedError("Kidney add-on: step 6")
+        self.device = device
+        folder = self.weights_dir()
+        if folder.is_dir() and not _has_checkpoint(folder):  # an interrupted download: fetch it again
+            log.warning("%s add-on weights incomplete, downloading again: %s", self.name, folder)
+            shutil.rmtree(folder)
+        if not folder.is_dir():
+            log.info("Downloading %s add-on weights (TotalSegmentator task %d)", self.name, self.task_id)
+            start = time.perf_counter()
+            try:
+                download_pretrained_weights(self.task_id)
+            except Exception:
+                log.exception("%s add-on unavailable: weights download failed", self.name)
+                return False
+            log.info("Downloaded %s add-on weights in %.1f s", self.name, time.perf_counter() - start)
+        if not _has_checkpoint(folder):
+            log.error("%s add-on unavailable: no checkpoint in %s", self.name, folder)
+            return False
+        return True
 
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
-        raise NotImplementedError("Kidney add-on: step 6")
+        raise NotImplementedError(f"{self.name} add-on: run not written yet")
 
     def describe(self) -> dict:
-        return {"addon": "kidney"}
+        return {
+            "addon": self.name,
+            "totalsegmentator": version("TotalSegmentator"),
+            "task": self.task,
+            "task_id": self.task_id,
+        }
 
 
-class LiverAddOn(AddOn):
-    def prepare(self, device: Device) -> bool:
-        raise NotImplementedError("Liver add-on: step 6")
+def _has_checkpoint(folder: Path) -> bool:
+    return any(folder.rglob("checkpoint_final.pth"))
 
-    def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
-        raise NotImplementedError("Liver add-on: step 6")
 
-    def describe(self) -> dict:
-        return {"addon": "liver"}
+class KidneyAddOn(TotalSegmentatorAddOn):
+    name, task = "kidney", "kidney_cysts"
+
+
+class LiverAddOn(TotalSegmentatorAddOn):
+    name, task = "liver", "liver_vessels"
 
 
 # Run order.
