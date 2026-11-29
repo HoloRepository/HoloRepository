@@ -8,6 +8,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
+import psutil
 import torch
 import torch.nn.functional as F
 
@@ -45,8 +46,9 @@ class Device:
         if self.type in ("cuda", "xpu"):
             free, _ = getattr(torch, self.type).mem_get_info(self.device)
             return round(free / GB, 2)
-        if self.type == "mps":
-            return round((torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()) / GB, 2)
+        if self.type == "mps":  # unified memory: what Metal allows, but no more than the system has free
+            metal = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
+            return round(min(metal, psutil.virtual_memory().available) / GB, 2)
         return None
 
     def used_gb(self) -> float | None:
@@ -61,6 +63,11 @@ class Device:
         """Wait for queued device work, so times and peaks are complete."""
         if self.type != "cpu":
             getattr(torch, self.type).synchronize()
+
+    def empty_cache(self) -> None:
+        """Hand memory PyTorch keeps cached back to the device (on a Mac, to the system)."""
+        if self.type != "cpu":
+            getattr(torch, self.type).empty_cache()
 
     def reset_peak(self) -> None:
         if self.type in ("cuda", "xpu"):

@@ -141,13 +141,16 @@ class ScanTooWideError(RuntimeError):
 
 def buffer_device(buffer_gb: float, device: Device, window_gb: float | None) -> torch.device:
     """Where the score buffer goes: the device, unless it and one window don't fit in its free memory; then system
-    RAM. Raises ScanTooWideError when it doesn't fit in RAM either, instead of running the machine out of memory."""
+    RAM. On MPS it stays on the device: system RAM is the same memory, so moving it there would save nothing.
+
+    Raises ScanTooWideError when it doesn't fit in RAM (shared memory on MPS) either, instead of running out of memory.
+    """
     free = device.free_gb()
     where = device.device
-    if free is not None and window_gb is not None and buffer_gb + window_gb + MARGIN_GB > free:
+    if device.type != "mps" and free is not None and window_gb is not None and buffer_gb + window_gb + MARGIN_GB > free:
         log.info("Score buffer (%.1f GB) doesn't fit in %.1f GB free on %s: kept in system RAM", buffer_gb, free, where)
         where = torch.device("cpu")
-    if where.type == "cpu" and buffer_gb + MARGIN_GB > (ram := _free_ram_gb()):
+    if where.type in ("cpu", "mps") and buffer_gb + MARGIN_GB > (ram := _free_ram_gb()):
         raise ScanTooWideError(
             f"The scan is too wide for this machine: it needs {buffer_gb:.1f} GB of working memory, {ram:.1f} GB is free"
         )

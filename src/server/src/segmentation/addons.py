@@ -11,7 +11,6 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import SimpleITK as sitk
-import torch
 
 from segmentation import labels
 from segmentation.devices import Device
@@ -129,14 +128,14 @@ class TotalSegmentatorAddOn(AddOn):
     def predict(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
         """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU."""
         assert self.device is not None, "prepare() first"
+        self.device.empty_cache()  # the engine's cached memory (~10 GB, system RAM on a Mac) isn't needed here
         try:
             return self._predict(ct, label_map, self.device)
         except Exception:
             if self.device.type == "cpu":
                 raise
             log.warning("%s add-on failed on %s: retrying on the CPU", self.name, self.device.type, exc_info=True)
-            if self.device.type in ("cuda", "xpu", "mps"):  # free what the failed attempt left cached
-                getattr(torch, self.device.type).empty_cache()
+            self.device.empty_cache()  # what the failed attempt left cached
             return self._predict(ct, label_map, None)
 
     def _predict(self, ct: sitk.Image, label_map: sitk.Image, device: Device | None) -> sitk.Image:

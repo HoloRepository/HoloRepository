@@ -15,7 +15,8 @@ Memory per sample:
 - tree: the child and its workers, shared memory counted once (Linux: PSS; macOS / Windows: unique memory of each
   process plus the largest shared part, an estimate);
 - rss: the plain RSS sum (counts shared memory in every worker, as the prototype reported);
-- device: the GPU memory in use (on a Mac this is system RAM too, and isn't in tree or rss);
+- device: the GPU memory in use, sampled (on a Mac this is system RAM too, and isn't in tree or rss). Sampling
+  misses the add-on's short peaks: its exact peak is reported as device_peak_gb when it finishes (CUDA / XPU);
 - system drop: fall in the system's available memory since the start (everything, other apps included). On a Mac,
   memory macOS compresses or swaps leaves tree and rss, so under pressure this is the figure to trust.
 """
@@ -157,11 +158,20 @@ def child(args: argparse.Namespace) -> None:
     if not addon.prepare(device):
         sys.exit("add-on unavailable")
     status(phase="addon", main_organ_ml=round(addon.main_organ_ml(label_map), 1))
+    device.empty_cache()  # as predict does, so the peak below is the add-on's own
+    device.reset_peak()
     start = time.perf_counter()
     output = addon.predict(ct, label_map)  # the heavy part; merging is a few array operations
     values, voxels = np.unique(sitk.GetArrayViewFromImage(output), return_counts=True)
     counts = dict(zip(values.tolist(), voxels.tolist(), strict=True))
-    status(phase="addon", seconds=round(time.perf_counter() - start, 1), output_voxels=counts)
+    peak, kind = device.peak_gb()
+    status(
+        phase="addon",
+        seconds=round(time.perf_counter() - start, 1),
+        device_peak_gb=peak,
+        device_peak=kind,
+        output_voxels=counts,
+    )
     status(phase="done")
 
 
