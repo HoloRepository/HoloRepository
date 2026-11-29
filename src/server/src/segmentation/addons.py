@@ -11,6 +11,7 @@ from pathlib import Path
 import nibabel as nib
 import numpy as np
 import SimpleITK as sitk
+import torch
 
 from segmentation import labels
 from segmentation.devices import Device
@@ -19,10 +20,12 @@ from settings import data_dir
 # TotalSegmentator keeps its weights and config under this folder; set before any of its modules is imported.
 os.environ["TOTALSEG_HOME_DIR"] = str(data_dir() / "totalsegmentator")
 
-from totalsegmentator.config import get_weights_dir
+from totalsegmentator.config import get_weights_dir, setup_nnunet
 from totalsegmentator.libs import download_pretrained_weights
 from totalsegmentator.map_tasks_config import DEFAULT_CONFIG, TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
 from totalsegmentator.map_to_binary import class_map
+
+setup_nnunet()  # points nnU-Net at those weights (its nnUNet_* variables)
 
 log = logging.getLogger(__name__)
 
@@ -120,7 +123,50 @@ class TotalSegmentatorAddOn(AddOn):
         if ml < MIN_ML:
             log.info("%s add-on skipped: %s at %.1f mL (under %.0f mL)", self.name, " / ".join(self.main), ml, MIN_ML)
             return None
-        raise NotImplementedError(f"{self.name} add-on: prediction not written yet")
+        self.predict(ct, label_map)
+        raise NotImplementedError(f"{self.name} add-on: merge not written yet")
+
+    def predict(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
+        """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU."""
+        assert self.device is not None, "prepare() first"
+        try:
+            return self._predict(ct, label_map, self.device)
+        except Exception:
+            if self.device.type == "cpu":
+                raise
+            log.warning("%s add-on failed on %s: retrying on the CPU", self.name, self.device.type, exc_info=True)
+            if self.device.type in ("cuda", "xpu", "mps"):  # free what the failed attempt left cached
+                getattr(torch, self.device.type).empty_cache()
+            return self._predict(ct, label_map, None)
+
+    def _predict(self, ct: sitk.Image, label_map: sitk.Image, device: Device | None) -> sitk.Image:
+        """TotalSegmentator crops the CT around the mask (plus the margin), runs the task and pastes the result back."""
+        from totalsegmentator.nnunet import nnUNet_predict_image  # heavy: imported on first use
+
+        # nnU-Net takes "cpu" (all CPU threads) or a torch.device (one CPU thread: the GPU does the work).
+        where = "cpu" if device is None or device.type == "cpu" else device.device
+        config = self.config
+        output, _, _ = nnUNet_predict_image(
+            to_nifti(ct),
+            None,
+            self.task_id,
+            model=config["model"],
+            folds=config["folds"],
+            trainer=config["trainer"],
+            plans=config["plans"] or "nnUNetPlans",
+            resample=config["resample"],
+            crop=to_nifti(self.crop_mask(label_map), label_map),
+            crop_addon=self.margin,
+            task_name=self.task,
+            multilabel_image=True,
+            tta=False,
+            nr_threads_resampling=1,  # extra worker processes multiply RAM
+            nr_threads_saving=1,
+            skip_saving=True,
+            quiet=True,
+            device=where,  # pyright: ignore[reportArgumentType]  (typed str, also takes a torch.device)
+        )
+        return from_nifti(output, ct)
 
     def describe(self) -> dict:
         return {
