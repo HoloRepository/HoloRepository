@@ -148,8 +148,9 @@ class TotalSegmentatorAddOn(AddOn):
             if self.device.type == "cpu":
                 raise
             log.warning("%s add-on failed on %s: retrying on the CPU", self.name, self.device.type, exc_info=True)
-            self.device.empty_cache()  # what the failed attempt left cached
-            return self._predict(ct, label_map, None)
+        # After the handler: its traceback holds the failed attempt's tensors until it ends, so only now can they go.
+        self.device.empty_cache()
+        return self._predict(ct, label_map, None)
 
     def _predict(self, ct: sitk.Image, label_map: sitk.Image, device: Device | None) -> sitk.Image:
         """TotalSegmentator crops the CT around the mask (plus the margin), runs the task and pastes the result back."""

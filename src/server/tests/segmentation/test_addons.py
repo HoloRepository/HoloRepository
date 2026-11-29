@@ -1,5 +1,6 @@
 import dataclasses
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,7 +50,7 @@ def predict(monkeypatch):
     """TotalSegmentator's predict call replaced: returns `predict.output` on the CT's grid and records each call."""
 
     def fake(file_in, file_out, task_id, **kwargs):
-        predict.calls.append({"ct": file_in, "task_id": task_id, **kwargs})
+        predict.calls.append({"ct": file_in, "task_id": task_id, "handling": sys.exc_info()[1], **kwargs})
         if predict.fail_on_gpu and isinstance(kwargs["device"], torch.device):
             raise RuntimeError("out of memory")
         if predict.fail_on_cpu and kwargs["device"] == "cpu":
@@ -187,6 +188,7 @@ def test_gpu_failure_retried_once_on_the_cpu(predict):
     predict.output[2, 5, 5] = 1
     merged = ready(LiverAddOn, GPU).run(image(base_map()), image(base_map()))
     assert [c["device"] for c in predict.calls] == [torch.device("cuda"), "cpu"]
+    assert predict.calls[1]["handling"] is None  # retried after the except block, so the failed attempt can be freed
     assert sitk.GetArrayViewFromImage(merged)[2, 5, 5] == VESSEL
 
 
