@@ -22,6 +22,7 @@ Memory per sample:
 """
 
 import argparse
+import io
 import json
 import os
 import subprocess
@@ -62,7 +63,7 @@ def parent(args: argparse.Namespace) -> None:
     cmd += ["--label-map", str(args.label_map)] if args.label_map else []
     cmd += ["--save-label-map", str(args.save_label_map)] if args.save_label_map else []
     cmd += ["--device", args.device] if args.device else []
-    child = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, cwd=SERVER)
+    child = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", cwd=SERVER)
     root = psutil.Process(child.pid)
     state = {"phase": "start", "device_gb": 0.0}
     events: list[dict] = []
@@ -82,7 +83,7 @@ def parent(args: argparse.Namespace) -> None:
     start_available = psutil.virtual_memory().available / GB
     peaks: dict[str, dict[str, float]] = {}
     stopped = None
-    with args.out.open("w") as out:
+    with args.out.open("w", encoding="utf-8") as out:
         while child.poll() is None:
             tree, rss = tree_gb(root)
             available = psutil.virtual_memory().available / GB
@@ -176,6 +177,8 @@ def child(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
+    if isinstance(sys.stdout, io.TextIOWrapper):  # parent and child: Windows writes a pipe in its code page (cp1252)
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("ct", type=Path)
     parser.add_argument("--addon", required=True, choices=("kidney", "liver"))
