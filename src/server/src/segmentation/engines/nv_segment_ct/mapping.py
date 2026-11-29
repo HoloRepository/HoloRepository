@@ -33,6 +33,7 @@ class LabelMap:
         self.ct = ct
         self.affine = prepared.affine  # model grid voxel → RAS world
         self.choice = choice
+        self.grid_sample = device.grid_sample  # False: interpolate on the CPU, as preprocessing does
         self.model_shape = tuple(prepared.image.shape[2:])  # X, Y, Z of the 1.5 mm grid
         if choice == "original":
             self.labels = torch.zeros(ct.GetSize(), dtype=torch.uint8, device=device.device)  # [X, Y, Z] of the CT
@@ -52,6 +53,8 @@ class LabelMap:
         block = slab.scores if self.previous is None else torch.cat([self.previous, slab.scores], dim=-1)
         block_start = slab.z.start - (self.previous is not None)
         self.previous = slab.scores[..., -1:].clone()
+        if not self.grid_sample:
+            block = block.cpu()
 
         # CT voxels owned by this slab: model z in [low, high). A voxel needs the slice above it, which comes with
         # the next slab, so ownership lags one slice; the first and last slabs reach the box's outer edges (±0.5).
@@ -71,9 +74,10 @@ class LabelMap:
 
         for first in range(0, len(ijk), CHUNK):
             chunk = model_xyz[first : first + CHUNK]
-            scores = _interpolate(block, chunk - torch.tensor([0.0, 0.0, block_start], device=chunk.device))
+            offset = torch.tensor([0.0, 0.0, block_start], device=chunk.device)
+            scores = _interpolate(block, (chunk - offset).to(block.device))
             i, j, k = ijk[first : first + CHUNK].unbind(-1)
-            self.labels[i, j, k] = choose(scores)
+            self.labels[i, j, k] = choose(scores).to(self.labels.device)
 
     def _ct_box(self, low: float, high: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
         """CT index ranges (one per axis) covering the model region z in [low, high]; None when it misses the CT."""
