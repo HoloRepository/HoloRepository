@@ -70,14 +70,26 @@ def check_references(rows: list[dict]) -> None:
 
 
 def read_ct(path: str) -> sitk.Image:
-    """Int16 HU (the scans are standard NIfTI CTs)."""
-    image = sitk.Cast(sitk.ReadImage(path), sitk.sitkFloat32)
-    return sitk.Cast(sitk.Clamp(sitk.Round(image), sitk.sitkFloat32, -32768, 32767), sitk.sitkInt16)
+    """Int16 HU, normalised as uploads are (the scans are standard NIfTI CTs, so the upload checks aren't needed)."""
+    from segmentation.ct_input import standardise  # pyright: ignore[reportMissingImports]
+
+    return standardise(sitk.ReadImage(path))
+
+
+def same_grid(a: sitk.Image, b: sitk.Image) -> None:
+    """Voxel-by-voxel comparisons need one grid: size, spacing, origin and direction (to float32 rounding)."""
+    if a.GetSize() != b.GetSize() or not all(
+        np.allclose(get(a), get(b), atol=1e-4)
+        for get in (sitk.Image.GetSpacing, sitk.Image.GetOrigin, sitk.Image.GetDirection)
+    ):
+        raise ValueError(f"Not on the same grid: {a.GetSize()} vs {b.GetSize()} (check --ct-dir)")
 
 
 def read_results(out: Path, name: str) -> dict[str, dict]:
     path = out / name
-    return {r["scan"]: r for r in map(json.loads, path.read_text(encoding="utf-8").splitlines())} if path.exists() else {}
+    return (
+        {r["scan"]: r for r in map(json.loads, path.read_text(encoding="utf-8").splitlines())} if path.exists() else {}
+    )
 
 
 # ---------------------------------------------------------------- run: driver and worker
@@ -116,7 +128,9 @@ class Worker:
     def __init__(self, args: argparse.Namespace) -> None:
         cmd = [sys.executable, __file__, "worker", "--out", str(args.out), "--precision", args.precision]
         cmd += ["--device", args.device] if args.device else []
-        self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", cwd=SERVER)
+        self.process = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", cwd=SERVER
+        )
         self.lines: queue.Queue[str] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.ps = psutil.Process(self.process.pid)
@@ -229,8 +243,10 @@ def one_scan(engine, device, row: dict, out: Path) -> dict:
         path.parent.mkdir(parents=True, exist_ok=True)
         sitk.WriteImage(sitk.Cast(image, sitk.sitkUInt8), str(path), useCompression=True)
         if REFERENCE[choice] in row:
+            reference = sitk.ReadImage(row[REFERENCE[choice]])
+            same_grid(image, reference)
             ours = sitk.GetArrayFromImage(image)
-            ref = sitk.GetArrayFromImage(sitk.ReadImage(row[REFERENCE[choice]]))
+            ref = sitk.GetArrayFromImage(reference)
             differ = ours != ref
             result[f"agreement_{choice}"] = round(100 * (1 - float(differ.mean())), 4)
             counts = np.bincount(ref[differ].ravel(), minlength=256)
@@ -274,8 +290,11 @@ def score_scan(row: dict, out: Path) -> dict:
     if "nvidia_raw" in row:
         affine = preprocess(ct, Device(torch.device("cpu"), "cpu", None, None, True)).affine.numpy()
         tie = ties(ct, affine)
-        ours = sitk.GetArrayFromImage(sitk.ReadImage(str(out / "labels" / "nvidia" / f"{row['scan']}.nii.gz")))
-        ref = sitk.GetArrayFromImage(sitk.ReadImage(row["nvidia_raw"]))
+        ours_image = sitk.ReadImage(str(out / "labels" / "nvidia" / f"{row['scan']}.nii.gz"))
+        reference = sitk.ReadImage(row["nvidia_raw"])
+        same_grid(ours_image, reference)
+        same_grid(ours_image, ct)  # the tie mask is on the CT's grid
+        ours, ref = sitk.GetArrayFromImage(ours_image), sitk.GetArrayFromImage(reference)
         record["tie_voxels_pct"] = round(100 * float(tie.mean()), 2)
         record["agreement_nvidia_off_ties"] = round(100 * float((ours == ref)[~tie].mean()), 4)
     gt = scoring.load_ground_truth(Path(row["ct_path"]), ct)

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 # src/ is added to sys.path above, which pyright can't see.
 from log import setup_logging  # pyright: ignore[reportMissingImports]
 from segmentation import devices  # pyright: ignore[reportMissingImports]
+from segmentation.ct_input import standardise  # pyright: ignore[reportMissingImports]
 from segmentation.engines.nv_segment_ct import NVSegmentCT  # pyright: ignore[reportMissingImports]
 from segmentation.timing import StageTimer  # pyright: ignore[reportMissingImports]
 
@@ -28,9 +29,8 @@ GB = 1024**3
 
 
 def read_ct(path: Path) -> sitk.Image:
-    """The scan as Int16 HU (the demo scans are standard NIfTI CTs; step 1's full checks aren't needed here)."""
-    image = sitk.ReadImage(str(path))
-    return sitk.Cast(sitk.Clamp(sitk.Round(sitk.Cast(image, sitk.sitkFloat32)), sitk.sitkFloat32, -32768, 32767), sitk.sitkInt16)
+    """The scan as Int16 HU, normalised as uploads are (standard NIfTI CTs: the upload checks aren't needed)."""
+    return standardise(sitk.ReadImage(str(path)))
 
 
 def cap(device: devices.Device, cap_gb: float) -> None:
@@ -86,14 +86,18 @@ def main() -> None:
         results.append(result)
         print(f"{path.name}: {status}, {result['seconds']} s, peak device {result['peak_device_gb']} GB")
         for stage, figures in result["stages"].items():
-            print(f"    {stage:14} {figures['seconds']:7.1f} s  device {figures['device_gb']} GB  RAM {figures['ram_gb']} GB")
+            print(
+                f"    {stage:14} {figures['seconds']:7.1f} s  device {figures['device_gb']} GB  RAM {figures['ram_gb']} GB"
+            )
         if device.type in ("cuda", "xpu"):
             getattr(torch, device.type).empty_cache()
 
     report = {"device": device.describe(), "cap_gb": args.cap_gb, "window_gb": engine.window_gb, "scans": results}
     args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     failed = [r["scan"] for r in results if r["status"] != "pass"]
-    print(f"\n{len(results) - len(failed)} / {len(results)} passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
+    print(
+        f"\n{len(results) - len(failed)} / {len(results)} passed" + (f"; failed: {', '.join(failed)}" if failed else "")
+    )
     print(f"Report: {args.out}")
 
 
