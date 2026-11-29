@@ -12,7 +12,7 @@ class Label(NamedTuple):
 
 
 def _load() -> tuple[dict[int, Label], dict[str, int]]:
-    raw = json.loads((Path(__file__).parent / "labels.json").read_text())
+    raw = json.loads((Path(__file__).parent / "labels.json").read_text(encoding="utf-8"))
     by_id = {int(i): Label(entry["name"], entry["parent"]) for i, entry in raw.items()}
     by_name = {label.name: i for i, label in by_id.items()}
     if len(by_name) != len(by_id):

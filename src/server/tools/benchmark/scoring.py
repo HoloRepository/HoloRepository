@@ -110,7 +110,7 @@ class GroundTruth:
 def load_ground_truth(ct_path: Path, ct: sitk.Image) -> GroundTruth | None:
     """The expert labels declared for this CT in its folder's library.json, resampled to the CT grid if needed."""
     try:
-        spec = json.loads((ct_path.parent / "library.json").read_text()).get(ct_path.name, {}).get("ground_truth")
+        spec = json.loads((ct_path.parent / "library.json").read_text(encoding="utf-8")).get(ct_path.name, {}).get("ground_truth")
     except (OSError, ValueError):  # fmt: skip
         return None
     if not spec:

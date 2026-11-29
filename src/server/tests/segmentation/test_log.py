@@ -24,7 +24,7 @@ def test_writes_to_file_once(clean_root, tmp_path):
     setup_logging()  # second call adds nothing
     logging.getLogger("holo.test").warning("hello")
     assert path == tmp_path / "logs" / "server.log"
-    assert path.read_text().count("hello") == 1
+    assert path.read_text(encoding="utf-8").count("hello") == 1
 
 
 def test_level_from_env(clean_root, monkeypatch):

@@ -15,7 +15,7 @@ NAMES_USED = [
 
 
 def test_labels_json_is_consistent():
-    pairs = json.loads(LABELS_JSON.read_text(), object_pairs_hook=lambda p: p)  # keeps duplicate keys
+    pairs = json.loads(LABELS_JSON.read_text(encoding="utf-8"), object_pairs_hook=lambda p: p)  # keeps duplicate keys
     ids = [int(i) for i, _ in pairs]
     names = [dict(entry)["name"] for _, entry in pairs]
     assert len(ids) == len(set(ids)) and all(i > 0 for i in ids)
@@ -27,7 +27,7 @@ def test_matches_nv_segment_ct_metadata():
     metadata = weights_dir() / "metadata.json"
     if not metadata.is_file():
         pytest.skip("NV-Segment-CT weights not downloaded")
-    channels = json.loads(metadata.read_text())["network_data_format"]["outputs"]["pred"]["channel_def"]
+    channels = json.loads(metadata.read_text(encoding="utf-8"))["network_data_format"]["outputs"]["pred"]["channel_def"]
     expected = {int(i): name for i, name in channels.items() if int(i) != 0}
     assert {i: labels.name_of(i) for i in range(1, 133)} == expected
 

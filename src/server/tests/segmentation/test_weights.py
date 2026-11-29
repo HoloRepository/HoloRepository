@@ -18,7 +18,7 @@ def write_file(folder, name):
     if name == weights.WEIGHTS:
         save_file({"w": torch.zeros(2)}, path)
     else:
-        path.write_text("{}")
+        path.write_text("{}", encoding="utf-8")
 
 
 @pytest.fixture

@@ -17,6 +17,7 @@ import argparse
 import csv
 import dataclasses
 import hashlib
+import io
 import json
 import queue
 import subprocess
@@ -47,7 +48,7 @@ DEMO_GAIN = (0.0074, 0.0070, 0.0078)  # demo: original − nvidia, AMOS Dice, me
 def scans(args: argparse.Namespace) -> list[dict]:
     """Manifest rows (paths resolved), plus --extra CTs with no reference; --scans narrows by name."""
     root = args.manifest.parent
-    rows = list(csv.DictReader(args.manifest.open()))
+    rows = list(csv.DictReader(args.manifest.open(encoding="utf-8")))
     for row in rows:
         ct = Path(row["ct_path"])
         row["ct_path"] = str(ct if ct.exists() or not args.ct_dir else args.ct_dir / ct.name)
@@ -76,7 +77,7 @@ def read_ct(path: str) -> sitk.Image:
 
 def read_results(out: Path, name: str) -> dict[str, dict]:
     path = out / name
-    return {r["scan"]: r for r in map(json.loads, path.read_text().splitlines())} if path.exists() else {}
+    return {r["scan"]: r for r in map(json.loads, path.read_text(encoding="utf-8").splitlines())} if path.exists() else {}
 
 
 # ---------------------------------------------------------------- run: driver and worker
@@ -98,7 +99,7 @@ def run(args: argparse.Namespace) -> None:
         if result["status"] in ("timeout", "out_of_memory_ram", "worker_died"):
             worker.stop()
             worker = None
-        with (args.out / "results.jsonl").open("a") as f:
+        with (args.out / "results.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(result) + "\n")
         agree = ", ".join(f"{c} {result.get(f'agreement_{c}')}" for c in CHOICES)
         print(
@@ -115,7 +116,7 @@ class Worker:
     def __init__(self, args: argparse.Namespace) -> None:
         cmd = [sys.executable, __file__, "worker", "--out", str(args.out), "--precision", args.precision]
         cmd += ["--device", args.device] if args.device else []
-        self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=SERVER)
+        self.process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", cwd=SERVER)
         self.lines: queue.Queue[str] = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.ps = psutil.Process(self.process.pid)
@@ -253,7 +254,7 @@ def score(args: argparse.Namespace) -> None:
     done = read_results(args.out, "scores.jsonl")
     todo = [rows[s] for s, r in results.items() if r["status"] == "ok" and s not in done and s in rows]
     print(f"Scoring {len(todo)} scans on {args.workers} processes", flush=True)
-    with ProcessPoolExecutor(args.workers) as pool, (args.out / "scores.jsonl").open("a") as f:
+    with ProcessPoolExecutor(args.workers) as pool, (args.out / "scores.jsonl").open("a", encoding="utf-8") as f:
         for record in pool.map(score_scan, todo, [args.out] * len(todo)):
             f.write(json.dumps(record) + "\n")
             f.flush()
@@ -326,7 +327,7 @@ def summary(args: argparse.Namespace) -> None:
     tie_columns = ["agreement_nvidia_off_ties", "tie_voxels_pct"]
     maps = ("ours_nvidia", "ref_nvidia", "ours_original", "ref_original")
     stages = sorted({s for r in results.values() for s in r.get("stages_s", {})})
-    with (target / "equivalence.csv").open("w", newline="") as f:
+    with (target / "equivalence.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
             columns
@@ -342,8 +343,8 @@ def summary(args: argparse.Namespace) -> None:
                 [json.dumps(r.get(c)) if isinstance(r.get(c), dict | list) else r.get(c, "") for c in columns]
                 + [s.get(c, "") for c in tie_columns] + means + [r.get("stages_s", {}).get(st, "") for st in stages]
             )  # fmt: skip
-    (target / "summary.md").write_text(summary_markdown(results, scores, stages))
-    print((target / "summary.md").read_text())
+    (target / "summary.md").write_text(summary_markdown(results, scores, stages), encoding="utf-8")
+    print((target / "summary.md").read_text(encoding="utf-8"))
 
 
 def summary_markdown(results: dict, scores: dict, stages: list[str]) -> str:
@@ -432,6 +433,8 @@ def _round(value: float | None) -> float | str:
 
 
 def main() -> None:
+    if isinstance(sys.stdout, io.TextIOWrapper):  # Windows writes a pipe in its code page (cp1252), which lacks "→"
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("run", "score", "summary", "worker"):

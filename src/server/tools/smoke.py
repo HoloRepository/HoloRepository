@@ -303,7 +303,7 @@ def main() -> None:
     for name, r in report["checks"]["7 one window (117 classes)"].items():
         if isinstance(r, dict) and "seconds" in r:
             print(f"window {name}: {r['seconds']} s, peak {r['peak_memory_gb']} GB")
-    out_path.write_text(json.dumps(report, indent=2, default=str))
+    out_path.write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     print(f"\nJSON report: {out_path.resolve()}")
 
 

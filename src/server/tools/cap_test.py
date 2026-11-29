@@ -91,7 +91,7 @@ def main() -> None:
             getattr(torch, device.type).empty_cache()
 
     report = {"device": device.describe(), "cap_gb": args.cap_gb, "window_gb": engine.window_gb, "scans": results}
-    args.out.write_text(json.dumps(report, indent=2))
+    args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
     failed = [r["scan"] for r in results if r["status"] != "pass"]
     print(f"\n{len(results) - len(failed)} / {len(results)} passed" + (f"; failed: {', '.join(failed)}" if failed else ""))
     print(f"Report: {args.out}")
