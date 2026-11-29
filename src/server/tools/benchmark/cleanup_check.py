@@ -47,7 +47,7 @@ def main() -> None:
     root = args.manifest.parent
     jobs = [
         (row["scan"], choice, root / row[raw], root / row[clean])
-        for row in csv.DictReader(args.manifest.open())
+        for row in csv.DictReader(args.manifest.open(encoding="utf-8"))
         for choice, (raw, clean) in PAIRS.items()
     ]
     with ProcessPoolExecutor(args.workers) as pool:
