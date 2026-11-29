@@ -84,7 +84,8 @@ class LabelMap:
         model_to_ct = torch.linalg.inv(self.ct_to_model)
         nx, ny, _ = self.model_shape
         corners = torch.tensor(
-            [[x, y, z, 1.0] for x in (-0.5, nx - 0.5) for y in (-0.5, ny - 0.5) for z in (low, high)], dtype=torch.float64
+            [[x, y, z, 1.0] for x in (-0.5, nx - 0.5) for y in (-0.5, ny - 0.5) for z in (low, high)],
+            dtype=torch.float64,
         )
         ct = (model_to_ct @ corners.T)[:3]
         ranges = []

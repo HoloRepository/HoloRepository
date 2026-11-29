@@ -45,7 +45,11 @@ class StageTimer:
         kind = self.device.peak_gb()[1] if self.device else None
         return {
             "stages": {
-                stage: {"seconds": round(s, 2), "device_gb": self.device_gb.get(stage), "ram_gb": self.ram_gb.get(stage)}
+                stage: {
+                    "seconds": round(s, 2),
+                    "device_gb": self.device_gb.get(stage),
+                    "ram_gb": self.ram_gb.get(stage),
+                }
                 for stage, s in self.seconds.items()
             },
             "peak_device_gb": max((g for g in self.device_gb.values() if g is not None), default=None),
