@@ -17,7 +17,12 @@ GB = 1024**3
 ORDER = ("cuda", "xpu", "mps")  # else the CPU
 # Autocast dtype per device type; None = plain fp32. Reduced precision only where it agrees with the reference as well
 # as fp32 (measured on an Apple M4 and an Arc 140V).
-PRECISION: dict[str, torch.dtype | None] = {"cuda": torch.float16, "xpu": torch.float16, "mps": torch.float16, "cpu": None}
+PRECISION: dict[str, torch.dtype | None] = {
+    "cuda": torch.float16,
+    "xpu": torch.float16,
+    "mps": torch.float16,
+    "cpu": None,
+}
 
 
 @dataclass(frozen=True)
