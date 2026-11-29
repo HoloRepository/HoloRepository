@@ -27,6 +27,8 @@ endpoint, a real job queue and persistent storage, proper out-of-memory handling
 - New boolean form fields `kidney_addon` and `liver_addon` (default `false`).
 - Bad uploads return **400** from the request itself (the CT is unzipped and read before the job id is returned);
   a scan over the voxel limit returns **413** (section 9, decided 2026-11-29).
+- No auth (removed for good, decided 2026-11-29): no users, logins or tokens; any client that reaches the server
+  can submit and read any job.
 - Regenerate `API contract.md` and `openapi.json`; tell the client team.
 
 ## 3. Pipeline
@@ -238,8 +240,9 @@ Agreed with the meshing team member:
 - **Startup in the background (decided 2026-11-29).** The server starts answering requests straight away; the
   runner's thread picks the device, downloads weights if missing, loads and warms up the engine, prepares the
   add-ons, then starts taking jobs. Uploads are read, checked (400 / 413) and queued as usual meanwhile, and wait
-  `in_queue` until the engine is ready. If loading fails, queued and new jobs end `error` with the reason, and the
-  server keeps running so the client can show it. A start with the weights on disk is expected to take about
+  `in_queue` until the engine is ready. If loading fails, the jobs waiting end `error` with the reason, and the
+  next job makes the runner try loading again before running it (no restart; a failed download, a damaged file or
+  GPU memory held by another app clear up on their own). A start with the weights on disk is expected to take about
   10–20 s (to be measured); the first start also downloads about 1.35 GB.
 - Temporary runner: one worker thread, a queue and job status in memory. Jobs are lost on restart. Documented as
   "replace with a real queue and storage".
@@ -332,6 +335,8 @@ TensorRT (NVIDIA) / OpenVINO (Intel) runtimes, to revisit only if the step 0 tim
 ## 15. Documented gaps
 
 - Real queue and storage.
+- **No auth.** Fine on one computer (the server listens on `127.0.0.1` only); a shared server would let anyone
+  on its network submit jobs and read every scan.
 - Out-of-memory handling beyond the voxel limit.
 - Deployment and installer.
 - Hardware-report endpoint.

@@ -59,8 +59,8 @@ tested, 192.4 M); over it → 413 with the scan's voxel count and the limit.
   loads.
 - The worker first chooses the device, downloads missing weights (step 0), loads every engine in `ENGINES` and warms
   it up, and prepares the add-ons (step 6's startup); then it takes jobs. Jobs queued meanwhile wait `in_queue`.
-- If loading fails: the reason is logged, queued jobs end `error` with it, and later uploads are still checked but
-  their jobs end `error` straight away with the same reason.
+- If loading fails (decided 2026-11-29): the reason is logged and the jobs waiting end `error` with it. The next
+  job makes the worker try loading again before running it; no restart, no retry loop.
 - Log the startup time (load and warm-up), to check the 10–20 s estimate.
 
 ### 7.2 `POST /new-job`
@@ -69,14 +69,14 @@ tested, 192.4 M); over it → 413 with the scan's voxel count and the limit.
 2. `read_upload` (step 1). `UploadError` → **400** with its message.
 3. Voxel count over `HOLO_MAX_VOXELS` → **413** with the voxel count and the limit in the message.
 4. Add-on requested but unavailable → as step 6 question 4 decided.
-5. New job id; create the job's folder; status `in_queue`; put the job (CT in memory, model, add-on flags, user) on
+5. New job id; create the job's folder; status `in_queue`; put the job (CT in memory, model, add-on flags) on
    the queue.
 6. Return `Job(id)`.
 
 ### 7.3 `runner.py`
 
 - One worker thread taking jobs from a queue, one at a time (the GPU runs one job).
-- In-memory `job id → (user, JobStatus)`; status `in_progress` when picked up, `done` or `error` at the end.
+- In-memory `job id → JobStatus`; status `in_progress` when picked up, `done` or `error` at the end.
 - Any exception in a job → `error` with a short message for the client; full traceback in the log and `run.json`.
 - Lost on restart (documented).
 
@@ -103,8 +103,8 @@ tested, 192.4 M); over it → 413 with the scan's voxel count and the limit.
 
 ## Tests (`tests/segmentation/test_new_job.py`, fast)
 
-FastAPI's test client, a stand-in engine (returns a fixed label map), stand-in add-ons, the auth dependency
-overridden with a test user, a temporary jobs folder.
+FastAPI's test client, a stand-in engine (returns a fixed label map), stand-in add-ons, a temporary jobs folder. No
+auth (removed for good, 2026-11-29).
 
 | Case | Expected |
 |---|---|
@@ -120,7 +120,7 @@ overridden with a test user, a temporary jobs folder.
 | Meshing raises | Status `error`; `labels.nii` still written |
 | Two jobs queued | Run one after the other; both `done` |
 | Job sent while the engine loads (stand-in engine that waits) | 200 at once; stays `in_queue` until loaded, then `done` |
-| Engine fails to load | Queued and later jobs end `error` with the reason; the server still answers |
+| Engine fails to load, then loads | Queued jobs end `error` with the reason; the server still answers; the next job loads it and ends `done` |
 | Contract | `API contract.md` and `openapi.json` regenerated and committed |
 
 ## Manual check
