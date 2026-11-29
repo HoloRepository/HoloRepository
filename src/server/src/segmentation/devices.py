@@ -31,7 +31,7 @@ class Device:
 
     @property
     def type(self) -> str:
-        """"cuda", "xpu", "mps" or "cpu", as torch.autocast expects."""
+        """ "cuda", "xpu", "mps" or "cpu", as torch.autocast expects."""
         return self.device.type
 
     def free_gb(self) -> float | None:
@@ -135,7 +135,7 @@ def _system_ram_gb() -> float | None:
         return round(status.total / GB, 1)
     try:
         return round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / GB, 1)
-    except (ValueError, OSError, AttributeError):
+    except ValueError, OSError, AttributeError:
         return None
 
 
