@@ -168,10 +168,21 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     ("free", "buffer", "window", "expected"),
     [(None, 5.0, 3.0, "gpu"), (20.0, 5.0, 3.0, "gpu"), (7.0, 5.0, 3.0, "cpu"), (7.0, 5.0, None, "gpu")],
 )
-def test_buffer_goes_to_ram_only_when_it_does_not_fit(free, buffer, window, expected):
+def test_buffer_goes_to_ram_only_when_it_does_not_fit(monkeypatch, free, buffer, window, expected):
+    monkeypatch.setattr(inference, "_free_ram_gb", lambda: 64.0)
     gpu = dataclasses.replace(CPU, device=torch.device("meta"))  # stands in for a GPU
     object.__setattr__(gpu, "free_gb", lambda: free)
     assert buffer_device(buffer, gpu, window).type == {"gpu": "meta", "cpu": "cpu"}[expected]
+
+
+@pytest.mark.parametrize("on_gpu", [True, False])  # GPU falling back to RAM; the CPU itself
+def test_buffer_too_big_for_ram_raises(monkeypatch, on_gpu):
+    monkeypatch.setattr(inference, "_free_ram_gb", lambda: 6.0)
+    device = dataclasses.replace(CPU, device=torch.device("meta") if on_gpu else CPU.device)  # a copy: CPU is shared
+    object.__setattr__(device, "free_gb", lambda: 4.0 if on_gpu else None)
+    with pytest.raises(inference.ScanTooWideError, match="too wide for this machine: it needs 8.0 GB"):
+        buffer_device(8.0, device, 1.0)
+    assert buffer_device(4.9, device, 1.0).type == "cpu"  # fits in the RAM that is free
 
 
 @pytest.mark.skipif(not torch.backends.mps.is_available() and not torch.cuda.is_available(), reason="needs a GPU")
@@ -182,7 +193,9 @@ def test_buffer_in_ram_gives_the_same_scores(small, monkeypatch):
     rows = plan_rows(padded.shape[2:])
 
     def run():
-        return torch.cat([s.scores for s in stream(Fake(), padded, padding, rows, gpu, None, StageTimer())], dim=-1).cpu()
+        return torch.cat(
+            [s.scores for s in stream(Fake(), padded, padding, rows, gpu, None, StageTimer())], dim=-1
+        ).cpu()
 
     on_gpu = run()
     monkeypatch.setattr(inference, "buffer_device", lambda *_: torch.device("cpu"))
@@ -267,7 +280,11 @@ def test_segment_end_to_end():
     timer = StageTimer(device)
     labels, names = engine.segment(ct, timer)
 
-    assert (labels.GetSize(), labels.GetSpacing(), labels.GetOrigin()) == (ct.GetSize(), ct.GetSpacing(), ct.GetOrigin())
+    assert (labels.GetSize(), labels.GetSpacing(), labels.GetOrigin()) == (
+        ct.GetSize(),
+        ct.GetSpacing(),
+        ct.GetOrigin(),
+    )
     assert labels.GetPixelIDValue() == sitk.sitkUInt16
     assert set(names) == set(EVERYTHING)
     assert {"preprocessing", "inference", "mapping back"} <= set(timer.report()["stages"])

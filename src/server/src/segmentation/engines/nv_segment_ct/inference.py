@@ -5,12 +5,13 @@ import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+import psutil
 import torch
 import torch.nn.functional as F
 from monai.data.utils import dense_patch_slices
 from monai.inferers.utils import _get_scan_interval
 
-from segmentation.devices import Device
+from segmentation.devices import GB, Device
 from segmentation.engines.nv_segment_ct.model import EVERYTHING, VISTA3D, WINDOW, forward
 from segmentation.timing import StageTimer
 
@@ -135,13 +136,27 @@ def stream(
             base = end
 
 
+class ScanTooWideError(RuntimeError):
+    """The score buffer doesn't fit in this machine's memory (a very wide body)."""
+
+
 def buffer_device(buffer_gb: float, device: Device, window_gb: float | None) -> torch.device:
-    """Where the score buffer goes: the device, unless it and one window don't fit in its free memory."""
+    """Where the score buffer goes: the device, unless it and one window don't fit in its free memory; then system
+    RAM. Raises ScanTooWideError when it doesn't fit in RAM either, instead of running the machine out of memory."""
     free = device.free_gb()
-    if free is None or window_gb is None or buffer_gb + window_gb + MARGIN_GB <= free:
-        return device.device
-    log.info("Score buffer (%.1f GB) doesn't fit in %.1f GB free on %s: kept in system RAM", buffer_gb, free, device.device)
-    return torch.device("cpu")
+    where = device.device
+    if free is not None and window_gb is not None and buffer_gb + window_gb + MARGIN_GB > free:
+        log.info("Score buffer (%.1f GB) doesn't fit in %.1f GB free on %s: kept in system RAM", buffer_gb, free, where)
+        where = torch.device("cpu")
+    if where.type == "cpu" and buffer_gb + MARGIN_GB > (ram := _free_ram_gb()):
+        raise ScanTooWideError(
+            f"The scan is too wide for this machine: it needs {buffer_gb:.1f} GB of working memory, {ram:.1f} GB is free"
+        )
+    return where
+
+
+def _free_ram_gb() -> float:
+    return psutil.virtual_memory().available / GB
 
 
 def _shift(buffer: torch.Tensor, done: int) -> None:
