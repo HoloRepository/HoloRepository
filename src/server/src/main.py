@@ -25,7 +25,8 @@ selected model, and returns downloadable results, including an `.mz3` mesh.
 
 ## Client workflow
 
-1. Upload a file and pick a model with `POST /new-job`.
+1. Upload a file and pick a model (and any add-ons) with `POST /new-job`. A file that isn't a
+   readable CT gets `400`, a scan too large for this server `413`, each with a `detail` message.
 2. Poll `GET /job-status?job_id=...` until `status` is `done`.
 3. Find the record's files with `GET /records`, then download each with
    `GET /files/{file_id}`.
@@ -67,7 +68,7 @@ async def create_job(
     addons: Annotated[
         list[SegmentationAddon],
         Form(
-            description="Add-ons to run after the model; repeat the field for each. Skipped when the organ is absent."
+            description="Add-ons to run after the model, repeating the field for each; skipped when the organ is absent"
         ),
     ] = [],
 ) -> Job:

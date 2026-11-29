@@ -64,7 +64,7 @@ class JobStatus(BaseModel):
     """Status of a processing job."""
 
     status: Status
-    msg: str | None = None
+    msg: str | None = Field(default=None, description="Set when `status` is `error`: a short reason to show the user.")
 
 
 class Job(BaseModel):
