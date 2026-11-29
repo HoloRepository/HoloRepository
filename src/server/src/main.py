@@ -1,7 +1,9 @@
+import math
+import uuid
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 
 from log import setup_logging
@@ -10,9 +12,12 @@ from models import (
     Job,
     JobStatus,
     Record,
+    SegmentationAddon,
     SegmentationModel,
 )
-from segmentation import runner
+from segmentation import pipeline, runner
+from segmentation.ct_input import UploadError, read_upload
+from settings import data_dir
 
 DESCRIPTION = """
 The API accepts one ZIP archive of DICOM files or one NIfTI file, segments it with a
@@ -44,21 +49,49 @@ app = FastAPI(title="HoloRepository API", version="0.1.0", description=DESCRIPTI
 # --- Jobs ---
 
 
-@app.post("/new-job", tags=["jobs"])
+@app.post(
+    "/new-job",
+    tags=["jobs"],
+    responses={
+        400: {"description": "The upload isn't a readable CT (the message says why)."},
+        413: {"description": "The scan has more voxels than this server takes."},
+    },
+)
 async def create_job(
     file: Annotated[
         UploadFile,
         File(description="One ZIP archive of a DICOM folder, or one NIfTI file."),
     ],
-    file_type: Annotated[FileType, Form()],
+    file_type: Annotated[FileType, Form(description="`dicom` (a ZIP) or `nifti`.")],
     model: Annotated[SegmentationModel, Form()] = SegmentationModel.nv_segment_ct,
+    addons: Annotated[
+        list[SegmentationAddon],
+        Form(
+            description="Add-ons to run after the model; repeat the field for each. Skipped when the organ is absent."
+        ),
+    ] = [],
 ) -> Job:
     """Upload a file and start processing it.
 
     Send `multipart/form-data`. For DICOM, ZIP the folder and send the ZIP as `file`;
-    the server extracts it.
+    the server extracts it. The CT is read before the job id is returned, so a bad upload
+    fails here; processing then runs in the background (poll `GET /job-status`).
     """
-    raise NotImplementedError()
+    try:
+        ct = read_upload(file.file, file_type)
+    except UploadError as error:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+    voxels = math.prod(ct.GetSize())
+    if voxels > pipeline.MAX_VOXELS:
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE,
+            f"The scan has {voxels:,} voxels, over this server's limit of {pipeline.MAX_VOXELS:,}.",
+        )
+    job_id = uuid.uuid4().hex
+    folder = data_dir() / "jobs" / job_id
+    folder.mkdir(parents=True)
+    runner.submit(pipeline.Job(job_id, ct, model, tuple(dict.fromkeys(addons)), folder))
+    return Job(id=job_id)
 
 
 @app.get("/job-status", tags=["jobs"])

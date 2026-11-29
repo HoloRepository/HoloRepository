@@ -1,6 +1,7 @@
 """One job end to end, without HTTP: `load()` once, then `run(job, loaded)` per job (the runner; step 8's benchmark)."""
 
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,10 @@ from segmentation.engines import ENGINES, Engine
 
 log = logging.getLogger(__name__)
 
+# Largest scan a job takes (memory guard): just above the largest scan tested, 192.4 M voxels (512 x 512 x 734).
+# Change per machine with HOLO_MAX_VOXELS; plan section 9, "Limits".
+MAX_VOXELS = int(os.environ.get("HOLO_MAX_VOXELS", "200000000"))
+
 
 @dataclass(frozen=True)
 class Job:
@@ -23,7 +28,7 @@ class Job:
     id: str
     ct: sitk.Image
     model: SegmentationModel
-    addons: tuple[str, ...]  # names in ADDONS
+    addons: tuple[str, ...]  # names in ADDONS, as requested
     folder: Path  # $HOLO_DATA_DIR/jobs/<id>/
 
 

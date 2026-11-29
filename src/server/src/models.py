@@ -32,9 +32,13 @@ class SegmentationModel(StrEnum):
     """Model used to segment the upload."""
 
     nv_segment_ct = "nv-segment-ct"
-    ts_specialist_kidney = "ts-specialist-kidney"
-    ts_specialist_liver = "ts-specialist-liver"
-    ts_specialist_head_n_neck = "ts-specialist-head-n-neck"
+
+
+class SegmentationAddon(StrEnum):
+    """Optional add-on run after the base model: kidney cysts, or liver vessels."""
+
+    kidney = "kidney"
+    liver = "liver"
 
 
 class FileRecord(BaseModel):
@@ -67,4 +71,3 @@ class Job(BaseModel):
     """A newly started job."""
 
     id: str = Field(description="Use with `GET /job-status`.")
-
