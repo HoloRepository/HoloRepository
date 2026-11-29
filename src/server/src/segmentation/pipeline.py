@@ -1,4 +1,4 @@
-"""One job end to end, without HTTP: `load()` once, then `run(job, loaded)` per job (the runner; step 8's benchmark)."""
+"""One job end to end, without HTTP: `load()` once, then `run(job, loaded)` per job (the runner; benchmarks)."""
 
 import json
 import logging
@@ -28,7 +28,7 @@ from segmentation.timing import StageTimer
 log = logging.getLogger(__name__)
 
 # Largest scan a job takes (memory guard): just above the largest scan tested, 192.4 M voxels (512 x 512 x 734).
-# Change per machine with HOLO_MAX_VOXELS; plan section 9, "Limits".
+# Change per machine with HOLO_MAX_VOXELS (README, "Settings and limits").
 MAX_VOXELS = int(os.environ.get("HOLO_MAX_VOXELS", "200000000"))
 
 

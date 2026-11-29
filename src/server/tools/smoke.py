@@ -25,7 +25,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-# The "everything" classes: 1-132 minus these (docs/demo-evals.md, NV-Segment-CT release facts).
+# The "everything" classes: 1-132 minus these (NV-Segment-CT release facts).
 EXCLUDED = {2, 16, 18, 20, 21, 23, 24, 25, 26, 27, 128, 129, 130, 131, 132}
 EVERYTHING = [c for c in range(1, 133) if c not in EXCLUDED]
 WINDOW = 128

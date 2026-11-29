@@ -1,5 +1,5 @@
 """Accuracy against expert labels, copied from the prototype's scoring (holo/segmentation/scoring.py, fusion.tokens,
-labels.pretty, engine_eval_report.boot) so numbers compare like for like. Reused by step 8.
+labels.pretty, engine_eval_report.boot) so numbers compare like for like. Reused by the full benchmark.
 
 Expert labels are declared next to each CT in its folder's library.json ("ground_truth": file, organs → expert labels
 and name patterns). A pattern matches structure names case-insensitively: words joined by "+" must all appear, "!word"

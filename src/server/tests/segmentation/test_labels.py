@@ -8,7 +8,7 @@ from segmentation.engines.nv_segment_ct.weights import weights_dir
 from segmentation.postprocess import SINGLE_PIECE_ORGANS
 
 LABELS_JSON = Path(labels.__file__).parent / "labels.json"
-# Organ names the add-ons (step 6) and post-processing ask for.
+# Organ names the add-ons and post-processing ask for.
 ADDON_NAMES = [
     "liver", "spleen", "colon", "left kidney", "right kidney", "left kidney cyst", "right kidney cyst", "hepatic vessel",
 ]  # fmt: skip

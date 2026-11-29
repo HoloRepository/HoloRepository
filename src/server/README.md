@@ -27,14 +27,51 @@ uv run python -c "from segmentation import devices; from segmentation.addons imp
 
 ```sh
 cd src
-uv run fastapi dev main.py
+uv run fastapi run main.py     # `fastapi dev` restarts on every code change (and reloads the model)
 ```
 
 Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model.
 
-Data (model files, logs, jobs) lives in `HOLO_DATA_DIR`, by default the per-user app-data folder (`~/Library/Application Support/HoloRepository` on macOS, `%LOCALAPPDATA%\HoloRepository` on Windows). The log is `logs/server.log` there; set `HOLO_LOG_LEVEL=debug` for more detail.
+The server answers requests straight away and loads the model in the background: the log says `Ready in … s` when it can run jobs (about 10 s on an M4; the first start also downloads 1.3 GB of model files). Uploads sent meanwhile wait in the queue. If loading fails (e.g. no internet for the first download), the jobs waiting fail with the reason and the next upload tries again.
+
+Data (model files, logs, jobs) lives in `HOLO_DATA_DIR`, by default the per-user app-data folder (`~/Library/Application Support/HoloRepository` on macOS, `%LOCALAPPDATA%\HoloRepository` on Windows). The log is `logs/server.log` there.
+
+## Jobs
+
+`POST /new-job` reads and checks the CT before returning a job id, then segments it in the background, one job at a time:
+
+```sh
+curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver http://127.0.0.1:8000/new-job
+```
+
+- `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413`.
+- `addons` (optional, repeat for each): `kidney` (kidney cysts) and `liver` (liver vessels), TotalSegmentator models run after NV-Segment-CT. Skipped when the organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
+- Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request both add-ons.
+
+Each job writes to `jobs/<id>/` in the data folder:
+
+| File | Contents |
+|---|---|
+| `ct.nii` | the CT as read (Int16 HU, original grid) |
+| `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
+| `labels.json` | `{"<id>": {"name", "parent"}}` for every id present (`parent`: e.g. a kidney cyst's kidney) |
+| `run.json` | status, versions, model settings, add-on outcomes, time and memory per stage; on failure the error and traceback |
+
+Job statuses are kept in memory only: jobs queued or running are lost when the server restarts.
+
+## Settings and limits
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HOLO_DATA_DIR` | per-user app-data folder | models, logs, jobs |
+| `HOLO_LOG_LEVEL` | `INFO` | `debug` for more detail |
+| `HOLO_MAX_VOXELS` | `200000000` | largest scan a job takes; larger uploads get `413` |
+
+The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/segmentation/pipeline.py` and this table. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
 
 ## Tests
+
+Run them through `uv run`, which uses this folder's `.venv` whatever environment is activated.
 
 ```sh
 uv run pytest            # fast tests
