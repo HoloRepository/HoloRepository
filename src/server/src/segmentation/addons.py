@@ -122,8 +122,21 @@ class TotalSegmentatorAddOn(AddOn):
         if ml < MIN_ML:
             log.info("%s add-on skipped: %s at %.1f mL (under %.0f mL)", self.name, " / ".join(self.main), ml, MIN_ML)
             return None
-        self.predict(ct, label_map)
-        raise NotImplementedError(f"{self.name} add-on: merge not written yet")
+        return self.merge(label_map, self.predict(ct, label_map))
+
+    def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
+        """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
+        their parent organ (NV-Segment-CT's kidney cysts → kidney), then the add-on's voxels are written over."""
+        merged = sitk.GetArrayFromImage(label_map)  # a copy
+        for shared_id in self.outputs.values():
+            if (parent := labels.BY_ID[shared_id].parent) is not None:
+                merged[merged == shared_id] = parent
+        found = sitk.GetArrayViewFromImage(output)
+        for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
+            merged[found == value] = shared_id
+        image = sitk.GetImageFromArray(merged)
+        image.CopyInformation(label_map)
+        return image
 
     def predict(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
         """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU."""
