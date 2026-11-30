@@ -7,13 +7,11 @@ Run from `src/server`:  uv run python scripts/generate_contract.py
 """
 
 import json
-import sys
 from pathlib import Path
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(SERVER_DIR / "src"))
 
-from main import app  # noqa: E402
+from holo.main import app
 
 # FastAPI's built-in error schemas; errors are left out of the contract for now.
 HIDDEN_SCHEMAS = {"HTTPValidationError", "ValidationError"}
@@ -69,9 +67,7 @@ def fields_table(schema: dict) -> list[str]:
     rows = ["| Field | Type | Required | Description |", "| -- | -- | -- | -- |"]
     for name, prop in schema.get("properties", {}).items():
         desc = "; ".join(x for x in [prop.get("description", ""), constraints(prop)] if x)
-        rows.append(
-            f"| `{name}` | {type_of(prop)} | {'yes' if name in required else 'no'} | {cell(desc)} |"
-        )
+        rows.append(f"| `{name}` | {type_of(prop)} | {'yes' if name in required else 'no'} | {cell(desc)} |")
     return rows
 
 
@@ -85,12 +81,8 @@ def render_operation(method: str, path: str, op: dict, schemas: dict) -> list[st
         out.append("| -- | -- | -- | -- | -- |")
         for p in params:
             req = "yes" if p.get("required") else "no"
-            desc = "; ".join(
-                x for x in [p.get("description", ""), constraints(p["schema"])] if x
-            )
-            out.append(
-                f"| `{p['name']}` | {p['in']} | {type_of(p['schema'])} | {req} | {cell(desc)} |"
-            )
+            desc = "; ".join(x for x in [p.get("description", ""), constraints(p["schema"])] if x)
+            out.append(f"| `{p['name']}` | {p['in']} | {type_of(p['schema'])} | {req} | {cell(desc)} |")
         out.append("")
 
     body = op.get("requestBody")
@@ -127,8 +119,10 @@ def render(spec: dict) -> str:
     out = [
         f"# {info['title']} contract (v{info['version']})",
         "",
-        "> Generated from the server code by `scripts/generate_contract.py`. "
-        "Don't edit this file by hand; change the code and regenerate.",
+        (
+            "> Generated from the server code by `scripts/generate_contract.py`. "
+            "Don't edit this file by hand; change the code and regenerate."
+        ),
         "",
         info.get("description", "").strip(),
         "",
@@ -139,9 +133,7 @@ def render(spec: dict) -> str:
     for path, item in spec["paths"].items():
         for method in sorted(item, key=METHOD_ORDER.index):
             op = item[method]
-            groups.setdefault((op.get("tags") or ["other"])[0], []).append(
-                (method, path, op)
-            )
+            groups.setdefault((op.get("tags") or ["other"])[0], []).append((method, path, op))
 
     for tag, ops in groups.items():
         out += [f"## {tag.capitalize()}", ""]

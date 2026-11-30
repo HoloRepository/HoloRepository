@@ -31,7 +31,7 @@ fails here; processing then runs in the background (poll `GET /job-status`).
 | Field | Type | Required | Description |
 | -- | -- | -- | -- |
 | `file` | file | yes | One ZIP archive of a DICOM folder, or one NIfTI file. |
-| `file_type` | [`FileType`](#filetype) | yes | `dicom` (a ZIP) or `nifti`. |
+| `file_type` | [`UploadType`](#uploadtype) | yes | `dicom` (a ZIP) or `nifti`. |
 | `model` | [`SegmentationModel`](#segmentationmodel) | no | default `nv-segment-ct` |
 | `addons` | list of [`SegmentationAddon`](#segmentationaddon) | no | Add-ons to run after the model, repeating the field for each; skipped when the organ is absent; default `[]` |
 
@@ -85,7 +85,7 @@ A single file. Download it with `GET /files/{file_id}`.
 
 Kind of file stored on the server.
 
-Values: `dicom`, `nifti`, `nifti_segmented`, `mz3`
+Values: `nifti`, `nifti_segmented`, `mz3`
 
 ### `Job`
 
@@ -136,3 +136,9 @@ Values: `nv-segment-ct`
 Processing state of a job.
 
 Values: `in_queue`, `in_progress`, `done`, `error`
+
+### `UploadType`
+
+Kind of file uploaded: a ZIP of a DICOM folder, or a NIfTI file.
+
+Values: `dicom`, `nifti`

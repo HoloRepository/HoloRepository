@@ -5,23 +5,34 @@ Streaming and mapping run with a small window and 5 classes (patched), so MONAI'
 
 import dataclasses
 from itertools import pairwise
+from typing import cast
 
 import numpy as np
 import pytest
 import SimpleITK as sitk
 import torch
 import torch.nn.functional as F
+from monai.data.meta_tensor import MetaTensor
 from monai.data.utils import dense_patch_slices
 from monai.inferers.utils import _get_scan_interval, sliding_window_inference
+from monai.networks.nets.vista3d import VISTA3D
 from monai.transforms.compose import Compose
 from monai.transforms.io.array import LoadImage
 
-from segmentation import devices
-from segmentation.engines.nv_segment_ct import inference, mapping
-from segmentation.engines.nv_segment_ct.inference import Slab, buffer_device, pad, plan_rows, stream, windows_per_pass
-from segmentation.engines.nv_segment_ct.mapping import LabelMap, choose
-from segmentation.engines.nv_segment_ct.model import EVERYTHING
-from segmentation.engines.nv_segment_ct.preprocess import (
+from holo import devices
+from holo.models import SegmentationModel
+from holo.segmentation.engines.nv_segment_ct import inference, mapping
+from holo.segmentation.engines.nv_segment_ct.inference import (
+    Slab,
+    buffer_device,
+    pad,
+    plan_rows,
+    stream,
+    windows_per_pass,
+)
+from holo.segmentation.engines.nv_segment_ct.mapping import LabelMap, choose
+from holo.segmentation.engines.nv_segment_ct.model import EVERYTHING
+from holo.segmentation.engines.nv_segment_ct.preprocess import (
     CROP_SCALE_ORIENT,
     RESAMPLE_WITH_MONAI,
     NoBodyError,
@@ -30,7 +41,7 @@ from segmentation.engines.nv_segment_ct.preprocess import (
     resample_on_device,
     to_tensor,
 )
-from segmentation.timing import StageTimer
+from holo.timing import StageTimer
 
 CPU = devices.setup("cpu")
 TILTED = (np.array(sitk.VersorTransform((0.1, 0.2, 1.0), 0.3).GetMatrix()).reshape(3, 3) @ np.diag([1, -1, 1])).ravel()
@@ -61,6 +72,7 @@ def test_to_tensor_matches_load_image(tmp_path, direction):
     ct = make_ct(direction)
     sitk.WriteImage(ct, tmp_path / "ct.nii")
     ours, monai = to_tensor(ct), LoadImage(image_only=True, ensure_channel_first=True)(tmp_path / "ct.nii")
+    assert isinstance(monai, MetaTensor)
     assert torch.equal(ours.as_tensor(), monai.as_tensor().float())
     assert torch.allclose(ours.affine, monai.affine.double(), atol=1e-6)  # NIfTI stores geometry as float32
 
@@ -71,6 +83,7 @@ def test_to_tensor_matches_load_image(tmp_path, direction):
 def test_resampling_matches_spacing(direction, spacing):
     image = to_tensor(make_ct(direction, spacing=spacing))
     ours, monai = resample_on_device(image, CPU), RESAMPLE_WITH_MONAI(image)
+    assert isinstance(monai, MetaTensor)
     assert ours.shape == monai.shape
     assert torch.allclose(ours.affine, monai.affine)
     assert torch.allclose(ours.as_tensor(), monai.as_tensor(), atol=0.05)  # HU, float32 vs MONAI's float64
@@ -83,6 +96,7 @@ def test_preprocess_matches_release_chain(tmp_path, grid_sample):
     sitk.WriteImage(ct, tmp_path / "ct.nii")
     release = Compose([LoadImage(image_only=True, ensure_channel_first=True), RESAMPLE_WITH_MONAI, CROP_SCALE_ORIENT])
     expected = release(tmp_path / "ct.nii")
+    assert isinstance(expected, MetaTensor)
     prepared = preprocess(ct, dataclasses.replace(CPU, grid_sample=grid_sample))
     assert prepared.image.shape == (1, *expected.shape)
     assert torch.allclose(prepared.image[0], expected.as_tensor(), atol=1e-4)
@@ -106,7 +120,8 @@ def test_window_plan_matches_monai(shape):
     assert torch.equal(padded, expected)
     assert all(before + after == d for (before, after), d in zip(padding, diff, strict=True))
 
-    size = padded.shape[2:]
+    x, y, z = padded.shape[2:]
+    size = (x, y, z)
     monai = dense_patch_slices(size, (128,) * 3, _get_scan_interval(size, (128,) * 3, 3, (0.25,) * 3))
     rows = plan_rows(size)
     assert [r.z_start for r in rows] == sorted({int(w[2].start) for w in monai})
@@ -151,7 +166,9 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     monkeypatch.setattr(inference, "windows_per_pass", lambda *_: per_pass)
     image = torch.rand(1, 1, *shape)
     padded, padding = pad(image)
-    slabs = list(stream(Fake(), padded, padding, plan_rows(padded.shape[2:]), CPU, None, StageTimer()))
+    x, y, z = padded.shape[2:]
+    rows = plan_rows((x, y, z))
+    slabs = list(stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer()))
 
     assert slabs[0].z.start == 0 and slabs[-1].z.stop == shape[2]
     assert all(a.z.stop == b.z.start for a, b in pairwise(slabs))  # contiguous, no gaps
@@ -190,11 +207,12 @@ def test_buffer_in_ram_gives_the_same_scores(small, monkeypatch):
     gpu = devices.setup()
     image = torch.rand(1, 1, 20, 30, 50, device=gpu.device)
     padded, padding = pad(image)
-    rows = plan_rows(padded.shape[2:])
+    x, y, z = padded.shape[2:]
+    rows = plan_rows((x, y, z))
 
     def run():
         return torch.cat(
-            [s.scores for s in stream(Fake(), padded, padding, rows, gpu, None, StageTimer())], dim=-1
+            [s.scores for s in stream(cast(VISTA3D, Fake()), padded, padding, rows, gpu, None, StageTimer())], dim=-1
         ).cpu()
 
     on_gpu = run()
@@ -271,14 +289,14 @@ def test_mapping_back_on_oblique_ct(small, choice):
 
 @pytest.mark.slow
 def test_segment_end_to_end():
-    from segmentation.engines import ENGINES
+    from holo.segmentation.engines import ENGINES
 
     device = devices.setup()
-    engine = ENGINES["nv-segment-ct"]()
+    engine = ENGINES[SegmentationModel.nv_segment_ct]()
     engine.load(device)
     ct = make_ct(AXIAL, radii=(110, 90, 60), size=(256, 256, 120), spacing=(1.2, 1.2, 2.5))
     timer = StageTimer(device)
-    labels, names = engine.segment(ct, timer)
+    labels = engine.segment(ct, timer)
 
     assert (labels.GetSize(), labels.GetSpacing(), labels.GetOrigin()) == (
         ct.GetSize(),
@@ -286,5 +304,4 @@ def test_segment_end_to_end():
         ct.GetOrigin(),
     )
     assert labels.GetPixelIDValue() == sitk.sitkUInt16
-    assert set(names) == set(EVERYTHING)
     assert {"preprocessing", "inference", "mapping back"} <= set(timer.report()["stages"])

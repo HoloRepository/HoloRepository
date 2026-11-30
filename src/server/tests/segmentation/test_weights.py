@@ -3,7 +3,7 @@ import torch
 from safetensors import SafetensorError
 from safetensors.torch import load_file, save_file
 
-from segmentation.engines.nv_segment_ct import weights
+from holo.segmentation.engines.nv_segment_ct import weights
 
 
 @pytest.fixture

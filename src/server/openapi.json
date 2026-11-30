@@ -174,7 +174,7 @@
             "description": "One ZIP archive of a DICOM folder, or one NIfTI file."
           },
           "file_type": {
-            "$ref": "#/components/schemas/FileType",
+            "$ref": "#/components/schemas/UploadType",
             "description": "`dicom` (a ZIP) or `nifti`."
           },
           "model": {
@@ -231,7 +231,6 @@
       "FileType": {
         "type": "string",
         "enum": [
-          "dicom",
           "nifti",
           "nifti_segmented",
           "mz3"
@@ -350,6 +349,15 @@
         ],
         "title": "Status",
         "description": "Processing state of a job."
+      },
+      "UploadType": {
+        "type": "string",
+        "enum": [
+          "dicom",
+          "nifti"
+        ],
+        "title": "UploadType",
+        "description": "Kind of file uploaded: a ZIP of a DICOM folder, or a NIfTI file."
       },
       "ValidationError": {
         "properties": {

@@ -1,8 +1,8 @@
 import pytest
 
-from models import SegmentationModel
-from segmentation.addons import ADDONS, AddOn
-from segmentation.engines import ENGINES, Engine
+from holo.models import SegmentationModel
+from holo.segmentation.addons import ADDONS, AddOn
+from holo.segmentation.engines import ENGINES, Engine
 
 
 @pytest.mark.parametrize("model", list(SegmentationModel))

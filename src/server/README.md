@@ -19,8 +19,7 @@ Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.3 GB of
 ## Run
 
 ```sh
-cd src
-uv run fastapi run main.py     # `fastapi dev` restarts on every code change (and reloads the model)
+uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
 ```
 
 Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). Finished jobs from earlier runs are listed there too.
@@ -48,10 +47,10 @@ Each job writes to `jobs/<id>/` in the data folder:
 | `ct.nii` | the CT as read (Int16 HU, original grid) |
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
 | `labels.json` | `{"<id>": {"name", "parent"}}` for every id present (`parent`: e.g. a kidney cyst's kidney) |
-| `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`processing/texturing.py`); not written when there are no labels |
+| `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`); not written when there are no labels |
 | `run.json` | status, versions, model settings, add-on outcomes, time and memory per stage; on failure the error and traceback |
 
-Job statuses are kept in memory only: jobs queued or running are lost when the server restarts.
+Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.
 
 ## Settings and limits
 
@@ -61,7 +60,7 @@ Job statuses are kept in memory only: jobs queued or running are lost when the s
 | `HOLO_LOG_LEVEL` | `INFO` | `debug` for more detail |
 | `HOLO_MAX_VOXELS` | `200000000` | largest scan a job takes; larger uploads get `413` |
 
-The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/segmentation/pipeline.py` and this table. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
+The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
 
 ## Tests
 
@@ -69,13 +68,15 @@ Run them through `uv run`, which uses this folder's `.venv` whatever environment
 
 ```sh
 uv run pytest            # fast tests
-uv run pytest -m slow    # slow tests only: use the real model files
+uv run pytest -m slow    # slow tests only: use the real model files; the add-on ones also need HOLO_TEST_SCANS
 uv run python tools/smoke.py   # GPU check for this machine, writes smoke-report.json
 ```
 
+The add-on slow tests run on two public CTs, kept out of the repo for size: set `HOLO_TEST_SCANS` to a folder holding `kits23_case_00082.nii.gz` (KiTS23) and `msd_hepatic_hepaticvessel_010.nii.gz` (MSD Task08). They're skipped without it.
+
 ## API contract
 
-`API contract.md` and `openapi.json` are generated from the code. Don't edit them by hand: change the endpoints in `src/main.py` or the models in `src/models.py` (docstrings and `Field(description=...)` become the contract text), then regenerate:
+`API contract.md` and `openapi.json` are generated from the code. Don't edit them by hand: change the endpoints in `src/holo/main.py` or the models in `src/holo/models.py` (docstrings and `Field(description=...)` become the contract text), then regenerate:
 
 ```sh
 uv run python scripts/generate_contract.py

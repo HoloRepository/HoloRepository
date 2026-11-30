@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from segmentation import labels
-from segmentation.engines.nv_segment_ct.weights import weights_dir
-from segmentation.postprocess import SINGLE_PIECE_ORGANS
+from holo.segmentation import labels
+from holo.segmentation.engines.nv_segment_ct.weights import weights_dir
+from holo.segmentation.postprocess import SINGLE_PIECE_ORGANS
 
 LABELS_JSON = Path(labels.__file__).parent / "labels.json"
 # Organ names the add-ons and post-processing ask for.

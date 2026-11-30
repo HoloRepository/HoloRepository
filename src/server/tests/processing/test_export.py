@@ -2,20 +2,19 @@ import gzip
 import struct
 from pathlib import Path
 
-import nibabel as nib
 import numpy as np
+from nibabel.affines import apply_affine
 
-from models import MeshStyle, SegmentationModel
-from processing.export import export_mesh_variants
-from processing.texturing import TISSUES, Tissue
-from segmentation import labels
+from holo.models import MeshStyle
+from holo.processing.export import export_mesh_variants
+from holo.processing.texturing import TISSUES, Tissue
+from holo.segmentation import labels
 
 LIVER, HEART = labels.id_of("liver"), labels.id_of("heart")
 
 
 def read_mz3(path):
-    with gzip.open(path, "rb") as f:
-        raw = f.read()
+    raw = gzip.decompress(Path(path).read_bytes())
     magic, attr, n_faces, n_vertices, skip = struct.unpack("<HHIII", raw[:16])
     at = 16 + skip
     faces = np.frombuffer(raw, "<i4", n_faces * 3, at).reshape(-1, 3)
@@ -34,7 +33,7 @@ def test_coloured_mz3_has_each_label_in_its_tissue_colour_in_world_mm(tmp_path):
     affine = np.diag([2.0, 1.0, 0.5, 1.0])
     affine[:3, 3] = [-30, 10, 0]
 
-    written = export_mesh_variants(nib.Nifti1Image(array, affine), SegmentationModel.nv_segment_ct, tmp_path)
+    written = export_mesh_variants(array, affine, tmp_path)
 
     assert list(written) == [MeshStyle.coloured]
     faces, vertices, rgba = read_mz3(written[MeshStyle.coloured])
@@ -47,23 +46,23 @@ def test_coloured_mz3_has_each_label_in_its_tissue_colour_in_world_mm(tmp_path):
 
 
 def test_no_labels_writes_nothing(tmp_path):
-    empty = nib.Nifti1Image(np.zeros((5, 5, 5), np.uint16), np.eye(4))
-    assert export_mesh_variants(empty, SegmentationModel.nv_segment_ct, tmp_path) == {}
+    assert export_mesh_variants(np.zeros((5, 5, 5), np.uint16), np.eye(4), tmp_path) == {}
     assert not list(tmp_path.iterdir())
 
 
 def test_scattered_label_on_thick_slices_stays_within_its_voxels():
     """A label in many specks, too scattered to survive the blur, on 5 mm slices far from the origin (a stray
     "pulmonary vein" from amos_0004, z = 1187 mm): smoothing it on the original grid once stretched it 340 mm."""
-    from processing.meshing import meshing
+    from holo.processing.meshing import meshing
 
     data = np.load(Path(__file__).parent / "data" / "scattered_label.npz")
     shape = tuple(data["shape"])
-    mask = np.unpackbits(data["mask"])[: np.prod(shape)].reshape(shape)
+    mask = np.unpackbits(data["mask"])[: np.prod(shape)].reshape(shape).astype(bool)
 
-    mesh = meshing(nib.Nifti1Image(mask, data["affine"]))
+    mesh = meshing(mask, data["affine"])
+    assert mesh is not None
 
     ijk = np.argwhere(mask)
-    corners = nib.affines.apply_affine(data["affine"], [ijk.min(0) - 0.5, ijk.max(0) + 0.5])
+    corners = apply_affine(data["affine"], [ijk.min(0) - 0.5, ijk.max(0) + 0.5])
     low, high = corners.min(0), corners.max(0)
     assert (mesh.vertices.min(0) > low - 2).all() and (mesh.vertices.max(0) < high + 2).all()

@@ -1,0 +1,145 @@
+"""Job folders and the files stored in them."""
+
+import json
+import re
+import uuid
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from holo.models import FileRecord, FileType, MeshStyle, Record, SegmentationModel, Status
+from holo.settings import data_dir
+
+JOB_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex
+RUN = "run.json"
+LABEL_TABLE = "labels.json"
+MSG_CHARS = 200
+
+# A file's id is "<job id>-<kind>"; each kind is one downloadable file.
+FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
+    "ct": ("ct.nii", FileType.nifti, None),
+    "labels": ("labels.nii", FileType.nifti_segmented, None),
+    "mesh-coloured": ("mesh-coloured.mz3", FileType.mz3, MeshStyle.coloured),
+}
+
+
+class AddonOutcome(BaseModel):
+    requested: list[str] = Field(default_factory=list)
+    run: list[dict[str, Any]] = Field(default_factory=list)
+    skipped: list[str] = Field(default_factory=list)
+    unavailable: list[str] = Field(default_factory=list)
+    failed: dict[str, str] = Field(default_factory=dict)
+
+
+class CTGeometry(BaseModel):
+    size: tuple[int, ...]
+    spacing: tuple[float, ...]
+
+
+class RunRecord(BaseModel):
+    job: str
+    started: str | None = None
+    model: SegmentationModel | None = None
+    voxels: int | None = None
+    ct: CTGeometry | None = None
+    versions: dict[str, Any] | None = None
+    addons: AddonOutcome | None = None
+    engine: dict[str, Any] | None = None
+    status: Status = Status.error
+    error: str | None = None
+    traceback: str | None = None
+    seconds: float | None = None
+    timing: dict[str, Any] | None = None
+
+    def status_message(self) -> str | None:
+        if self.error is None or not self.traceback:
+            return self.error
+        # The stored traceback supplies the exception type when its message is empty.
+        _, _, stack = self.traceback.rpartition("Traceback (most recent call last):\n")
+        summary = next((line for line in stack.splitlines() if line and not line[0].isspace()), "Error")
+        error_type = summary.partition(":")[0].rsplit(".", 1)[-1]
+        return short_error(self.error, error_type)
+
+
+def short_error(error: str, error_type: str) -> str:
+    """The first nonempty line (or SimpleITK's error line), shortened for the client."""
+    lines = [line.strip() for line in error.splitlines() if line.strip()]
+    sitk_error = [line.split("sitk::ERROR:", 1)[1].strip() for line in lines if "sitk::ERROR:" in line]
+    text = (sitk_error or lines or [error_type])[0]
+    return text if len(text) <= MSG_CHARS else text[: MSG_CHARS - 1] + "…"
+
+
+def jobs_dir() -> Path:
+    return data_dir() / "jobs"
+
+
+def new_job_folder() -> tuple[str, Path]:
+    job_id = uuid.uuid4().hex
+    path = jobs_dir() / job_id
+    path.mkdir(parents=True)
+    return job_id, path
+
+
+def folder(job_id: str) -> Path | None:
+    if not JOB_ID.fullmatch(job_id):
+        return None
+    path = jobs_dir() / job_id
+    return path if path.is_dir() else None
+
+
+def file_path(file_id: str) -> Path | None:
+    job_id, _, kind = file_id.partition("-")
+    job_folder = folder(job_id)
+    if job_folder is None or kind not in FILES:
+        return None
+    path = job_folder / FILES[kind][0]
+    return path if path.is_file() else None
+
+
+def write_run(folder: Path, record: RunRecord) -> None:
+    """Replace run.json atomically so a reader sees a complete record during updates."""
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete_on_close=False) as tmp:
+        json.dump(record.model_dump(exclude_none=True), tmp, indent=2, default=str)
+        tmp.close()
+        Path(tmp.name).replace(folder / RUN)
+
+
+def read_run(folder: Path) -> RunRecord | None:
+    """Load the record if present and readable."""
+    try:
+        raw = json.loads((folder / RUN).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return None
+        raw.setdefault("job", folder.name)  # older status-only records may omit the id
+        return RunRecord.model_validate(raw)
+    except OSError, ValueError:
+        return None
+
+
+def fail_unfinished_jobs() -> None:
+    """At startup, mark each job whose processing was interrupted."""
+    for path in jobs_dir().glob(f"*/{RUN}"):
+        record = read_run(path.parent)
+        if record is not None and record.status in (Status.in_queue, Status.in_progress):
+            record.status = Status.error
+            record.error = "The server restarted before this job finished."
+            record.traceback = None
+            write_run(path.parent, record)
+
+
+def list_records() -> list[Record]:
+    runs = jobs_dir().glob(f"*/{RUN}")
+    records = []
+    for run in sorted(runs, key=lambda path: path.stat().st_mtime, reverse=True):  # newest first
+        saved = read_run(run.parent)
+        if saved is None or saved.status != Status.done:
+            continue
+        files = [
+            FileRecord(id=f"{run.parent.name}-{kind}", file_type=file_type, mesh_style=style)
+            for kind, (name, file_type, style) in FILES.items()
+            if (run.parent / name).is_file()
+        ]
+        records.append(Record(id=run.parent.name, files=files))
+    return records
