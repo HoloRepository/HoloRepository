@@ -95,7 +95,7 @@ def read_dicom(folder: Path) -> sitk.Image:
             raise UploadError(f"The DICOM series is '{modality}', not CT")
         if len(files) < 2:
             if first.HasMetaDataKey(FRAMES) and int(first.GetMetaData(FRAMES).strip() or 1) > 1:
-                # Enhanced (multi-frame) DICOM: not supported yet (plan section 15, decided 2026-11-27).
+                # Enhanced (multi-frame) DICOM: not supported yet.
                 raise UploadError("Single-file DICOM scans aren't supported; export the scan as one file per slice")
             raise UploadError("The DICOM series has only one slice; a 3D CT scan is needed")
         reader = sitk.ImageSeriesReader()
