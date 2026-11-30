@@ -1,7 +1,9 @@
+import nibabel as nib
 import numpy as np
 import trimesh
 from nibabel.affines import apply_affine
 from nibabel.spatialimages import SpatialImage
+from scipy import ndimage
 from skimage.measure import marching_cubes
 
 
@@ -40,4 +42,16 @@ def mesh_labels(image: SpatialImage) -> dict[int, trimesh.Trimesh]:
     Returns a mesh per non-zero label, keyed by label value, so each structure can
     get its own colour or texture. Labels with no voxels are left out.
     """
-    ...
+    data = np.asarray(image.dataobj)
+    meshes: dict[int, trimesh.Trimesh] = {}
+    # find_objects gives each label's bounding box, so each label is meshed on its own small crop
+    for index, box in enumerate(ndimage.find_objects(data.astype(np.int32))):
+        if box is None:
+            continue
+        label = index + 1
+        affine = image.affine.copy()
+        affine[:3, 3] = apply_affine(image.affine, [axis.start for axis in box])  # the crop's first voxel
+        mesh = meshing(nib.Nifti1Image((data[box] == label).astype(np.uint8), affine))
+        if mesh is not None:
+            meshes[label] = mesh
+    return meshes

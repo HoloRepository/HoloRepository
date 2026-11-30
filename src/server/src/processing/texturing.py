@@ -13,6 +13,7 @@ import numpy.typing as npt
 import trimesh
 
 from models import SegmentationModel
+from segmentation import labels
 
 # One RGBA row per vertex, uint8 0-255, as MZ3 stores it.
 VertexColours = npt.NDArray[np.uint8]
@@ -69,16 +70,37 @@ TISSUES: dict[Tissue, TissueLook] = {
 }
 """Starting values; tune by eye in the viewer."""
 
+BONES = ("bone", "vertebrae", "rib", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull", "sternum")
+# Name words → tissue, checked in order: findings first (a liver tumour isn't liver), then vessels (the portal and
+# splenic vein isn't spleen), then organs. Names come from the shared label list (segmentation/labels.json).
+KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
+    (("tumor", "cyst", "mass", "lesion", "cancer"), Tissue.other),
+    (("artery", "aorta", "trunk"), Tissue.artery),
+    (("vein", "vena", "vessel"), Tissue.vein),
+    (("liver", "hepatic"), Tissue.liver),
+    (("kidney",), Tissue.kidney),
+    (("spleen",), Tissue.spleen),
+    (BONES, Tissue.bone),
+    (("gluteus", "autochthon", "iliopsoas"), Tissue.muscle),
+]
+
+
+def tissue_of(name: str) -> Tissue:
+    """The tissue a label name belongs to; `Tissue.other` when no word matches."""
+    words = name.lower()
+    return next((tissue for keys, tissue in KEYWORDS if any(key in words for key in keys)), Tissue.other)
+
+
+# Every model uses the shared label ids, so each gets the same map. Labels missing here use `Tissue.other`.
 LABELS: dict[SegmentationModel, dict[int, Tissue]] = {
-    # TODO: fill each model's label map from its label list. Labels missing here
-    # use `Tissue.other`.
-    SegmentationModel.nv_segment_ct: {},
+    model: {i: tissue for i, label in labels.BY_ID.items() if (tissue := tissue_of(label.name)) is not Tissue.other}
+    for model in SegmentationModel
 }
 
 
 def colour_flat(mesh: trimesh.Trimesh, colour: RGB) -> VertexColours:
     """Give every vertex of `mesh` the same colour."""
-    ...
+    return np.tile(np.array([*colour, 255], dtype=np.uint8), (len(mesh.vertices), 1))
 
 
 def sample_texture(

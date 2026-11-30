@@ -112,7 +112,7 @@ def start_server(monkeypatch, tmp_path):
         addons = {"kidney": AddOn("fail"), "liver": AddOn("vessels")} if addons is None else addons
         server = Server(setup("cpu"), engine or Engine(), addons, load_hook)
         monkeypatch.setattr(pipeline, "load", server.load)
-        monkeypatch.setattr(pipeline, "_mesh", lambda folder: server.mesh(folder))
+        monkeypatch.setattr(pipeline, "_mesh", lambda folder, model: server.mesh(folder))
         server.client = stack.enter_context(TestClient(main.app))  # runs the lifespan: starts the runner
         return server
 
@@ -180,6 +180,39 @@ def test_run_json_records_the_job(server, tmp_path):
     stages = record["timing"]["stages"]
     assert {"writing ct", "inference", "post-processing", "writing labels", "meshing"} <= set(stages)
     assert {"peak_device_gb", "peak_ram_gb"} <= set(record["timing"]) and record["seconds"] >= 0
+
+
+def test_done_job_listed_with_downloadable_files(server, tmp_path):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(job_id, "done")
+    (folder_of(job_id, tmp_path) / "mesh-coloured.mz3").write_bytes(b"mesh")  # meshing is a stand-in here
+
+    assert server.client.get("/job-status", params={"job_id": job_id}).json() == {"status": "done", "msg": None}
+    (record,) = server.client.get("/records").json()
+    assert record["id"] == job_id
+    assert [(f["id"], f["file_type"], f["mesh_style"]) for f in record["files"]] == [
+        (f"{job_id}-ct", "nifti", None),
+        (f"{job_id}-labels", "nifti_segmented", None),
+        (f"{job_id}-mesh-coloured", "mz3", "coloured"),
+    ]
+    assert server.client.get(f"/files/{job_id}-mesh-coloured").content == b"mesh"
+    ct = server.client.get(f"/files/{job_id}-ct").content
+    assert ct == (folder_of(job_id, tmp_path) / "ct.nii").read_bytes()
+
+
+@pytest.mark.parametrize("file_id", ["0" * 32 + "-ct", "..-ct", "{job}-run.json", "{job}"])
+def test_unknown_files_and_jobs_get_404(server, tmp_path, file_id):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(job_id, "done")
+    assert server.client.get(f"/files/{file_id.format(job=job_id)}").status_code == 404
+    assert server.client.get("/job-status", params={"job_id": "0" * 32}).status_code == 404
+
+
+def test_status_after_restart_comes_from_run_json(server, tmp_path, monkeypatch):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(job_id, "done")
+    monkeypatch.setattr(runner, "_statuses", {})  # statuses are in memory only
+    assert server.client.get("/job-status", params={"job_id": job_id}).json()["status"] == "done"
 
 
 def test_dicom_zip_job_runs_to_done(server, tmp_path):

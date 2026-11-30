@@ -12,11 +12,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import monai
+import nibabel as nib
 import numpy as np
 import SimpleITK as sitk
 import torch
 
 from models import SegmentationModel
+from processing.export import export_mesh_variants
 from segmentation import devices, labels
 from segmentation.addons import ADDONS, AddOn
 from segmentation.ct_input import write_ct
@@ -101,7 +103,7 @@ def run(job: Job, loaded: Loaded) -> None:
             ids = np.unique(sitk.GetArrayViewFromImage(label_map))
             (job.folder / "labels.json").write_text(json.dumps(labels.table_for(ids), indent=2), encoding="utf-8")
         with timer("meshing"):
-            _mesh(job.folder)
+            _mesh(job.folder, job.model)
         record["status"] = "done"
     except Exception as error:
         record |= {"status": "error", "error": str(error), "traceback": traceback.format_exc()}
@@ -137,9 +139,10 @@ def _run_addons(job: Job, loaded: Loaded, label_map: sitk.Image, timer: StageTim
     return label_map
 
 
-def _mesh(folder: Path) -> None:
-    """Meshing of labels.nii, to be connected by the meshing teammate; an exception here fails the job."""
-    log.info("Meshing not connected yet: %s", folder / "labels.nii")
+def _mesh(folder: Path, model: SegmentationModel) -> None:
+    """The job's MZ3 meshes from labels.nii, next to it; an exception here fails the job."""
+    written = export_mesh_variants(nib.load(folder / "labels.nii"), model, folder)
+    log.info("Meshes written: %s", ", ".join(path.name for path in written.values()) or "none (no labels)")
 
 
 def _versions() -> dict:
