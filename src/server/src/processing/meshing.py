@@ -42,9 +42,13 @@ def meshing(image: SpatialImage) -> trimesh.Trimesh | None:
     # so they line up with the source NIfTI without any further transform
     vertices_mm = apply_affine(image.affine, vertices)
 
-    mesh = trimesh.Trimesh(vertices=vertices_mm, faces=faces, process=True)
+    # smoothed around the origin and moved back: far from it (scans sit hundreds of mm out) trimesh's
+    # Taubin filter is unstable and can stretch a small piece tens or hundreds of mm out of place
+    centre = vertices_mm.mean(axis=0)
+    mesh = trimesh.Trimesh(vertices=vertices_mm - centre, faces=faces, process=True)
     mesh.fix_normals(multibody=True)
     _ = trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=0.53, iterations=20)
+    mesh.apply_translation(centre)
     return mesh
 
 
