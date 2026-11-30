@@ -7,7 +7,8 @@ selected model, and returns downloadable results, including an `.mz3` mesh.
 
 ## Client workflow
 
-1. Upload a file and pick a model with `POST /new-job`.
+1. Upload a file and pick a model (and any add-ons) with `POST /new-job`. A file that isn't a
+   readable CT gets `400`, a scan too large for this server `413`, each with a `detail` message.
 2. Poll `GET /job-status?job_id=...` until `status` is `done`.
 3. Find the record's files with `GET /records`, then download each with
    `GET /files/{file_id}`.
@@ -22,15 +23,17 @@ Durations are in seconds. Display `.mz3` meshes with
 Upload a file and start processing it.
 
 Send `multipart/form-data`. For DICOM, ZIP the folder and send the ZIP as `file`;
-the server extracts it.
+the server extracts it. The CT is read before the job id is returned, so a bad upload
+fails here; processing then runs in the background (poll `GET /job-status`).
 
 **Request body** (`multipart/form-data`)
 
 | Field | Type | Required | Description |
 | -- | -- | -- | -- |
 | `file` | file | yes | One ZIP archive of a DICOM folder, or one NIfTI file. |
-| `file_type` | [`FileType`](#filetype) | yes |  |
+| `file_type` | [`FileType`](#filetype) | yes | `dicom` (a ZIP) or `nifti`. |
 | `model` | [`SegmentationModel`](#segmentationmodel) | no | default `nv-segment-ct` |
+| `addons` | list of [`SegmentationAddon`](#segmentationaddon) | no | Add-ons to run after the model, repeating the field for each; skipped when the organ is absent; default `[]` |
 
 **Response `200`:** [`Job`](#job)
 
@@ -99,7 +102,7 @@ Status of a processing job.
 | Field | Type | Required | Description |
 | -- | -- | -- | -- |
 | `status` | [`Status`](#status) | yes |  |
-| `msg` | `string` \| `null` | no |  |
+| `msg` | `string` \| `null` | no | Set when `status` is `error`: a short reason to show the user. |
 
 ### `MeshStyle`
 
@@ -116,11 +119,17 @@ A record, linking all the files that belong to one upload.
 | `id` | `string` | yes |  |
 | `files` | list of [`FileRecord`](#filerecord) | yes |  |
 
+### `SegmentationAddon`
+
+Optional add-on run after the base model: kidney cysts, or liver vessels.
+
+Values: `kidney`, `liver`
+
 ### `SegmentationModel`
 
 Model used to segment the upload.
 
-Values: `nv-segment-ct`, `ts-specialist-kidney`, `ts-specialist-liver`, `ts-specialist-head-n-neck`
+Values: `nv-segment-ct`
 
 ### `Status`
 

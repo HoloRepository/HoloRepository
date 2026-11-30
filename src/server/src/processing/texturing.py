@@ -73,9 +73,6 @@ LABELS: dict[SegmentationModel, dict[int, Tissue]] = {
     # TODO: fill each model's label map from its label list. Labels missing here
     # use `Tissue.other`.
     SegmentationModel.nv_segment_ct: {},
-    SegmentationModel.ts_specialist_kidney: {},
-    SegmentationModel.ts_specialist_liver: {},
-    SegmentationModel.ts_specialist_head_n_neck: {},
 }
 
 
