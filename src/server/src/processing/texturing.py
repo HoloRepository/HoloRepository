@@ -43,6 +43,7 @@ class Tissue(StrEnum):
     spleen = "spleen"
     bone = "bone"
     muscle = "muscle"
+    lung = "lung"
     artery = "artery"
     vein = "vein"
     other = "other"
@@ -64,13 +65,18 @@ TISSUES: dict[Tissue, TissueLook] = {
     Tissue.spleen: TissueLook((130, 50, 70), TissueTexture((105, 40, 55), (70, 25, 40), 3.5, 0.35)),
     Tissue.bone: TissueLook((230, 220, 195), TissueTexture((225, 215, 190), (190, 175, 145), 1.5, 0.3)),
     Tissue.muscle: TissueLook((180, 70, 70), TissueTexture((160, 55, 55), (110, 30, 35), 1.0, 0.5)),
+    Tissue.lung: TissueLook((225, 150, 160), TissueTexture((215, 140, 150), (170, 95, 110), 2.5, 0.3)),
     Tissue.artery: TissueLook((200, 40, 40), TissueTexture((185, 35, 35), (140, 20, 25), 2.0, 0.25)),
     Tissue.vein: TissueLook((60, 70, 170), TissueTexture((70, 60, 130), (45, 35, 90), 2.0, 0.25)),
     Tissue.other: TissueLook((200, 170, 150), TissueTexture((190, 160, 140), (150, 120, 105), 3.0, 0.3)),
 }
 """Starting values; tune by eye in the viewer."""
 
-BONES = ("bone", "vertebrae", "rib", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull", "sternum")
+# "cartilage": the costal cartilages join the ribs to the sternum, so they read as part of the rib cage
+BONES = (
+    "bone", "vertebrae", "rib", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull", "sternum",
+    "cartilage",
+)  # fmt: skip
 # Name words → tissue, checked in order: findings first (a liver tumour isn't liver), then vessels (the portal and
 # splenic vein isn't spleen), then organs. Names come from the shared label list (segmentation/labels.json).
 KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
@@ -82,6 +88,7 @@ KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
     (("spleen",), Tissue.spleen),
     (BONES, Tissue.bone),
     (("gluteus", "autochthon", "iliopsoas"), Tissue.muscle),
+    (("lung",), Tissue.lung),
 ]
 
 
