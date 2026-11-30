@@ -120,6 +120,10 @@ nv.onLocationChange = (data) => {
 let mode = "3d";
 let current = null;
 
+// NiiVue 0.69 ray-casts every loaded volume in the 3D view even at opacity 0: ~90 ms a frame for a 768×768×90 CT,
+// against ~4 ms for a 3.9 M-triangle mesh alone. 3D mode hides the volumes, so skip that pass.
+nv.drawImage3D = () => {};
+
 function setStatus(text, kind = "") {
   $("status").textContent = text;
   $("status").className = kind;
