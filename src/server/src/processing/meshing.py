@@ -6,8 +6,8 @@ from nibabel.spatialimages import SpatialImage
 from scipy import ndimage
 from skimage.measure import marching_cubes
 
-SMOOTH_SIGMA = 1.0  # voxels: removes the staircase without eating small structures
-THICK_SIGMA = 1.5  # voxels, along a thick-slice axis (over 1.5x the finest spacing), whose steps show the most
+GRID_MM = 1.0  # each label is resampled to this isotropic grid before meshing
+SIGMA_MM = 2.0  # then blurred by this much: enough to round off the ramps between 5 mm slices
 PAD = 4  # voxels around a label's crop: room for the blur to fall to 0
 
 
@@ -22,16 +22,20 @@ def meshing(image: SpatialImage) -> trimesh.Trimesh | None:
     # padding to close off surfaces that are close to endges (wide enough for the blur below)
     padded = np.pad(mask, pad_width=PAD, constant_values=False).astype(np.float32)
 
-    # blurring the mask by about a voxel removes the staircase that thick CT slices leave on
-    # the surface; the 0.5 level stays on the original boundary for anything thicker than that.
-    # Something only a voxel or two thick can fade below 0.5: then it's meshed unblurred
+    # CT slices are often 3-5 mm apart against <1 mm in-plane, which leaves a staircase on every
+    # surface. Resampling to a 1 mm grid (trilinear) ramps the surface between slices instead,
+    # and a 2 mm blur rounds off what's left; the 0.5 level stays on the boundary of anything thicker.
+    # Something too thin to survive that is meshed on its own grid, unblurred
     spacing = np.linalg.norm(image.affine[:3, :3], axis=0)
-    sigma = [THICK_SIGMA if mm > 1.5 * spacing.min() else SMOOTH_SIGMA for mm in spacing]
-    smoothed = ndimage.gaussian_filter(padded, sigma=sigma)
-    field = smoothed if smoothed.max() > 0.5 else padded
-
-    # adding triangles based on the cube
-    vertices, faces, _, _ = marching_cubes(field, level=0.5, allow_degenerate=False)
+    fine = ndimage.zoom(padded, spacing / GRID_MM, order=1, grid_mode=True, mode="grid-constant")
+    fine = ndimage.gaussian_filter(fine, sigma=SIGMA_MM / GRID_MM)
+    if fine.max() > 0.5:
+        vertices, faces, _, _ = marching_cubes(fine, level=0.5, allow_degenerate=False)
+        # grid_mode zoom: the fine grid's voxel centres sit at (i + 0.5) / zoom - 0.5 in the padded grid
+        zoom = np.array(fine.shape) / np.array(padded.shape)
+        vertices = (vertices + 0.5) / zoom - 0.5
+    else:
+        vertices, faces, _, _ = marching_cubes(padded, level=0.5, allow_degenerate=False)
     vertices -= PAD
 
     # voxel -> RAS millimetres; niivue renders meshes in this same space,
