@@ -23,7 +23,7 @@ cd src
 uv run fastapi run main.py     # `fastapi dev` restarts on every code change (and reloads the model)
 ```
 
-Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model.
+Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). Finished jobs from earlier runs are listed there too.
 
 The server answers requests straight away and loads the model in the background: the log says `Ready in … s` when it can run jobs (about 10 s on an M4; the first start also downloads 1.3 GB of model files). Uploads sent meanwhile wait in the queue. If loading fails (e.g. no internet for the first download), the jobs waiting fail with the reason and the next upload tries again.
 
@@ -48,6 +48,7 @@ Each job writes to `jobs/<id>/` in the data folder:
 | `ct.nii` | the CT as read (Int16 HU, original grid) |
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
 | `labels.json` | `{"<id>": {"name", "parent"}}` for every id present (`parent`: e.g. a kidney cyst's kidney) |
+| `mesh-coloured.mz3` | every label meshed separately (marching cubes, Taubin smoothing) and merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`processing/texturing.py`); not written when there are no labels |
 | `run.json` | status, versions, model settings, add-on outcomes, time and memory per stage; on failure the error and traceback |
 
 Job statuses are kept in memory only: jobs queued or running are lost when the server restarts.

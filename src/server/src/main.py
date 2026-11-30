@@ -1,20 +1,26 @@
+import json
 import math
+import re
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BeforeValidator
 
 from log import setup_logging
 from models import (
+    FileRecord,
     FileType,
     Job,
     JobStatus,
+    MeshStyle,
     Record,
     SegmentationAddon,
     SegmentationModel,
+    Status,
 )
 from segmentation import pipeline, runner
 from segmentation.ct_input import UploadError, read_upload
@@ -35,6 +41,34 @@ selected model, and returns downloadable results, including an `.mz3` mesh.
 Durations are in seconds. Display `.mz3` meshes with
 [NiiVue](https://niivue.com/docs/guide/meshes/).
 """
+
+
+VIEWER = Path(__file__).parent / "viewer.html"
+
+# A file's id is "<job id>-<kind>"; each kind is one file in the job's folder.
+FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
+    "ct": ("ct.nii", FileType.nifti, None),
+    "labels": ("labels.nii", FileType.nifti_segmented, None),
+    "mesh-coloured": ("mesh-coloured.mz3", FileType.mz3, MeshStyle.coloured),
+}
+JOB_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex, as create_job makes them
+
+
+def _job_folder(job_id: str) -> Path | None:
+    """The job's folder, or None for an id create_job couldn't have made or a job that doesn't exist."""
+    if not JOB_ID.fullmatch(job_id):
+        return None
+    folder = data_dir() / "jobs" / job_id
+    return folder if folder.is_dir() else None
+
+
+def _saved_status(folder: Path) -> JobStatus | None:
+    """The status run.json recorded, for jobs from before a restart (the runner keeps statuses in memory only)."""
+    try:
+        run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return JobStatus(status=Status(run.get("status", "error")), msg=run.get("error"))
 
 
 @asynccontextmanager
@@ -105,7 +139,11 @@ async def create_job(
 @app.get("/job-status", tags=["jobs"])
 async def get_job_status(job_id: str) -> JobStatus:
     """Get a processing job's status."""
-    raise NotImplementedError()
+    if found := runner.status(job_id):
+        return found
+    if (folder := _job_folder(job_id)) and (saved := _saved_status(folder)):
+        return saved
+    raise HTTPException(status.HTTP_404_NOT_FOUND, f"No job {job_id}.")
 
 
 # --- Records & files ---
@@ -114,7 +152,19 @@ async def get_job_status(job_id: str) -> JobStatus:
 @app.get("/records", tags=["records"])
 async def list_records() -> list[Record]:
     """List records. Each record links all the files that belong to one upload."""
-    raise NotImplementedError()
+    folders = (data_dir() / "jobs").glob("*/run.json")
+    records = []
+    for run in sorted(folders, key=lambda path: path.stat().st_mtime, reverse=True):  # newest first
+        saved = _saved_status(run.parent)
+        if saved is None or saved.status != Status.done:
+            continue
+        files = [
+            FileRecord(id=f"{run.parent.name}-{kind}", file_type=file_type, mesh_style=style)
+            for kind, (name, file_type, style) in FILES.items()
+            if (run.parent / name).exists()
+        ]
+        records.append(Record(id=run.parent.name, files=files))
+    return records
 
 
 @app.get(
@@ -125,4 +175,24 @@ async def list_records() -> list[Record]:
 )
 async def download_file(file_id: str) -> FileResponse:
     """Download a file's raw bytes."""
-    raise NotImplementedError()
+    job_id, _, kind = file_id.partition("-")
+    folder = _job_folder(job_id)
+    if folder is None or kind not in FILES or not (path := folder / FILES[kind][0]).exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No file {file_id}.")
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
+
+
+# --- Viewer (for checking results by eye; not part of the client contract) ---
+
+
+@app.get("/", include_in_schema=False)
+async def viewer() -> HTMLResponse:
+    return HTMLResponse(VIEWER.read_text(encoding="utf-8"))
+
+
+@app.get("/viewer/labels/{job_id}", include_in_schema=False)
+async def viewer_labels(job_id: str) -> dict:
+    """The job's labels.json: names for the label ids, shown when hovering a label."""
+    if (folder := _job_folder(job_id)) is None or not (path := folder / "labels.json").exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No labels for job {job_id}.")
+    return json.loads(path.read_text(encoding="utf-8"))
