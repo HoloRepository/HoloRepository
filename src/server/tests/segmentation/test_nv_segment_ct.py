@@ -169,7 +169,7 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     [(None, 5.0, 3.0, "gpu"), (20.0, 5.0, 3.0, "gpu"), (7.0, 5.0, 3.0, "cpu"), (7.0, 5.0, None, "gpu")],
 )
 def test_buffer_goes_to_ram_only_when_it_does_not_fit(monkeypatch, free, buffer, window, expected):
-    monkeypatch.setattr(inference, "_free_ram_gb", lambda: 64.0)
+    monkeypatch.setattr(inference, "_free_ram_gb", lambda where: 64.0)
     gpu = dataclasses.replace(CPU, device=torch.device("meta"))  # stands in for a GPU
     object.__setattr__(gpu, "free_gb", lambda: free)
     assert buffer_device(buffer, gpu, window).type == {"gpu": "meta", "cpu": "cpu"}[expected]
@@ -177,7 +177,7 @@ def test_buffer_goes_to_ram_only_when_it_does_not_fit(monkeypatch, free, buffer,
 
 @pytest.mark.parametrize("on_gpu", [True, False])  # GPU falling back to RAM; the CPU itself
 def test_buffer_too_big_for_ram_raises(monkeypatch, on_gpu):
-    monkeypatch.setattr(inference, "_free_ram_gb", lambda: 6.0)
+    monkeypatch.setattr(inference, "_free_ram_gb", lambda where: 6.0)
     device = dataclasses.replace(CPU, device=torch.device("meta") if on_gpu else CPU.device)  # a copy: CPU is shared
     object.__setattr__(device, "free_gb", lambda: 4.0 if on_gpu else None)
     with pytest.raises(inference.ScanTooWideError, match="too wide for this machine: it needs 8.0 GB"):

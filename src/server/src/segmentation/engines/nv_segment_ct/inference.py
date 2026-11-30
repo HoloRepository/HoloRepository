@@ -150,14 +150,19 @@ def buffer_device(buffer_gb: float, device: Device, window_gb: float | None) -> 
     if device.type != "mps" and free is not None and window_gb is not None and buffer_gb + window_gb + MARGIN_GB > free:
         log.info("Score buffer (%.1f GB) doesn't fit in %.1f GB free on %s: kept in system RAM", buffer_gb, free, where)
         where = torch.device("cpu")
-    if where.type in ("cpu", "mps") and buffer_gb + MARGIN_GB > (ram := _free_ram_gb()):
+    if where.type in ("cpu", "mps") and buffer_gb + MARGIN_GB > (ram := _free_ram_gb(where)):
         raise ScanTooWideError(
             f"The scan is too wide for this machine: it needs {buffer_gb:.1f} GB of working memory, {ram:.1f} GB is free"
         )
     return where
 
 
-def _free_ram_gb() -> float:
+def _free_ram_gb(where: torch.device) -> float:
+    """Memory the buffer can use. On MPS, what Metal still allows this process: macOS compresses and swaps other apps'
+    memory, so the system's "available" figure (~6 GB on a 16 GB Mac with apps open) rejects scans that run fine."""
+    if where.type == "mps":
+        torch.mps.empty_cache()  # the warm-up's cached memory, ~3 GB
+        return (torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()) / GB
     return psutil.virtual_memory().available / GB
 
 
