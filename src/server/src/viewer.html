@@ -85,7 +85,12 @@ const $ = (id) => document.getElementById(id);
 const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: false, isColorbar: false,
                         multiplanarShowRender: SHOW_RENDER.NEVER });
 await nv.attachTo("gl");
-nv.onLocationChange = (data) => { $("hover").textContent = data.string; };
+window.nv = nv; // for poking at the scene from the browser console
+let names = {}; // label id → {name, parent}, from the job's labels.json
+nv.onLocationChange = (data) => {
+  const id = Math.round(data.values?.[1]?.value ?? 0);
+  $("hover").textContent = `${data.string}${id ? ` · ${names[id]?.name ?? `label ${id}`}` : ""}`;
+};
 
 let mode = "3d";
 let current = null;
@@ -95,20 +100,6 @@ function setStatus(text, kind = "") {
   $("status").className = kind;
 }
 
-// One distinct colour per label id (golden-angle hues), names from the job's labels.json.
-function labelColormap(names) {
-  const max = Math.max(0, ...Object.keys(names).map(Number));
-  const cm = { R: [], G: [], B: [], A: [], I: [], labels: [] };
-  for (let i = 0; i <= max; i++) {
-    const h = (i * 137.508) % 360, s = 0.65, l = 0.55;
-    const f = (n) => { const k = (n + h / 30) % 12; return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
-    cm.R.push(Math.round(255 * f(0))); cm.G.push(Math.round(255 * f(8))); cm.B.push(Math.round(255 * f(4)));
-    cm.A.push(i === 0 ? 0 : 255); cm.I.push(i);
-    cm.labels.push(i === 0 ? "" : (names[i]?.name ?? `label ${i}`));
-  }
-  return cm;
-}
-
 // 3D: only the mesh (a CT volume rendering would hide it). Slices: CT with the label overlay.
 function applyMode() {
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
@@ -116,6 +107,8 @@ function applyMode() {
   const slices = mode === "slices";
   nv.setOpacity(0, slices ? 1 : 0);
   if (nv.volumes[1]) nv.setOpacity(1, slices ? Number($("labelOpacity").value) : 0);
+  // NiiVue draws meshes on 2D slices too, where they would cover the CT
+  if (nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", slices ? 0 : Number($("meshOpacity").value));
   nv.setSliceType(slices ? SLICE_TYPE.MULTIPLANAR : SLICE_TYPE.RENDER);
 }
 
@@ -126,16 +119,18 @@ async function show(record) {
   const has = (kind) => record.files.some((f) => f.id === `${record.id}-${kind}`);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
   const volumes = [{ url: `/files/${record.id}-ct`, name: "ct.nii", colormap: "gray", cal_min: -160, cal_max: 240 }];
-  if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", opacity: 0.5 });
+  if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", colormap: "random" });
   await nv.loadVolumes(volumes);
+  names = {};
   if (nv.volumes[1]) {
-    const names = await fetch(`/viewer/labels/${record.id}`).then((r) => (r.ok ? r.json() : {}));
-    nv.volumes[1].setColormapLabel(labelColormap(names));
+    // NiiVue's "random" map gives neighbouring ids distinct colours; an overlay is transparent below cal_min, so
+    // the background (0) stays clear. (A colormapLabel LUT tinted the whole background in NiiVue 0.69.)
+    Object.assign(nv.volumes[1], { cal_min: 0.5, cal_max: 255 });
     nv.updateGLVolume();
+    names = await fetch(`/viewer/labels/${record.id}`).then((r) => (r.ok ? r.json() : {}));
   }
   if (has("mesh-coloured")) {
     await nv.loadMeshes([{ url: `/files/${record.id}-mesh-coloured`, name: "mesh.mz3" }]);
-    nv.setMeshProperty(nv.meshes[0].id, "opacity", Number($("meshOpacity").value));
   } else if (mode === "3d") {
     mode = "slices";
   }
@@ -213,7 +208,7 @@ $("mode").onclick = (event) => {
   applyMode();
 };
 $("labelOpacity").oninput = () => { if (mode === "slices" && nv.volumes[1]) nv.setOpacity(1, Number($("labelOpacity").value)); };
-$("meshOpacity").oninput = () => { if (nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", Number($("meshOpacity").value)); };
+$("meshOpacity").oninput = () => { if (mode === "3d" && nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", Number($("meshOpacity").value)); };
 
 const records = await loadRecords();
 if (records.length) show(records[0]).catch((e) => setStatus(String(e), "error"));
