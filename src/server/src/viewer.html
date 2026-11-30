@@ -79,7 +79,7 @@
 </main>
 
 <script type="module">
-import { Niivue, SLICE_TYPE, SHOW_RENDER } from "https://cdn.jsdelivr.net/npm/@niivue/niivue@0.69.0/dist/index.js";
+import { Niivue, NVMesh, SLICE_TYPE, SHOW_RENDER } from "https://cdn.jsdelivr.net/npm/@niivue/niivue@0.69.0/dist/index.js";
 
 const $ = (id) => document.getElementById(id);
 const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: false, isColorbar: false,
@@ -112,25 +112,42 @@ function applyMode() {
   nv.setSliceType(slices ? SLICE_TYPE.MULTIPLANAR : SLICE_TYPE.RENDER);
 }
 
-async function show(record) {
+// Loads run one at a time (NiiVue can't cancel one halfway); a load that's no longer wanted when its turn comes, or
+// partway through, stops, so its late files don't land on top of the result now selected.
+let loading = Promise.resolve();
+function show(record) {
   current = record.id;
   renderRecords(lastRecords);
+  // a failed load was already reported by its caller; the next one still runs
+  loading = loading.catch(() => {}).then(() => (current === record.id ? load(record) : undefined));
+  return loading;
+}
+
+async function load(record) {
+  const stale = () => current !== record.id;
   setStatus("Loading result…", "busy");
   const has = (kind) => record.files.some((f) => f.id === `${record.id}-${kind}`);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
   const volumes = [{ url: `/files/${record.id}-ct`, name: "ct.nii", colormap: "gray", cal_min: -160, cal_max: 240 }];
   if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", colormap: "random" });
   await nv.loadVolumes(volumes);
+  if (stale()) return;
   names = {};
   if (nv.volumes[1]) {
     // NiiVue's "random" map gives neighbouring ids distinct colours; an overlay is transparent below cal_min, so
     // the background (0) stays clear. (A colormapLabel LUT tinted the whole background in NiiVue 0.69.)
     Object.assign(nv.volumes[1], { cal_min: 0.5, cal_max: 255 });
     nv.updateGLVolume();
-    names = await fetch(`/viewer/labels/${record.id}`).then((r) => (r.ok ? r.json() : {}));
+    const found = await fetch(`/viewer/labels/${record.id}`).then((r) => (r.ok ? r.json() : {}));
+    if (stale()) return;
+    names = found;
   }
   if (has("mesh-coloured")) {
-    await nv.loadMeshes([{ url: `/files/${record.id}-mesh-coloured`, name: "mesh.mz3" }]);
+    for (const m of [...nv.meshes]) nv.removeMesh(m);
+    const mesh = await NVMesh.loadFromUrl({ url: `/files/${record.id}-mesh-coloured`, name: "mesh.mz3", gl: nv.gl });
+    if (stale()) return;
+    for (const m of [...nv.meshes]) nv.removeMesh(m);
+    nv.addMesh(mesh);
   } else if (mode === "3d") {
     mode = "slices";
   }
