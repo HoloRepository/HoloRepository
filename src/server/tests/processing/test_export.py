@@ -7,6 +7,7 @@ from nibabel.affines import apply_affine
 
 from holo.models import MeshStyle
 from holo.processing.export import export_mesh_variants
+from holo.processing.meshing import mesh_labels
 from holo.processing.texturing import TISSUES, Tissue
 from holo.segmentation import labels
 
@@ -33,7 +34,7 @@ def test_coloured_mz3_has_each_label_in_its_tissue_colour_in_world_mm(tmp_path):
     affine = np.diag([2.0, 1.0, 0.5, 1.0])
     affine[:3, 3] = [-30, 10, 0]
 
-    written = export_mesh_variants(array, affine, tmp_path)
+    written = export_mesh_variants(mesh_labels(array, affine), tmp_path)
 
     assert list(written) == [MeshStyle.coloured]
     faces, vertices, rgba = read_mz3(written[MeshStyle.coloured])
@@ -46,7 +47,7 @@ def test_coloured_mz3_has_each_label_in_its_tissue_colour_in_world_mm(tmp_path):
 
 
 def test_no_labels_writes_nothing(tmp_path):
-    assert export_mesh_variants(np.zeros((5, 5, 5), np.uint16), np.eye(4), tmp_path) == {}
+    assert export_mesh_variants(mesh_labels(np.zeros((5, 5, 5), np.uint16), np.eye(4)), tmp_path) == {}
     assert not list(tmp_path.iterdir())
 
 

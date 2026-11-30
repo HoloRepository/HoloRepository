@@ -6,6 +6,7 @@ import math
 import platform
 import time
 import traceback
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from holo.devices import Device
 from holo.jobs import store
 from holo.models import SegmentationModel, Status
 from holo.processing.export import export_mesh_variants
+from holo.processing.meshing import mesh_labels
 from holo.segmentation import labels
 from holo.segmentation.addons import ADDONS, AddOn
 from holo.segmentation.engines import ENGINES, Engine
@@ -92,17 +94,20 @@ def run(job: Job, loaded: Loaded) -> None:
             write_ct(job.ct, job.folder / store.FILES["ct"][0])
         engine = loaded.engines[job.model]
         record.engine = engine.describe()
-        label_map = engine.segment(job.ct, timer)
-        label_map = _run_addons(job, loaded, label_map, timer, outcome)
+        segmentation = engine.segment(job.ct, timer)
+        label_map = _run_addons(job, loaded, segmentation.labels, timer, outcome)
+        model_grid = _finer(segmentation.model_grid, label_map)
         with timer("post-processing"):
+            from_addons = _written_by_addons(segmentation.labels, label_map)
             label_map = remove_stray_pieces(label_map)
+            model_grid = remove_stray_pieces(model_grid) if model_grid is not None else None
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
             ids = np.unique(sitk.GetArrayViewFromImage(label_map))
             (job.folder / store.LABEL_TABLE).write_text(json.dumps(labels.table_for(ids), indent=2), encoding="utf-8")
         with timer("meshing"):
-            _mesh(label_map, job.folder)
+            _mesh(label_map, job.folder, model_grid, from_addons)
         record.status = Status.done
     except Exception as error:
         record.status = Status.error
@@ -142,11 +147,42 @@ def _run_addons(
     return label_map
 
 
-def _mesh(label_map: sitk.Image, folder: Path) -> None:
-    """The job's MZ3 meshes, in the same RAS space as labels.nii; an exception here fails the job."""
-    voxels = sitk.GetArrayViewFromImage(label_map).transpose(2, 1, 0)  # [Z, Y, X] → [X, Y, Z], as the affine indexes
-    written = export_mesh_variants(voxels, ras_affine(label_map), folder)
-    log.info("Meshes written: %s", ", ".join(path.name for path in written.values()) or "none (no labels)")
+def _finer(model_grid: sitk.Image | None, label_map: sitk.Image) -> sitk.Image | None:
+    """`model_grid` when its coarsest spacing is finer than the CT's (thick slices), else None: the CT grid is meshed."""
+    if model_grid is None or max(model_grid.GetSpacing()) >= max(label_map.GetSpacing()):
+        return None
+    return model_grid
+
+
+def _written_by_addons(base: sitk.Image, merged: sitk.Image) -> set[int]:
+    """Label ids the add-ons wrote into the base map (their structures and the parents they handed voxels back to)."""
+    before, after = sitk.GetArrayViewFromImage(base), sitk.GetArrayViewFromImage(merged)
+    return set(np.unique(after[before != after]).tolist()) - {0}
+
+
+def _mesh(
+    label_map: sitk.Image, folder: Path, model_grid: sitk.Image | None = None, from_ct: Collection[int] = ()
+) -> None:
+    """The job's MZ3 meshes, in the same RAS space as labels.nii; an exception here fails the job.
+
+    Each label in `label_map` is meshed from `model_grid` when there is one (smooth where thick CT slices leave steps),
+    except those in `from_ct` (written by add-ons, which only exist on the CT grid) or missing from it.
+    """
+    ids = set(np.unique(sitk.GetArrayViewFromImage(label_map)).tolist()) - {0}
+    meshes = {}
+    if model_grid is not None:
+        meshes = mesh_labels(_voxels(model_grid), ras_affine(model_grid), only=ids - from_ct)
+    on_model_grid = len(meshes)
+    meshes |= mesh_labels(_voxels(label_map), ras_affine(label_map), only=ids - set(meshes))
+    written = export_mesh_variants(dict(sorted(meshes.items())), folder)
+    log.info(
+        "Meshes written: %s; %d of %d labels from the model grid",
+        ", ".join(path.name for path in written.values()) or "none (no labels)", on_model_grid, len(meshes),
+    )  # fmt: skip
+
+
+def _voxels(image: sitk.Image) -> np.ndarray:
+    return sitk.GetArrayViewFromImage(image).transpose(2, 1, 0)  # [Z, Y, X] → [X, Y, Z], as the affine indexes
 
 
 def _versions() -> dict[str, Any]:

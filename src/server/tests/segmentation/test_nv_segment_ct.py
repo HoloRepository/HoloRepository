@@ -274,6 +274,12 @@ def test_mapping_back_on_oblique_ct(small, choice):
     assert np.allclose(out.GetDirection(), ct.GetDirection())
     labelled, body = sitk.GetArrayFromImage(out) == EVERYTHING[0], body_mask(ct)
     assert 2 * (labelled & body).sum() / (labelled.sum() + body.sum()) > 0.95
+    # The 1.5 mm map (meshed instead on thick slices) is in the same place in the world.
+    model_grid = label_map.model_grid_image()
+    assert np.allclose(model_grid.GetSpacing(), 1.5)
+    on_ct = sitk.Resample(model_grid, ct, sitk.Transform(), sitk.sitkNearestNeighbor, 0)
+    labelled = sitk.GetArrayFromImage(on_ct) == EVERYTHING[0]
+    assert 2 * (labelled & body).sum() / (labelled.sum() + body.sum()) > 0.95
 
     # Every score positive: the whole cropped box is labelled, the far corners (outside it) stay 0.
     scores[:] = 1.0
@@ -296,7 +302,7 @@ def test_segment_end_to_end():
     engine.load(device)
     ct = make_ct(AXIAL, radii=(110, 90, 60), size=(256, 256, 120), spacing=(1.2, 1.2, 2.5))
     timer = StageTimer(device)
-    labels = engine.segment(ct, timer)
+    labels = engine.segment(ct, timer).labels
 
     assert (labels.GetSize(), labels.GetSpacing(), labels.GetOrigin()) == (
         ct.GetSize(),

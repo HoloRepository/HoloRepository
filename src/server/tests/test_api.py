@@ -16,6 +16,7 @@ from holo.devices import setup
 from holo.jobs import pipeline, runner
 from holo.models import JobStatus, SegmentationModel
 from holo.segmentation import labels
+from holo.segmentation.engines import Segmentation
 
 LIVER, SPLEEN, VESSEL = (labels.id_of(n) for n in ("liver", "spleen", "hepatic vessel"))
 STRAY = (-1, -1, -1)  # one liver voxel in the far corner: removed by post-processing
@@ -48,7 +49,7 @@ class Engine:
             array[STRAY] = LIVER
             image = sitk.GetImageFromArray(array)
             image.CopyInformation(ct)
-            return image
+            return Segmentation(image)
         finally:
             self.running -= 1
 
@@ -114,7 +115,7 @@ def start_server(monkeypatch, tmp_path):
         addons = {"kidney": AddOn("fail"), "liver": AddOn("vessels")} if addons is None else addons
         server = Server(setup("cpu"), engine or Engine(), addons, load_hook)
         monkeypatch.setattr(pipeline, "load", server.load)
-        monkeypatch.setattr(pipeline, "_mesh", lambda label_map, folder: server.mesh(folder))
+        monkeypatch.setattr(pipeline, "_mesh", lambda label_map, folder, *grid: server.mesh(folder))
         server.client = stack.enter_context(TestClient(main.app))  # runs the lifespan: starts the runner
         return server
 

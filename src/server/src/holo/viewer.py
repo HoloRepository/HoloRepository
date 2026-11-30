@@ -124,6 +124,29 @@ let current = null;
 // against ~4 ms for a 3.9 M-triangle mesh alone. 3D mode hides the volumes, so skip that pass.
 nv.drawImage3D = () => {};
 
+// Softer than NiiVue's default Phong (one hard light, a broad plastic highlight): a wrapped key light from above and
+// in front, a weak cool fill from below, sky/ground ambient so nothing goes black, a small moist sheen, and slightly
+// darker silhouettes so overlapping organs read apart. View space: the camera looks along z, front faces have n.z < 0.
+const SOFT_SHADER = nv.setCustomMeshShader(`#version 300 es
+precision highp int;
+precision highp float;
+uniform float opacity;
+in vec4 vClr;
+in vec3 vN;
+out vec4 color;
+void main() {
+  vec3 n = normalize(vN);
+  vec3 key = normalize(vec3(0.3, 10.0, -6.0));
+  vec3 fill = normalize(vec3(-0.5, -0.6, -1.0));
+  float k = max((dot(n, key) + 0.4) / 1.4, 0.0);
+  float f = max((dot(n, fill) + 0.5) / 1.5, 0.0);
+  vec3 ambient = mix(vec3(0.55, 0.52, 0.52), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
+  vec3 lit = vClr.rgb * (0.35 * ambient + 0.5 * k + 0.18 * f * vec3(0.9, 0.95, 1.05));
+  float sheen = 0.08 * pow(max(dot(reflect(key, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0);
+  float rim = 1.0 - abs(n.z);
+  color = vec4(lit * (1.0 - 0.25 * rim * rim) + sheen, opacity);
+}`, "Soft");
+
 function setStatus(text, kind = "") {
   $("status").textContent = text;
   $("status").className = kind;
@@ -177,6 +200,7 @@ async function load(record) {
     if (stale()) return;
     for (const m of [...nv.meshes]) nv.removeMesh(m);
     nv.addMesh(mesh);
+    nv.setMeshShader(mesh.id, SOFT_SHADER);
   } else if (mode === "3d") {
     mode = "slices";
   }

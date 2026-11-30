@@ -27,7 +27,8 @@ def choose(scores: torch.Tensor) -> torch.Tensor:
 
 
 class LabelMap:
-    """The label map on the CT's grid, filled slab by slab as `stream` yields them."""
+    """The label map on the CT's grid, filled slab by slab as `stream` yields them, and on the 1.5 mm grid (for
+    meshing: thick-slice CT leaves 3-5 mm steps on the CT grid that the model's own grid doesn't have)."""
 
     def __init__(self, ct: sitk.Image, prepared: Prepared, device: Device, choice: Choice) -> None:
         self.ct = ct
@@ -35,18 +36,19 @@ class LabelMap:
         self.choice = choice
         self.grid_sample = device.grid_sample  # False: interpolate on the CPU, as preprocessing does
         self.model_shape = tuple(prepared.image.shape[2:])  # X, Y, Z of the 1.5 mm grid
+        self.model_labels = torch.zeros(self.model_shape, dtype=torch.uint8, device=device.device)
         if choice == "original":
             self.labels = torch.zeros(ct.GetSize(), dtype=torch.uint8, device=device.device)  # [X, Y, Z] of the CT
             self.ct_to_model = torch.linalg.solve(self.affine, ct_affine(ct))  # CT voxel → model grid voxel
             self.previous: torch.Tensor | None = None  # last slice of the previous slab, [117, X, Y, 1]
         else:
-            self.labels = torch.zeros(self.model_shape, dtype=torch.uint8, device=device.device)  # on the 1.5 mm grid
+            self.labels = self.model_labels  # chosen on the 1.5 mm grid
 
     def add(self, slab: Slab) -> None:
         """original: label the CT voxels that fall in this slab, from interpolated scores (keep the slab's last
-        slice: the next slab's first CT voxels interpolate across it). nvidia: label the slab on the 1.5 mm grid."""
+        slice: the next slab's first CT voxels interpolate across it). Both: label the slab on the 1.5 mm grid."""
+        self.model_labels[:, :, slab.z] = choose(slab.scores)
         if self.choice == "nvidia":
-            self.labels[:, :, slab.z] = choose(slab.scores)
             return
 
         # The block of model slices this slab can interpolate in: the previous slab's last slice + this slab.
@@ -110,17 +112,29 @@ class LabelMap:
 
     def image(self) -> sitk.Image:
         """The finished uint16 label map with the CT's exact geometry (nvidia: nearest-neighbour onto the CT grid)."""
-        labels = sitk.GetImageFromArray(self.labels.cpu().numpy().transpose(2, 1, 0).astype(np.uint16))  # [Z, Y, X]
         if self.choice == "original":
+            labels = _to_image(self.labels)
             labels.CopyInformation(self.ct)
             return labels
+        return sitk.Resample(
+            self.model_grid_image(), self.ct, sitk.Transform(), sitk.sitkNearestNeighbor, 0, sitk.sitkUInt16
+        )
+
+    def model_grid_image(self) -> sitk.Image:
+        """The finished uint16 label map on the 1.5 mm grid, with its geometry (only the body box: 0 outside it)."""
+        labels = _to_image(self.model_labels)
         # The 1.5 mm grid's geometry, from its affine back to SimpleITK's LPS spacing / direction / origin.
         lps = orientation_ras_lps(self.affine.numpy())
         spacing = np.linalg.norm(lps[:3, :3], axis=0)
         labels.SetSpacing(spacing.tolist())
         labels.SetDirection((lps[:3, :3] / spacing).flatten().tolist())
         labels.SetOrigin(lps[:3, 3].tolist())
-        return sitk.Resample(labels, self.ct, sitk.Transform(), sitk.sitkNearestNeighbor, 0, sitk.sitkUInt16)
+        return labels
+
+
+def _to_image(labels: torch.Tensor) -> sitk.Image:
+    """[X, Y, Z] uint8 labels → a uint16 SimpleITK image (geometry not set)."""
+    return sitk.GetImageFromArray(labels.cpu().numpy().transpose(2, 1, 0).astype(np.uint16))  # [Z, Y, X]
 
 
 def _interpolate(block: torch.Tensor, xyz: torch.Tensor) -> torch.Tensor:

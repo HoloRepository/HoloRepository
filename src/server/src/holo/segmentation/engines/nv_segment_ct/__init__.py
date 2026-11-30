@@ -8,7 +8,7 @@ import SimpleITK as sitk
 import torch
 
 from holo.devices import Device
-from holo.segmentation.engines.base import Engine
+from holo.segmentation.engines.base import Engine, Segmentation
 from holo.segmentation.engines.nv_segment_ct import model
 from holo.segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows, stream
 from holo.segmentation.engines.nv_segment_ct.mapping import Choice, LabelMap
@@ -41,7 +41,7 @@ class NVSegmentCT(Engine):
             device.device, loaded - start, time.perf_counter() - loaded, self.window_gb,
         )  # fmt: skip
 
-    def segment(self, ct: sitk.Image, timer: StageTimer) -> sitk.Image:
+    def segment(self, ct: sitk.Image, timer: StageTimer) -> Segmentation:
         if self.device is None or self.model is None:
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
@@ -54,7 +54,7 @@ class NVSegmentCT(Engine):
             with timer("mapping back"):
                 label_map.add(slab)
         with timer("mapping back"):
-            image = label_map.image()
+            segmentation = Segmentation(label_map.image(), label_map.model_grid_image())
         stages = timer.report()["stages"]
         log.info(
             "NV-Segment-CT: %d x %d x %d CT, %d rows; %s",
@@ -62,7 +62,7 @@ class NVSegmentCT(Engine):
             ", ".join(f"{stage} {v['seconds']} s (device {v['device_gb']} GB, RAM {v['ram_gb']} GB)"
                       for stage, v in stages.items() if stage in ("preprocessing", "inference", "mapping back")),
         )  # fmt: skip
-        return image
+        return segmentation
 
     def describe(self) -> dict[str, Any]:
         return {

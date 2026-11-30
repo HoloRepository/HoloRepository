@@ -5,12 +5,10 @@ import struct
 from pathlib import Path
 
 import numpy as np
-import numpy.typing as npt
 import trimesh
 
 from holo.jobs import store
 from holo.models import MeshStyle
-from holo.processing.meshing import mesh_labels
 from holo.processing.texturing import LABELS, TISSUES, Tissue, VertexColours, colour_flat
 
 MZ3_MAGIC = 0x5A4D  # "MZ"
@@ -39,16 +37,12 @@ def write_mz3(mesh: trimesh.Trimesh, colours: VertexColours, path: Path) -> None
         f.write(np.ascontiguousarray(colours, dtype=np.uint8).tobytes())
 
 
-def export_mesh_variants(
-    labels: npt.NDArray[np.integer], affine: npt.NDArray[np.float64], out_dir: Path
-) -> dict[MeshStyle, Path]:
-    """Mesh each label once, then write one MZ3 per style.
+def export_mesh_variants(meshes: dict[int, trimesh.Trimesh], out_dir: Path) -> dict[MeshStyle, Path]:
+    """Write one MZ3 per style of `meshes` (one per label id, in RAS mm, from `mesh_labels`).
 
-    `labels` is the label map as [X, Y, Z] and `affine` maps its voxel index → RAS mm. Both files share the same
-    geometry so a viewer can switch between them without the camera moving. Only the coloured style is written until
-    `bake_triplanar` is in; nothing is written for a segmentation with no labels.
+    Both files share the same geometry so a viewer can switch between them without the camera moving. Only the
+    coloured style is written until `bake_triplanar` is in; nothing is written for a segmentation with no labels.
     """
-    meshes = mesh_labels(labels, affine)
     if not meshes:
         return {}
     colours = {i: colour_flat(mesh, TISSUES[LABELS.get(i, Tissue.other)].colour) for i, mesh in meshes.items()}

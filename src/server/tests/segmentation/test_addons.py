@@ -281,7 +281,7 @@ def test_addon_end_to_end(scan, name, reference, ids):
     ct = sitk.Cast(sitk.ReadImage(str(SCANS / f"{scan}.nii.gz")), sitk.sitkInt16)
     engine = ENGINES[SegmentationModel.nv_segment_ct]()
     engine.load(device)
-    base = engine.segment(ct, StageTimer(device))
+    base = engine.segment(ct, StageTimer(device)).labels
     addon = ADDONS[name]()
     assert addon.prepare(device)
     merged = addon.run(ct, base)
