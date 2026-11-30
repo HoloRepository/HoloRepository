@@ -6,6 +6,10 @@ from nibabel.spatialimages import SpatialImage
 from scipy import ndimage
 from skimage.measure import marching_cubes
 
+SMOOTH_SIGMA = 1.0  # voxels: removes the staircase without eating small structures
+THICK_SIGMA = 1.5  # voxels, along a thick-slice axis (over 1.5x the finest spacing), whose steps show the most
+PAD = 4  # voxels around a label's crop: room for the blur to fall to 0
+
 
 def meshing(image: SpatialImage) -> trimesh.Trimesh | None:
     # image is a 3d grid of numbers, one per voxel
@@ -15,16 +19,20 @@ def meshing(image: SpatialImage) -> trimesh.Trimesh | None:
     if not mask.any():
         return None
 
-    # padding to close off surfaces that are close to endges
-    padded = np.pad(mask, pad_width=1, constant_values=False)
+    # padding to close off surfaces that are close to endges (wide enough for the blur below)
+    padded = np.pad(mask, pad_width=PAD, constant_values=False).astype(np.float32)
 
-    # adding triangles based on the cube, maybe add preprocessing
-    vertices, faces, _, _ = marching_cubes(
-        padded.astype(np.float32),
-        level=0.5,
-        allow_degenerate=False,
-    )
-    vertices -= 1.0
+    # blurring the mask by about a voxel removes the staircase that thick CT slices leave on
+    # the surface; the 0.5 level stays on the original boundary for anything thicker than that.
+    # Something only a voxel or two thick can fade below 0.5: then it's meshed unblurred
+    spacing = np.linalg.norm(image.affine[:3, :3], axis=0)
+    sigma = [THICK_SIGMA if mm > 1.5 * spacing.min() else SMOOTH_SIGMA for mm in spacing]
+    smoothed = ndimage.gaussian_filter(padded, sigma=sigma)
+    field = smoothed if smoothed.max() > 0.5 else padded
+
+    # adding triangles based on the cube
+    vertices, faces, _, _ = marching_cubes(field, level=0.5, allow_degenerate=False)
+    vertices -= PAD
 
     # voxel -> RAS millimetres; niivue renders meshes in this same space,
     # so they line up with the source NIfTI without any further transform
