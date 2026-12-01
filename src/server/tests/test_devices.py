@@ -1,3 +1,4 @@
+import dataclasses
 import time
 
 import pytest
@@ -25,6 +26,17 @@ def test_cpu_device():
     assert device.describe()["precision"] == "float32"
     assert devices.PRECISION["cuda"] == devices.PRECISION["mps"] == torch.float16
     assert devices.PRECISION["xpu"] == torch.float16
+
+
+@pytest.mark.parametrize("kind", ["cuda", "xpu"])
+def test_free_memory_counts_pytorchs_cache(monkeypatch, kind):
+    """After a job PyTorch keeps freed memory cached: the driver reports it used, but PyTorch reuses it."""
+    gpu = dataclasses.replace(devices.setup("cpu"), device=torch.device(kind))
+    backend = getattr(torch, kind)
+    monkeypatch.setattr(backend, "mem_get_info", lambda _: (2 * devices.GB, 24 * devices.GB))
+    monkeypatch.setattr(backend, "memory_reserved", lambda _: 13 * devices.GB)  # model 1 GB + 12 GB cached
+    monkeypatch.setattr(backend, "memory_allocated", lambda _: 1 * devices.GB)
+    assert gpu.free_gb() == 14.0
 
 
 def test_grid_sample_check_fails_safely():

@@ -43,10 +43,12 @@ class Device:
         return self.device.type
 
     def free_gb(self) -> float | None:
-        """Free memory now; None on the CPU."""
+        """Free memory now, counting what PyTorch holds cached but unused (it reuses it); None on the CPU."""
         if self.type in ("cuda", "xpu"):
-            free, _ = getattr(torch, self.type).mem_get_info(self.device)
-            return round(free / GB, 2)
+            backend = getattr(torch, self.type)
+            free, _ = backend.mem_get_info(self.device)  # the driver's view: PyTorch's cache counts as used
+            cached = backend.memory_reserved(self.device) - backend.memory_allocated(self.device)
+            return round((free + cached) / GB, 2)
         if self.type == "mps":  # unified memory: what Metal allows, but no more than the system has free
             metal = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
             return round(min(metal, psutil.virtual_memory().available) / GB, 2)

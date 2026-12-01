@@ -3,16 +3,18 @@ import json
 import queue
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
 import pytest
 import SimpleITK as sitk
+import torch
 from fastapi.testclient import TestClient
 from test_ct_input import nifti_upload, write_series, zip_upload
 
 from holo import log
-from holo.devices import setup
+from holo.devices import Device, setup
 from holo.jobs import pipeline, runner
 from holo.models import JobStatus, SegmentationModel
 from holo.segmentation import labels
@@ -393,6 +395,53 @@ def test_failed_load_fails_waiting_jobs_then_next_job_retries(start_server, tmp_
     retried = server.post(nifti(tmp_path)).json()["id"]
     wait(server, retried, "done")
     assert server.loads == 2
+
+
+class TensorEngine(Engine):
+    """Holds a tensor while it segments, like the real engine's buffers; `fail`: raises a fresh error from inside."""
+
+    def __init__(self, fail):
+        super().__init__()
+        self.fail, self.tensors = fail, []
+
+    def segment(self, ct, timer):
+        scores = torch.zeros(1000)
+        self.tensors.append(weakref.ref(scores))
+        if self.fail:
+            raise RuntimeError("out of memory")
+        return super().segment(ct, timer)
+
+
+@pytest.mark.parametrize("fail", [False, True], ids=["done", "error"])
+def test_device_cache_emptied_after_loading_and_each_job(start_server, tmp_path, monkeypatch, fail):
+    """After a job, once its tensors are gone: a failed job's only when its traceback is."""
+    engine = TensorEngine(fail)
+    # pytest's log capture keeps each record, and a logged error's traceback holds the job's tensors; the server's
+    # own handlers write it and let go. So the runner's log skips pytest here.
+    monkeypatch.setattr(runner.log, "propagate", False)
+    calls = []
+
+    def empty_cache(self):
+        tensor = engine.tensors[-1]() if engine.tensors else None
+        calls.append((len(engine.tensors), tensor is None))
+
+    monkeypatch.setattr(Device, "empty_cache", empty_cache)
+    server = start_server(engine=engine)
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(server, job_id, "error" if fail else "done")
+    end = time.monotonic() + 5  # the job's status is saved before the runner empties the cache
+    while len(calls) < 2 and time.monotonic() < end:
+        time.sleep(0.01)
+    assert calls == [(0, True), (1, True)]  # after loading, before any job; after the job, its tensor freed
+
+
+def test_runner_carries_on_when_emptying_the_cache_fails(server, tmp_path, monkeypatch):
+    def broken(self):
+        raise RuntimeError("driver error")
+
+    monkeypatch.setattr(Device, "empty_cache", broken)
+    for _ in range(2):
+        wait(server, server.post(nifti(tmp_path)).json()["id"], "done")
 
 
 # ---------------------------------------------------------------- contract
