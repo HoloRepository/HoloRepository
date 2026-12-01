@@ -4,11 +4,15 @@ The worker loads the engine first (the server answers requests meanwhile), then 
 If loading fails, the jobs waiting fail with the reason and the next job makes it try again.
 """
 
+import gc
 import logging
 import queue
 import threading
 import traceback
 
+import torch
+
+from holo import devices
 from holo.jobs import pipeline, store
 from holo.jobs.pipeline import Job, Loaded
 from holo.models import Status
@@ -52,15 +56,18 @@ def _work() -> None:
 
 def _load(job: Job | None = None) -> Loaded | None:
     """pipeline.load(), or None after failing `job` and every job waiting with the reason."""
+    loaded = None
     try:
-        return pipeline.load()
+        loaded = pipeline.load()
     except Exception as error:
         log.exception("Loading the segmentation engine failed")
         reason = store.short_error(str(error), type(error).__name__)
         msg = f"The segmentation engine could not start: {reason}"
         for failed in ([job] if job else []) + _drain():
             _fail(failed, msg)
-        return None
+    # After the handler, as in _run: the warm-up's cache, or what a failed load had loaded before it raised.
+    _free_device_memory(loaded.device.device if loaded else None)
+    return loaded
 
 
 def _drain() -> list[Job]:
@@ -90,6 +97,21 @@ def _run(job: Job, loaded: Loaded) -> None:
         record = store.read_run(job.folder)
         if record is None or record.status != Status.error:
             _fail(job, str(error), traceback.format_exc())
+    # After the handler: a failed job's traceback holds its tensors until the handler ends.
+    _free_device_memory(loaded.device.device)
+
+
+def _free_device_memory(device: torch.device | None) -> None:
+    """Hand back the memory PyTorch keeps cached after loading or a job (about the job's peak, 12-16 GB on a GPU), so
+    other programs can use it while the server waits; only the loaded models stay.
+
+    `device`: None after a failed load (there is no Loaded), then the one a load picks.
+    """
+    gc.collect()  # tensors left in a reference cycle are only freed by the collector
+    try:
+        devices.empty_cache_on(device or devices.detect())
+    except Exception:  # never stop the runner over it
+        log.warning("Could not free the device's cached memory", exc_info=True)
 
 
 def _fail(job: Job, error: str, trace: str | None = None) -> None:

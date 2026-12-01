@@ -66,9 +66,12 @@ class Device:
             getattr(torch, self.type).synchronize()
 
     def empty_cache(self) -> None:
-        """Hand memory PyTorch keeps cached back to the device (on a Mac, to the system)."""
-        if self.type != "cpu":
-            getattr(torch, self.type).empty_cache()
+        """Hand memory PyTorch keeps cached back to the device (on a Mac, to the system). Called mid-job (before a
+        scan's plan, before an add-on), so a failure only warns: the job carries on with the cache as it is."""
+        try:
+            empty_cache_on(self.device)
+        except Exception:
+            log.warning("Could not free the device's cached memory", exc_info=True)
 
     def reset_peak(self) -> None:
         if self.type in ("cuda", "xpu"):
@@ -94,6 +97,13 @@ class Device:
             "precision": str(self.precision).removeprefix("torch.") if self.precision else "float32",
             "grid_sample": self.grid_sample,
         }
+
+
+def empty_cache_on(device: torch.device) -> None:
+    """Hand back the memory PyTorch keeps cached for `device`'s type (nothing on the CPU). Only unused blocks go: a
+    block that still holds part of a live tensor stays, so the driver keeps counting it as used."""
+    if device.type != "cpu":
+        getattr(torch, device.type).empty_cache()
 
 
 def detect() -> torch.device:

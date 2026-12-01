@@ -94,6 +94,9 @@ def stream(
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
     real_z = Z - z_before - z_after
+    # The plan below reads the driver's free memory, which counts PyTorch's cache as used: hand back what
+    # preprocessing (or a job before) left cached, so the plan sees all the memory there is.
+    device.empty_cache()
     where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
     score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
     count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
