@@ -12,19 +12,30 @@ public readonly record struct Rgba(byte R, byte G, byte B, double Opacity = 1)
 /// <summary>A triangle mesh. Vertices are x,y,z triplets; indices are triangle corner triplets.</summary>
 public sealed class SurfaceMesh
 {
-    public SurfaceMesh(float[] vertices, int[] indices)
+    public SurfaceMesh(float[] vertices, int[] indices, byte[]? colours = null)
     {
         if (vertices.Length % 3 != 0) throw new ArgumentException("Vertex array length must be a multiple of 3.", nameof(vertices));
         if (indices.Length % 3 != 0) throw new ArgumentException("Index array length must be a multiple of 3.", nameof(indices));
         int count = vertices.Length / 3;
         foreach (int i in indices)
             if (i < 0 || i >= count) throw new InvalidDataException("Mesh index out of range.");
+        if (colours is not null && colours.Length != count * 4)
+            throw new ArgumentException("Colour array must hold one RGBA quadruple per vertex.", nameof(colours));
         Vertices = vertices;
         Indices = indices;
+        Colours = colours;
     }
 
     public float[] Vertices { get; }
     public int[] Indices { get; }
+
+    /// <summary>Per-vertex RGBA (4 bytes per vertex), as the server's coloured mesh carries; null when absent.</summary>
+    public byte[]? Colours { get; }
+
+    /// <summary>The colour of vertex <paramref name="i"/>, or null when the mesh has no colours.</summary>
+    public Rgba? VertexColour(int i) => Colours is { } c
+        ? new Rgba(c[i * 4], c[i * 4 + 1], c[i * 4 + 2], c[i * 4 + 3] / 255.0)
+        : null;
     public int VertexCount => Vertices.Length / 3;
     public int TriangleCount => Indices.Length / 3;
 
@@ -41,7 +52,7 @@ public sealed class SurfaceMesh
             v[i * 3 + 1] = (float)p.Y;
             v[i * 3 + 2] = (float)p.Z;
         }
-        return new SurfaceMesh(v, (int[])Indices.Clone());
+        return new SurfaceMesh(v, (int[])Indices.Clone(), Colours);
     }
 
     public (Point3 Min, Point3 Max) Bounds()
@@ -67,7 +78,7 @@ public sealed class SurfaceMesh
 public static class Mz3
 {
     private const ushort Magic = 0x5A4D;
-    private const ushort HasFaces = 1, HasVertices = 2;
+    private const ushort HasFaces = 1, HasVertices = 2, HasRgba = 4;
 
     public static SurfaceMesh Read(Stream stream)
     {
@@ -93,7 +104,11 @@ public static class Mz3
         var vertices = new float[verts * 3];
         for (int i = 0; i < vertices.Length; i++, offset += 4)
             vertices[i] = BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(offset));
-        return new SurfaceMesh(vertices, indices);
+        // Per-vertex RGBA (the server's tissue colours) follows the vertices when present.
+        byte[]? colours = null;
+        if ((attr & HasRgba) != 0 && offset + (long)verts * 4 <= bytes.Length)
+            colours = bytes.AsSpan(offset, verts * 4).ToArray();
+        return new SurfaceMesh(vertices, indices, colours);
     }
 
     public static SurfaceMesh Load(string path)

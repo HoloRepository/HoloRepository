@@ -71,10 +71,20 @@ public sealed partial class VolumeViewport : UserControl
     }
 
     /// <summary>Hides these labels' surfaces and overlay in the loaded NiiVue scene (and shows every other label).</summary>
-    public async Task SetNiiVueHiddenAsync(IEnumerable<byte> labels)
+    public Task SetNiiVueHiddenAsync(IEnumerable<byte> labels) => RunNiiVueAsync($"holo.setHidden([{string.Join(',', labels)}])");
+
+    /// <summary>What the NiiVue pane shows: the organ surfaces in 3D, or the scan's three planes with the labels.</summary>
+    public Task SetNiiVueModeAsync(bool slices) => RunNiiVueAsync(slices ? "holo.setMode('slices')" : "holo.setMode('3d')");
+
+    public Task SetNiiVueLabelOpacityAsync(double value) => RunNiiVueAsync(FormattableString.Invariant($"holo.setLabelOpacity({value})"));
+
+    public Task SetNiiVueMeshOpacityAsync(double value) => RunNiiVueAsync(FormattableString.Invariant($"holo.setMeshOpacity({value})"));
+
+    /// <summary>Runs a call on the NiiVue page when it is ready; settings made before then are applied by the page on load.</summary>
+    private async Task RunNiiVueAsync(string script)
     {
-        if (!IsNiiVueShown || _niivueReady?.Task.IsCompletedSuccessfully != true) return;
-        await NiiVueWeb.ExecuteScriptAsync($"holo.setHidden([{string.Join(',', labels)}])");
+        if (_niivueReady?.Task.IsCompletedSuccessfully != true) return;
+        await NiiVueWeb.ExecuteScriptAsync(script);
     }
 
     /// <summary>Returns to the CPU-rendered 3D view.</summary>

@@ -67,9 +67,14 @@ public class NiiVueSceneTests
         Assert.Equal(seg.Structures.Count(s => s.Mesh is not null), scene.Meshes.Count);
         Assert.Equal([bones.Label], scene.HiddenLabels!);
         Assert.Contains("\"hiddenLabels\":[" + bones.Label + "]", scene.ToJson());
-        // With surfaces to show, no label map is sent (NiiVue would draw it as a block around the scan).
+        // The scan goes too (shown when every organ is hidden), but no label map: the surfaces show the organs, and
+        // NiiVue 0.69 would draw a label overlay in 3D as a block. The slices get their own window.
+        Assert.Equal("volume.nii", scene.VolumeUrl);
         Assert.Null(scene.LabelsUrl);
-        Assert.False(File.Exists(System.IO.Path.Combine(dir.Path, "labels.nii")));
+        Assert.Equal(WindowLevel.Bone.Lower, scene.SliceCalMin);
+        var withSliceWindow = NiiVueSceneWriter.Write(dir.Path, series.Volume, WindowLevel.Bone, seg, sliceWindow: new WindowLevel(40, 400));
+        Assert.Equal(-160, withSliceWindow.SliceCalMin);
+        Assert.Equal(240, withSliceWindow.SliceCalMax);
 
         // Mesh vertices are written in RAS millimetres.
         var lesion = scene.Meshes.Single(m => m.Label == DemoSegmentationService.Lesion);

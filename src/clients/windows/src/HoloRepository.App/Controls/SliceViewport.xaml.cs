@@ -103,17 +103,21 @@ public sealed partial class SliceViewport : UserControl
         Layout();
     }
 
+    /// <summary>How strongly organ labels are drawn over the scan, 0 (not at all) to 1 (solid). The View panel's Labels slider.</summary>
+    public double LabelOpacity { get; set; } = 0.5;
+
     private void Tint(byte[] labels, Func<byte, Rgba?> colourOf)
     {
         var cache = new Rgba?[256];
         var known = new bool[256];
+        double a = Math.Clamp(LabelOpacity, 0, 1);
+        if (a <= 0) return;
         for (int i = 0; i < labels.Length; i++)
         {
             byte l = labels[i];
             if (l == 0) continue;
             if (!known[l]) { cache[l] = colourOf(l); known[l] = true; }
             if (cache[l] is not Rgba c) continue;
-            const double a = 0.45;
             int o = i * 4;
             _buffer[o] = (byte)(_buffer[o] * (1 - a) + c.B * a);
             _buffer[o + 1] = (byte)(_buffer[o + 1] * (1 - a) + c.G * a);
@@ -276,7 +280,11 @@ public sealed partial class SliceViewport : UserControl
         if (inside && DescribePoint is not null)
         {
             CursorText.Text = DescribePoint(c, r);
-            CursorBadge.Visibility = Visibility.Visible;
+            CursorBadge.Visibility = CursorText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else if (!inside)
+        {
+            CursorBadge.Visibility = Visibility.Collapsed;
         }
 
         if (_rightDragOrigin is Windows.Foundation.Point origin)

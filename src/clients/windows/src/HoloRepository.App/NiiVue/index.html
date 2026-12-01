@@ -7,12 +7,17 @@
         content="default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: data:; worker-src 'self' blob:">
   <title>NiiVue</title>
   <style>
-    html, body { margin: 0; height: 100%; overflow: hidden; background: #040a19; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1116; }
+    body { position: relative; }
     canvas { display: block; width: 100%; height: 100%; }
+    /* Position, value and organ name under the cursor on the slices, as in the server's viewer. */
+    #hover { position: absolute; left: 12px; bottom: 10px; color: #8b95a3; pointer-events: none;
+             font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
+  <div id="hover"></div>
   <script src="niivue.umd.js"></script>
   <script src="holo-niivue.js"></script>
 </body>

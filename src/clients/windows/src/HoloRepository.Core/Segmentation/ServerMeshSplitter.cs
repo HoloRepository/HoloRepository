@@ -160,12 +160,14 @@ public static class ServerMeshSplitter
     {
         int vertexCount = blocks.Sum(b => b.Last - b.First + 1);
         var vertices = new float[vertexCount * 3];
+        var colours = mesh.Colours is null ? null : new byte[vertexCount * 4];
         var indices = new int[blocks.Sum(b => b.Triangles.Count) * 3];
         int vOut = 0, iOut = 0;
         foreach (var b in blocks)
         {
             int length = b.Last - b.First + 1;
             Array.Copy(mesh.Vertices, b.First * 3, vertices, vOut * 3, length * 3);
+            if (colours is not null) Array.Copy(mesh.Colours!, b.First * 4, colours, vOut * 4, length * 4);
             int shift = vOut - b.First;
             foreach (int t in b.Triangles)
             {
@@ -175,6 +177,6 @@ public static class ServerMeshSplitter
             }
             vOut += length;
         }
-        return new SurfaceMesh(vertices, indices);
+        return new SurfaceMesh(vertices, indices, colours);
     }
 }

@@ -163,7 +163,10 @@ public sealed class RemoteSegmentationService : ISegmentationService
             // Use the server's surfaces, split per label, instead of meshing every label again here (slow on a
             // full-size scan). Labels the server mesh has no surface for are meshed locally.
             var serverMeshes = serverMesh is null ? null : ServerMeshSplitter.SplitByLabel(serverMesh, volume, labels);
+            // Each organ takes the server's tissue colour from its surface, as the server's own viewer shows it,
+            // so the list, the slices and 3D all match; organs without a coloured surface use the app's palette.
             return SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label),
+                colourOf: (label, name) => ServerColour(serverMeshes?.GetValueOrDefault(label)) ?? LabelPalette.ColourFor(label, name),
                 meshOf: serverMeshes is null ? null : label => serverMeshes.GetValueOrDefault(label));
         }
 
@@ -172,4 +175,8 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
         return Array.Empty<SegmentedStructure>();
     }
+
+    /// <summary>The server's colour for a surface (its first vertex, opaque), or null when it has none.</summary>
+    internal static Rgba? ServerColour(SurfaceMesh? mesh) =>
+        mesh is { VertexCount: > 0 } && mesh.VertexColour(0) is Rgba c ? c with { Opacity = 1 } : null;
 }

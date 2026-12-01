@@ -104,6 +104,10 @@ public sealed partial class ViewerPage : Page
             [SagittalView] = (1, 0),
             [VolumeView] = (1, 1),
         };
+        ApplyLayout(); // the 3D view on its own until Slices is chosen
+        // The server viewer's starting values (set here: the sliders' XAML values did not reach the views).
+        LabelOpacitySlider.Value = 0.5;
+        MeshOpacitySlider.Value = 1;
 
         foreach (var (plane, view) in _views)
         {
@@ -216,7 +220,7 @@ public sealed partial class ViewerPage : Page
         foreach (var (plane, view) in _views)
         {
             var p = plane;
-            view.DescribePoint = Technical ? (c, r) => Describe(p, c, r) : null;
+            view.DescribePoint = (c, r) => Describe(p, c, r);
         }
     }
 
@@ -289,6 +293,7 @@ public sealed partial class ViewerPage : Page
 
         var segmentation = OrgansVisible ? _services.SegmentationFor(_seriesId) : null;
         byte[]? labels = segmentation?.Labels is { } all ? MprSlicer.ExtractLabels(_geometry, all, plane, slice.Index) : null;
+        _views[plane].LabelOpacity = LabelOpacitySlider.Value;
         _views[plane].Show(slice, _window, MprSlicer.SliceCount(_geometry, plane), Technical, labels,
             label => _hiddenStructures.Contains(label) ? null : segmentation?.ColourOf(label));
         RefreshOverlay(plane);
@@ -309,13 +314,31 @@ public sealed partial class ViewerPage : Page
         PresetBox.SelectedIndex = fromPreset ? WindowLevel.Presets.Select(p => p.Value).ToList().IndexOf(window) : -1;
         _suppressPresetEvent = false;
         foreach (var plane in _views.Keys) _ = RefreshPlaneAsync(plane);
+        _ = VolumeView.SetNiiVueWindowAsync(window.Lower, window.Upper); // NiiVue's slices follow the app's window
     }
 
+    /// <summary>
+    /// The readout under the cursor on a slice, as the server's viewer shows it: the organ there (when organs are
+    /// shown), plus the position and value when technical details are on.
+    /// </summary>
     private string Describe(SlicePlane plane, double col, double row)
     {
         if (_geometry is null) return string.Empty;
         var p = MprSlicer.SliceToPoint(_geometry, plane, _index[plane], col, row);
-        return $"{p.X:0},{p.Y:0},{p.Z:0} mm  {_geometry.SampleMm(p.X, p.Y, p.Z)} HU";
+        string organ = OrganAt(p) ?? string.Empty;
+        if (!Technical) return organ;
+        string text = $"{p.X:0},{p.Y:0},{p.Z:0} mm  {_geometry.SampleMm(p.X, p.Y, p.Z)} HU";
+        return organ.Length > 0 ? $"{text} · {organ}" : text;
+    }
+
+    /// <summary>The name of the shown organ at a point (volume millimetres), or null.</summary>
+    private string? OrganAt(Point3 p)
+    {
+        if (!OrgansVisible || _geometry is null || _services.SegmentationFor(_seriesId) is not { Labels: { } labels } result) return null;
+        var (x, y, z) = _geometry.MmToVoxel(p);
+        byte label = labels[_geometry.IndexOf(x, y, z)];
+        if (label == 0 || _hiddenStructures.Contains(label)) return null;
+        return result.Structures.FirstOrDefault(s => s.Label == label)?.Name;
     }
 
     // ---- Tools -------------------------------------------------------------------------------
@@ -325,6 +348,38 @@ public sealed partial class ViewerPage : Page
         if (sender is not AppBarToggleButton button) return;
         _tool = Enum.Parse<Tool>((string)button.Tag);
         foreach (var b in new[] { NavigateTool, PinTool, MeasureTool, CalloutTool }) b.IsChecked = b == button;
+        // Pins, measurements and notes go on the slices, so those tools bring the slice views back.
+        if (_tool != Tool.Navigate && _singleView) SetLayout(singleView: false);
+    }
+
+    // ---- Layout: the 3D view alone, or the four panes ------------------------------------------
+
+    private bool _singleView = true;
+
+    private void Layout_Click(object sender, RoutedEventArgs e) => SetLayout(singleView: ReferenceEquals(sender, SingleViewButton));
+
+    private void SetLayout(bool singleView)
+    {
+        _singleView = singleView;
+        ApplyLayout();
+        if (!singleView) _ = RefreshAllAsync(); // the slice views were not drawn while hidden
+        else Request3D();
+    }
+
+    /// <summary>
+    /// 3D: the 3D view fills the viewer (as the server's viewer shows a result). Slices: the axial, coronal and
+    /// sagittal views come back beside it, with the markup tools. Full screen keeps its own layout until it ends.
+    /// </summary>
+    private void ApplyLayout()
+    {
+        SingleViewButton.IsChecked = _singleView;
+        FourPaneButton.IsChecked = !_singleView;
+        if (_fullScreenView is not null) return;
+        foreach (var view in _views.Values) view.Visibility = _singleView ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetRow(VolumeView, _singleView ? 0 : 1);
+        Grid.SetColumn(VolumeView, _singleView ? 0 : 1);
+        Grid.SetRowSpan(VolumeView, _singleView ? 2 : 1);
+        Grid.SetColumnSpan(VolumeView, _singleView ? 2 : 1);
     }
 
     private void OnPointer(SlicePlane plane, int phase, double col, double row)
@@ -507,26 +562,31 @@ public sealed partial class ViewerPage : Page
                 var hidden = OrgansVisible
                     ? _hiddenStructures.ToHashSet()
                     : segmentation?.Structures.Select(s => s.Label).ToHashSet() ?? new HashSet<byte>();
-                // With organ surfaces shown, 3D shows just them (bones included): NiiVue ray-casts a loaded scan on
-                // every frame even when it is transparent, which makes rotating lag. Without organs it shows the scan.
-                bool surfacesOnly = OrgansVisible && segmentation?.Structures.Any(s => s.Mesh is not null) == true;
-                string key = $"{_seriesId}|{segmentation?.CompletedAt.UtcTicks}|{surfacesOnly}";
+                // The scene holds the scan, the label map and every organ surface; the page shows the surfaces in its
+                // 3D mesh mode (skipping the scan, which NiiVue would otherwise ray-cast every frame) and the scan with
+                // the labels in its Slices mode, as the server's viewer does. Hiding organs needs no new scene.
+                string key = $"{_seriesId}|{segmentation?.CompletedAt.UtcTicks}";
                 if (key == _niivueKey && VolumeView.IsNiiVueShown)
                 {
                     await VolumeView.SetNiiVueHiddenAsync(hidden);
                     continue;
                 }
 
-                // CT opens in the bone window: skin and soft tissue turn transparent, so the skeleton shows.
+                // CT opens in the bone window in 3D when no organs are shown (skin and soft tissue turn transparent),
+                // and in the app's current slice window on NiiVue's slices.
                 var window = _isCt ? RenderModes[1].Window : _defaultWindow ?? _window;
+                var sliceWindow = _window;
                 var (folder, prefix) = NiiVueHost.NewScene();
                 var geometry = _geometry;
-                var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden, includeVolume: !surfacesOnly));
+                var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden, sliceWindow: sliceWindow));
                 string? error = await VolumeView.ShowNiiVueAsync(scene, prefix, Technical);
                 if (error is null)
                 {
                     _niivueKey = key;
                     NiiVueHost.DeleteScenes(keep: folder);
+                    // Settings chosen before the page was ready.
+                    await VolumeView.SetNiiVueLabelOpacityAsync(LabelOpacitySlider.Value);
+                    await VolumeView.SetNiiVueMeshOpacityAsync(MeshOpacitySlider.Value);
                 }
                 else
                 {
@@ -592,7 +652,7 @@ public sealed partial class ViewerPage : Page
                 {
                     var layers = segmentation.Structures
                         .Where(s => s.Mesh is not null && !_hiddenStructures.Contains(s.Label))
-                        .Select(s => new MeshLayer(s.Mesh!, s.Colour))
+                        .Select(s => new MeshLayer(s.Mesh!, s.Colour with { Opacity = s.Colour.Opacity * MeshOpacitySlider.Value }))
                         .ToList();
                     var geometry = _geometry;
                     await Task.Run(() => MeshRenderer.Composite(geometry, request, layers, image.Bgra));
@@ -784,6 +844,25 @@ public sealed partial class ViewerPage : Page
         bool several = structures.Count > 1;
         ShowAllButton.Visibility = several && _hiddenStructures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         HideAllButton.Visibility = several && structures.Any(s => !_hiddenStructures.Contains(s.Label)) ? Visibility.Visible : Visibility.Collapsed;
+        ViewControls.Visibility = structures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---- View controls (as in the server's viewer) ---------------------------------------------
+
+    /// <summary>Labels: how strongly organs are drawn over the scan on the slices.</summary>
+    private async void LabelOpacity_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_views is null) return;
+        foreach (var plane in _views.Keys) _ = RefreshPlaneAsync(plane); // each view takes the slider's value
+        await VolumeView.SetNiiVueLabelOpacityAsync(e.NewValue);
+    }
+
+    /// <summary>Mesh: how solid the organ surfaces are in 3D.</summary>
+    private async void MeshOpacity_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_views is null) return;
+        if (VolumeView.IsNiiVueShown) await VolumeView.SetNiiVueMeshOpacityAsync(e.NewValue);
+        else Request3D();
     }
 
     private async void ShowAllStructures_Click(object sender, RoutedEventArgs e)
@@ -848,6 +927,7 @@ public sealed partial class ViewerPage : Page
         Grid.SetRowSpan(view, 1);
         Grid.SetColumnSpan(view, 1);
         foreach (var child in _homeCells.Keys) child.Visibility = Visibility.Visible;
+        ApplyLayout(); // back to the 3D view alone, or the four panes
         SetFullScreenIcon(view, false);
 
         HeaderGrid.Visibility = Visibility.Visible;

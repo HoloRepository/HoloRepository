@@ -139,7 +139,13 @@ docs/                           Architecture notes and screenshots
 
 The Viewer's 3D view uses [NiiVue](https://github.com/niivue/niivue) 0.69.0 by default (**3D · detailed (NiiVue)**). It runs inside the app in WebView2 (WebGL 2), so rendering happens on the GPU. NiiVue is bundled in `src/HoloRepository.App/NiiVue/` (BSD-2-Clause, see `LICENSE-niivue.txt`), so it works offline and fetches nothing from the internet. If NiiVue cannot start on a computer, the view switches to the built-in CPU renderer.
 
-- **What is shown:** the scan (in the bone window) until organs are found; then the organ surfaces only, which include the bones. NiiVue ray-casts a loaded scan on every frame even when it is transparent, so leaving it out keeps the scene quick to load and avoids artefacts where the scan and surfaces meet. Turning **Show organs** off shows the scan again.
+The Viewer follows the server's own viewer (`src/server/src/holo/viewer.py`):
+
+- **Layout:** **3D** (the default) fills the Viewer with the 3D view; **Slices** splits it into axial, coronal, sagittal and 3D views. Pin, Measure and Note draw on the slices, so choosing one switches to Slices.
+- **What is shown in 3D:** the scan (in the bone window) until organs are found; then the organ surfaces only, which include the bones. NiiVue ray-casts a loaded scan on every frame even when it is transparent, so that pass is skipped while surfaces are shown. Turning **Show organs** off, or hiding every organ, shows the scan again.
+- **View panel:** **Labels** sets how strongly organs are coloured on the slices (0.5 to start) and **Mesh** how solid the surfaces are in 3D (1 to start), as the server viewer's sliders do.
+- **Colours and lighting:** each organ takes the tissue colour from the server's mesh, so the organ list, the slices and 3D match the server's viewer, and surfaces use its soft lighting shader.
+- **Organ under the cursor:** moving over a slice shows the organ there (with position and HU when technical details are on).
 - **Showing and hiding organs** changes visibility on the GPU (`holo.setHidden`); nothing is written or loaded again. Each scan and result is loaded into NiiVue once.
 - **Files:** the app writes the scan as NIfTI and each organ surface as `.mz3` (RAS millimetres, NiiVue's world space) to a scene folder under `%LOCALAPPDATA%\HoloRepository\niivue`, answers NiiVue's requests for `https://holo.niivue/` from that folder only, and deletes each scene as soon as a newer one replaces it. A label map is only sent when a result has no surfaces: NiiVue 0.69 draws a label overlay as a solid block over a mostly transparent scan.
 - **Known NiiVue behaviour:** NiiVue re-uploads the loaded scan for every mesh it adds, so the page loads the meshes before the scan (about 5 s instead of over a minute for 70 organs).

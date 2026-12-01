@@ -28,6 +28,20 @@
             </StackPanel>
 
             <CommandBar Grid.Column="1" DefaultLabelPosition="Right" IsDynamicOverflowEnabled="True" Background="Transparent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Right" VerticalAlignment="Center">
+                <!-- Layout: the 3D view alone (default), or split into the axial, coronal, sagittal and 3D panes. -->
+                <AppBarToggleButton x:Name="SingleViewButton" Label="3D" IsChecked="True" Click="Layout_Click"
+                                    ToolTipService.ToolTip="Show the 3D view on its own">
+                    <AppBarToggleButton.Icon>
+                        <FontIcon Glyph="&#xF158;" />
+                    </AppBarToggleButton.Icon>
+                </AppBarToggleButton>
+                <AppBarToggleButton x:Name="FourPaneButton" Label="Slices" Click="Layout_Click"
+                                    ToolTipService.ToolTip="Split into axial, coronal, sagittal and 3D views">
+                    <AppBarToggleButton.Icon>
+                        <FontIcon Glyph="&#xF0E2;" />
+                    </AppBarToggleButton.Icon>
+                </AppBarToggleButton>
+                <AppBarSeparator />
                 <AppBarToggleButton x:Name="NavigateTool" Label="Navigate" Tag="Navigate" Click="Tool_Click" IsChecked="True"
                                     ToolTipService.ToolTip="Click or drag to line up the other views">
                     <AppBarToggleButton.Icon>
@@ -164,6 +178,30 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         </ScrollViewer>
+
+                        <!-- View controls, as in the server's own viewer: how strongly the organs are drawn. -->
+                        <StackPanel x:Name="ViewControls" Spacing="2" Visibility="Collapsed" Margin="0,4,0,0">
+                            <TextBlock Text="View" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Labels" VerticalAlignment="Center" />
+                                <Slider x:Name="LabelOpacitySlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05" Value="0.5"
+                                        ValueChanged="LabelOpacity_ValueChanged" AutomationProperties.Name="Labels opacity" />
+                            </Grid>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Mesh" VerticalAlignment="Center" />
+                                <Slider x:Name="MeshOpacitySlider" Grid.Column="1" Minimum="0" Maximum="1" StepFrequency="0.05" Value="1"
+                                        ValueChanged="MeshOpacity_ValueChanged" AutomationProperties.Name="Mesh opacity" />
+                            </Grid>
+                        </StackPanel>
+
                         <TextBlock x:Name="SegmentNoteText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <MenuFlyoutSeparator />

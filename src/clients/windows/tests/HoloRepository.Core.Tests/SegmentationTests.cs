@@ -674,6 +674,47 @@ public class ServerMeshSplitterTests
     }
 
     [Fact]
+    public void Keeps_the_server_tissue_colours_per_organ()
+    {
+        var (v, labels) = Phantom();
+        var (combined, parts) = ServerStyleMesh(v, labels);
+        // Colour each label's vertices as the server does (one tissue colour per label).
+        var colours = new byte[combined.VertexCount * 4];
+        int at = 0;
+        foreach (var (label, mesh) in parts)
+            for (int i = 0; i < mesh.VertexCount; i++, at++)
+            {
+                colours[at * 4] = (byte)(label * 20); colours[at * 4 + 1] = 100; colours[at * 4 + 2] = 50; colours[at * 4 + 3] = 255;
+            }
+        var coloured = new SurfaceMesh(combined.Vertices, combined.Indices, colours);
+
+        // Through MZ3, as the app receives it.
+        var stream = new MemoryStream();
+        Mz3WithColours(stream, coloured);
+        stream.Position = 0;
+        var read = Mz3.Read(stream);
+        Assert.Equal(colours, read.Colours);
+
+        var split = ServerMeshSplitter.SplitByLabel(read, v, labels);
+        Assert.Equal(new Rgba(140, 100, 50, 1), RemoteSegmentationService.ServerColour(split[7]));
+        Assert.Null(RemoteSegmentationService.ServerColour(parts[7]));
+        var structures = SegmentationResult.DescribeLabels(v, labels, colourOf: (l, n) => RemoteSegmentationService.ServerColour(split[l]) ?? LabelPalette.ColourFor(l, n),
+            meshOf: l => split[l]);
+        Assert.Equal(new Rgba(60, 100, 50, 1), structures.Single(s => s.Label == 3).Colour);
+    }
+
+    /// <summary>An MZ3 with per-vertex RGBA, laid out as the server's export.py writes it.</summary>
+    private static void Mz3WithColours(Stream stream, SurfaceMesh mesh)
+    {
+        var w = new BinaryWriter(stream);
+        w.Write((ushort)0x5A4D); w.Write((ushort)(1 | 2 | 4)); w.Write((uint)mesh.TriangleCount); w.Write((uint)mesh.VertexCount); w.Write(0u);
+        foreach (int i in mesh.Indices) w.Write(i);
+        foreach (float f in mesh.Vertices) w.Write(f);
+        w.Write(mesh.Colours!);
+        w.Flush();
+    }
+
+    [Fact]
     public void Finds_blocks_no_triangle_crosses()
     {
         var mesh = new SurfaceMesh(new float[18], [0, 1, 2, 2, 1, 0, 3, 5, 4]);

@@ -13,6 +13,7 @@ public sealed record NiiVueLabelColours(int[] R, int[] G, int[] B, int[] A, int[
 /// <summary>
 /// Everything NiiVue needs to show a series: the volume (left out when only organ surfaces are shown), an optional
 /// label overlay and organ meshes. File URLs are relative to the folder the scene was written to.
+/// CalMin/CalMax: the scan's window in the 3D view; SliceCalMin/SliceCalMax: its window on NiiVue's slices.
 /// </summary>
 public sealed record NiiVueSceneDescription(
     string? VolumeUrl,
@@ -21,7 +22,9 @@ public sealed record NiiVueSceneDescription(
     string? LabelsUrl,
     NiiVueLabelColours? LabelColours,
     IReadOnlyList<NiiVueMesh> Meshes,
-    IReadOnlyList<byte>? HiddenLabels = null)
+    IReadOnlyList<byte>? HiddenLabels = null,
+    double? SliceCalMin = null,
+    double? SliceCalMax = null)
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -35,12 +38,14 @@ public sealed record NiiVueSceneDescription(
 /// </summary>
 public static class NiiVueSceneWriter
 {
+    /// <param name="window">The scan's window in the 3D view (CT: the bone window).</param>
+    /// <param name="sliceWindow">The scan's window on NiiVue's slices; the 3D window when null.</param>
     /// <param name="includeVolume">
-    /// False to leave the scan out and show only the organ surfaces: NiiVue ray-casts every loaded volume on every
-    /// frame, even a transparent one, so without it rotating stays smooth and the scene loads sooner.
+    /// False to leave the scan (and the label map) out and send only the organ surfaces.
     /// </param>
     public static NiiVueSceneDescription Write(string folder, Volume volume, WindowLevel window,
-        SegmentationResult? segmentation = null, ISet<byte>? hiddenLabels = null, bool includeVolume = true)
+        SegmentationResult? segmentation = null, ISet<byte>? hiddenLabels = null, bool includeVolume = true,
+        WindowLevel? sliceWindow = null)
     {
         Directory.CreateDirectory(folder);
         var affine = RasAffine(volume);
@@ -58,10 +63,10 @@ public static class NiiVueSceneWriter
         {
             // Every structure is written, hidden ones included: NiiVue hides them on the GPU (HiddenLabels, then
             // holo.setHidden), so showing or hiding an organ never means writing the scene again.
-            // The label map is only sent when there are no surfaces to show instead: in NiiVue's 3D view a label
-            // overlay over a mostly transparent scan (the bone window) is drawn as a solid block around the scan.
-            bool hasMeshes = segmentation.Structures.Any(st => st.Mesh is not null);
-            if (!hasMeshes && segmentation.Labels is { } labels && segmentation.Structures.Count > 0)
+            // The label map is only needed when there are no surfaces (for NiiVue's slices). The page never draws it in
+            // 3D: there NiiVue 0.69 draws a label overlay over a mostly transparent scan as a solid block.
+            bool hasSurfaces = segmentation.Structures.Any(st => st.Mesh is not null);
+            if (includeVolume && !hasSurfaces && segmentation.Labels is { } labels && segmentation.Structures.Count > 0)
             {
                 var data = new float[labels.Length];
                 for (int i = 0; i < labels.Length; i++) data[i] = labels[i];
@@ -87,7 +92,9 @@ public static class NiiVueSceneWriter
             hidden = segmentation.Structures.Where(st => hiddenLabels?.Contains(st.Label) == true).Select(st => st.Label).ToList();
         }
 
-        return new NiiVueSceneDescription(includeVolume ? "volume.nii" : null, window.Lower, window.Upper, labelsUrl, colours, meshes, hidden);
+        var slices = sliceWindow ?? window;
+        return new NiiVueSceneDescription(includeVolume ? "volume.nii" : null, window.Lower, window.Upper, labelsUrl, colours, meshes,
+            hidden, slices.Lower, slices.Upper);
     }
 
     /// <summary>Row-major 3×4 voxel → RAS affine for a volume, from its patient (LPS) frame.</summary>
