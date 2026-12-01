@@ -61,20 +61,15 @@ public class NiiVueSceneTests
 
         var scene = NiiVueSceneWriter.Write(dir.Path, series.Volume, WindowLevel.Bone, seg, new HashSet<byte> { bones.Label });
 
-        // Hidden structures are left out of both the overlay and the meshes.
-        Assert.DoesNotContain(scene.Meshes, m => m.Label == bones.Label);
-        Assert.Equal(seg.Structures.Count(s => s.Mesh is not null) - 1, scene.Meshes.Count);
-        var labels = NiftiImage.Load(System.IO.Path.Combine(dir.Path, scene.LabelsUrl!)).ResampleLabelsTo(series.Volume);
-        Assert.DoesNotContain(labels, l => l == bones.Label);
-        Assert.Contains(labels, l => l == DemoSegmentationService.Lungs);
-
-        // Colour table: background transparent, each label gets its structure colour.
-        var c = scene.LabelColours!;
-        Assert.Equal(0, c.A[0]);
-        var lungs = seg.Structures.Single(s => s.Label == DemoSegmentationService.Lungs);
-        Assert.Equal(lungs.Colour.R, c.R[lungs.Label]);
-        Assert.Equal(lungs.Name, c.Labels[lungs.Label]);
-        Assert.Equal(c.R.Length, c.I.Length);
+        // Every structure is written; hidden ones are listed for NiiVue to hide on the GPU, so showing them again
+        // needs no new files.
+        Assert.Contains(scene.Meshes, m => m.Label == bones.Label);
+        Assert.Equal(seg.Structures.Count(s => s.Mesh is not null), scene.Meshes.Count);
+        Assert.Equal([bones.Label], scene.HiddenLabels!);
+        Assert.Contains("\"hiddenLabels\":[" + bones.Label + "]", scene.ToJson());
+        // With surfaces to show, no label map is sent (NiiVue would draw it as a block around the scan).
+        Assert.Null(scene.LabelsUrl);
+        Assert.False(File.Exists(System.IO.Path.Combine(dir.Path, "labels.nii")));
 
         // Mesh vertices are written in RAS millimetres.
         var lesion = scene.Meshes.Single(m => m.Label == DemoSegmentationService.Lesion);
@@ -84,6 +79,48 @@ public class NiiVueSceneTests
         Assert.Equal(expected.X, mesh.Vertex(0).X, 3);
         Assert.Equal(expected.Z, mesh.Vertex(0).Z, 3);
         Assert.Equal(255, lesion.Rgba255[3]);
+    }
+
+    [Fact]
+    public async Task Surfaces_only_scene_leaves_the_scan_out()
+    {
+        using var dir = new TempDir();
+        var series = PhantomGenerator.CreateChestSeries(80, 64, 60);
+        var seg = await new DemoSegmentationService().SegmentAsync(new SegmentationRequest("s", series, SegmentationModelInfo.WholeBodyCt));
+
+        var scene = NiiVueSceneWriter.Write(dir.Path, series.Volume, WindowLevel.Bone, seg, includeVolume: false);
+
+        Assert.Null(scene.VolumeUrl);
+        Assert.False(File.Exists(System.IO.Path.Combine(dir.Path, "volume.nii")));
+        Assert.Equal(seg.Structures.Count(s => s.Mesh is not null), scene.Meshes.Count);
+        Assert.Contains("\"volumeUrl\":null", scene.ToJson());
+    }
+
+    [Fact]
+    public async Task Segmentation_without_surfaces_exports_the_label_map_and_colours()
+    {
+        using var dir = new TempDir();
+        var series = PhantomGenerator.CreateChestSeries(80, 64, 60);
+        var demo = await new DemoSegmentationService().SegmentAsync(new SegmentationRequest("s", series, SegmentationModelInfo.WholeBodyCt));
+        var seg = new SegmentationResult
+        {
+            SeriesId = demo.SeriesId, Model = demo.Model, Source = demo.Source, Labels = demo.Labels,
+            Structures = demo.Structures.Select(s => s with { Mesh = null }).ToList(),
+        };
+
+        var scene = NiiVueSceneWriter.Write(dir.Path, series.Volume, WindowLevel.Bone, seg);
+
+        Assert.Empty(scene.Meshes);
+        var labels = NiftiImage.Load(System.IO.Path.Combine(dir.Path, scene.LabelsUrl!)).ResampleLabelsTo(series.Volume);
+        Assert.Contains(labels, l => l == DemoSegmentationService.Lungs);
+
+        // Colour table: background transparent, each label gets its structure colour.
+        var c = scene.LabelColours!;
+        Assert.Equal(0, c.A[0]);
+        var lungs = seg.Structures.Single(s => s.Label == DemoSegmentationService.Lungs);
+        Assert.Equal(lungs.Colour.R, c.R[lungs.Label]);
+        Assert.Equal(lungs.Name, c.Labels[lungs.Label]);
+        Assert.Equal(c.R.Length, c.I.Length);
     }
 
     [Fact]

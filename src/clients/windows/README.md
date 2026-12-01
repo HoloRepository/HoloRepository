@@ -12,7 +12,7 @@ Prototype of the **HoloRepository 2027** Windows client: a native WinUI 3 applic
 |---|---|---|
 | Native Windows client | WinUI 3 (Windows App SDK 1.7), Mica, dark "reading room" and light themes, pop-out viewer windows, full-screen viewports, MSIX packaging | FR-01 |
 | Study ingestion | Opens DICOM from folders (including DICOMDIR layouts), individual files, `.zip` archives, drag and drop, or the command line. See [DICOM support](#dicom-support). Also includes a synthetic chest CT, and NIfTI images can be read and re-oriented | FR-03 |
-| Viewing | Axial / coronal / sagittal MPR with tissue presets, crosshair sync and a 3D view: CPU volume compositing or MIP, or GPU volume rendering with organ surfaces via the bundled [NiiVue](https://github.com/niivue/niivue) viewer. Any of the four views can be made full screen | FR-02, FR-04 |
+| Viewing | Axial / coronal / sagittal MPR with tissue presets, crosshair sync and a 3D view rendered on the GPU by the bundled [NiiVue](https://github.com/niivue/niivue) viewer (organ surfaces, shown and hidden one by one), with CPU volume compositing and MIP as alternatives. Any of the four views can be made full screen | FR-02, FR-04 |
 | Finding organs | *Find organs* sends the scan to the HoloRepository server with the `nv-segment-ct` model and any optional add-ons (kidney cysts, liver vessels), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes and show/hide. An offline demo is used until you connect to the server | FR-10 |
 | Spatial markup | Pins, measurements (mm) and notes stored in patient coordinates, shown on every plane and in 3D | FR-06 |
 | Consultation | Webex integration point with simulated participants, viewport and markup sync, and consultation capture (ClinicAVT stand-in) | FR-05, FR-06 |
@@ -137,9 +137,14 @@ docs/                           Architecture notes and screenshots
 
 ## NiiVue
 
-Choosing **3D · detailed (NiiVue)** in the Viewer's 3D style list shows the scan in [NiiVue](https://github.com/niivue/niivue) 0.69.0, which runs inside the app in WebView2 (WebGL 2). NiiVue is bundled in `src/HoloRepository.App/NiiVue/` (BSD-2-Clause, see `LICENSE-niivue.txt`), so it works offline and fetches nothing from the internet.
+The Viewer's 3D view uses [NiiVue](https://github.com/niivue/niivue) 0.69.0 by default (**3D · detailed (NiiVue)**). It runs inside the app in WebView2 (WebGL 2), so rendering happens on the GPU. NiiVue is bundled in `src/HoloRepository.App/NiiVue/` (BSD-2-Clause, see `LICENSE-niivue.txt`), so it works offline and fetches nothing from the internet. If NiiVue cannot start on a computer, the view switches to the built-in CPU renderer.
 
-The app writes the scan and its organ label map as NIfTI and the organ surfaces as `.mz3` (all in RAS millimetres, NiiVue's world space) to a scene folder under `%LOCALAPPDATA%\HoloRepository\niivue`. It serves them to NiiVue from that folder only, and deletes each scene as soon as a newer one replaces it.
+- **What is shown:** the scan (in the bone window) until organs are found; then the organ surfaces only, which include the bones. NiiVue ray-casts a loaded scan on every frame even when it is transparent, so leaving it out keeps the scene quick to load and avoids artefacts where the scan and surfaces meet. Turning **Show organs** off shows the scan again.
+- **Showing and hiding organs** changes visibility on the GPU (`holo.setHidden`); nothing is written or loaded again. Each scan and result is loaded into NiiVue once.
+- **Files:** the app writes the scan as NIfTI and each organ surface as `.mz3` (RAS millimetres, NiiVue's world space) to a scene folder under `%LOCALAPPDATA%\HoloRepository\niivue`, answers NiiVue's requests for `https://holo.niivue/` from that folder only, and deletes each scene as soon as a newer one replaces it. A label map is only sent when a result has no surfaces: NiiVue 0.69 draws a label overlay as a solid block over a mostly transparent scan.
+- **Known NiiVue behaviour:** NiiVue re-uploads the loaded scan for every mesh it adds, so the page loads the meshes before the scan (about 5 s instead of over a minute for 70 organs).
+
+On the KiTS23 test scan (512 × 512 × 129, 72 organ surfaces, 3.4 M triangles) on an Intel Arc 140V, the 3D view turns at about 60 frames per second.
 
 ## Privacy
 

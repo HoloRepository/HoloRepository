@@ -133,7 +133,10 @@ public sealed partial class ViewerPage : Page
         foreach (var (name, _) in WindowLevel.Presets) PresetBox.Items.Add(name);
         _suppressPresetEvent = true;
         PresetBox.SelectedIndex = 0;
-        RenderBox.SelectedIndex = 0;
+        // NiiVue renders on the GPU and keeps rotation smooth even with dozens of organ surfaces; the built-in
+        // renderer is used if it cannot start on this computer.
+        _renderMode = NiiVueMode;
+        RenderBox.SelectedIndex = NiiVueMode;
         _suppressPresetEvent = false;
 
         AnnotationList.ItemsSource = _rows;
@@ -480,8 +483,9 @@ public sealed partial class ViewerPage : Page
     private string? _niivueKey;
 
     /// <summary>
-    /// Shows the series, its organ overlay and surfaces in NiiVue. The scene is only re-exported when the
-    /// series, segmentation or visible structures change; camera changes are handled by NiiVue itself.
+    /// Shows the series, its organ overlay and surfaces in NiiVue (on the GPU). The scene is exported once per series
+    /// and segmentation; showing or hiding organs is passed to NiiVue without exporting again, and camera changes are
+    /// handled by NiiVue itself. If NiiVue cannot run here, the 3D view falls back to the built-in renderer.
     /// </summary>
     private async Task UpdateNiiVueAsync()
     {
@@ -498,15 +502,26 @@ public sealed partial class ViewerPage : Page
             do
             {
                 _niivueAgain = false;
-                var segmentation = OrgansVisible ? _services.SegmentationFor(_seriesId) : null;
-                string key = $"{_seriesId}|{segmentation?.CompletedAt.UtcTicks}|{string.Join(',', _hiddenStructures.Order())}";
-                if (key == _niivueKey && VolumeView.IsNiiVueShown) continue;
+                var segmentation = _services.SegmentationFor(_seriesId);
+                // Hidden in 3D: the unticked organs, or all of them while Show organs is off.
+                var hidden = OrgansVisible
+                    ? _hiddenStructures.ToHashSet()
+                    : segmentation?.Structures.Select(s => s.Label).ToHashSet() ?? new HashSet<byte>();
+                // With organ surfaces shown, 3D shows just them (bones included): NiiVue ray-casts a loaded scan on
+                // every frame even when it is transparent, which makes rotating lag. Without organs it shows the scan.
+                bool surfacesOnly = OrgansVisible && segmentation?.Structures.Any(s => s.Mesh is not null) == true;
+                string key = $"{_seriesId}|{segmentation?.CompletedAt.UtcTicks}|{surfacesOnly}";
+                if (key == _niivueKey && VolumeView.IsNiiVueShown)
+                {
+                    await VolumeView.SetNiiVueHiddenAsync(hidden);
+                    continue;
+                }
 
-                var window = _isCt ? RenderModes[0].Window : _defaultWindow ?? _window;
+                // CT opens in the bone window: skin and soft tissue turn transparent, so the skeleton shows.
+                var window = _isCt ? RenderModes[1].Window : _defaultWindow ?? _window;
                 var (folder, prefix) = NiiVueHost.NewScene();
                 var geometry = _geometry;
-                var hidden = _hiddenStructures.ToHashSet();
-                var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden));
+                var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden, includeVolume: !surfacesOnly));
                 string? error = await VolumeView.ShowNiiVueAsync(scene, prefix, Technical);
                 if (error is null)
                 {
@@ -516,7 +531,13 @@ public sealed partial class ViewerPage : Page
                 else
                 {
                     _niivueKey = null;
-                    SyncText.Text = Technical ? $"NiiVue could not show the scan: {error}" : "The detailed 3D view could not be shown on this computer.";
+                    NiiVueHost.DeleteScenes(keep: null);
+                    SyncText.Text = Technical
+                        ? $"NiiVue could not show the scan, so the built-in 3D view is used: {error}"
+                        : "The detailed 3D view could not be shown on this computer, so a simpler one is used.";
+                    _niivueAgain = false;
+                    RenderBox.SelectedIndex = 0; // the built-in renderer; RenderBox_SelectionChanged redraws
+                    return;
                 }
             }
             while (_niivueAgain);
@@ -565,7 +586,9 @@ public sealed partial class ViewerPage : Page
                 var image = await _services.Daemon.RenderVolumeAsync(_seriesId, request);
 
                 var segmentation = OrgansVisible ? _services.SegmentationFor(_seriesId) : null;
-                if (segmentation is not null)
+                // Organ surfaces are drawn on the CPU here, which takes too long to keep up with a drag on a large
+                // result: they are left out while dragging and drawn once the rotation stops.
+                if (segmentation is not null && !VolumeView.IsDragging)
                 {
                     var layers = segmentation.Structures
                         .Where(s => s.Mesh is not null && !_hiddenStructures.Contains(s.Label))

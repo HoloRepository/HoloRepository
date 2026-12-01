@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.UI;
+using System.IO;
 
 namespace HoloRepository.App.Controls;
 
@@ -69,6 +70,13 @@ public sealed partial class VolumeViewport : UserControl
         await NiiVueWeb.ExecuteScriptAsync(FormattableString.Invariant($"holo.setWindow({min}, {max})"));
     }
 
+    /// <summary>Hides these labels' surfaces and overlay in the loaded NiiVue scene (and shows every other label).</summary>
+    public async Task SetNiiVueHiddenAsync(IEnumerable<byte> labels)
+    {
+        if (!IsNiiVueShown || _niivueReady?.Task.IsCompletedSuccessfully != true) return;
+        await NiiVueWeb.ExecuteScriptAsync($"holo.setHidden([{string.Join(',', labels)}])");
+    }
+
     /// <summary>Returns to the CPU-rendered 3D view.</summary>
     public void HideNiiVue()
     {
@@ -92,8 +100,17 @@ public sealed partial class VolumeViewport : UserControl
         await NiiVueWeb.EnsureCoreWebView2Async(environment);
 
         var core = NiiVueWeb.CoreWebView2;
-        core.SetVirtualHostNameToFolderMapping(NiiVueHost.HostName, NiiVueHost.Root,
-            Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
+        // Serve https://holo.niivue/ from the local NiiVue folder by answering the requests here. (WebView2's own
+        // folder mapping stopped resolving the host in runtime 158, leaving "can't reach this page".)
+        core.AddWebResourceRequestedFilter($"https://{NiiVueHost.HostName}/*", Microsoft.Web.WebView2.Core.CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += (_, e) =>
+        {
+            var file = NiiVueHost.FileFor(new Uri(e.Request.Uri));
+            e.Response = file is null
+                ? environment.CreateWebResourceResponse(null, 404, "Not Found", "")
+                : environment.CreateWebResourceResponse(File.OpenRead(file).AsRandomAccessStream(), 200, "OK",
+                    $"Content-Type: {NiiVueHost.ContentType(file)}\nCache-Control: no-store");
+        };
         core.Settings.AreDevToolsEnabled = allowDevTools;
         core.Settings.AreDefaultContextMenusEnabled = false;
         core.Settings.IsStatusBarEnabled = false;

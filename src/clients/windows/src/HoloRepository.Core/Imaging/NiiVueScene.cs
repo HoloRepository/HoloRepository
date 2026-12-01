@@ -11,16 +11,17 @@ public sealed record NiiVueMesh(string Url, string Name, int[] Rgba255, byte Lab
 public sealed record NiiVueLabelColours(int[] R, int[] G, int[] B, int[] A, int[] I, string[] Labels);
 
 /// <summary>
-/// Everything NiiVue needs to show a series: the volume, an optional label overlay and organ meshes.
-/// File URLs are relative to the folder the scene was written to.
+/// Everything NiiVue needs to show a series: the volume (left out when only organ surfaces are shown), an optional
+/// label overlay and organ meshes. File URLs are relative to the folder the scene was written to.
 /// </summary>
 public sealed record NiiVueSceneDescription(
-    string VolumeUrl,
+    string? VolumeUrl,
     double CalMin,
     double CalMax,
     string? LabelsUrl,
     NiiVueLabelColours? LabelColours,
-    IReadOnlyList<NiiVueMesh> Meshes)
+    IReadOnlyList<NiiVueMesh> Meshes,
+    IReadOnlyList<byte>? HiddenLabels = null)
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -34,46 +35,59 @@ public sealed record NiiVueSceneDescription(
 /// </summary>
 public static class NiiVueSceneWriter
 {
+    /// <param name="includeVolume">
+    /// False to leave the scan out and show only the organ surfaces: NiiVue ray-casts every loaded volume on every
+    /// frame, even a transparent one, so without it rotating stays smooth and the scene loads sooner.
+    /// </param>
     public static NiiVueSceneDescription Write(string folder, Volume volume, WindowLevel window,
-        SegmentationResult? segmentation = null, ISet<byte>? hiddenLabels = null)
+        SegmentationResult? segmentation = null, ISet<byte>? hiddenLabels = null, bool includeVolume = true)
     {
         Directory.CreateDirectory(folder);
         var affine = RasAffine(volume);
 
-        using (var s = File.Create(Path.Combine(folder, "volume.nii")))
-            WriteInt16(s, volume, affine);
+        if (includeVolume)
+            using (var s = File.Create(Path.Combine(folder, "volume.nii")))
+                WriteInt16(s, volume, affine);
 
         string? labelsUrl = null;
         NiiVueLabelColours? colours = null;
         var meshes = new List<NiiVueMesh>();
 
+        IReadOnlyList<byte>? hidden = null;
         if (segmentation is not null)
         {
-            var visible = segmentation.Structures.Where(st => hiddenLabels is null || !hiddenLabels.Contains(st.Label)).ToList();
-
-            if (segmentation.Labels is { } labels && visible.Count > 0)
+            // Every structure is written, hidden ones included: NiiVue hides them on the GPU (HiddenLabels, then
+            // holo.setHidden), so showing or hiding an organ never means writing the scene again.
+            // The label map is only sent when there are no surfaces to show instead: in NiiVue's 3D view a label
+            // overlay over a mostly transparent scan (the bone window) is drawn as a solid block around the scan.
+            bool hasMeshes = segmentation.Structures.Any(st => st.Mesh is not null);
+            if (!hasMeshes && segmentation.Labels is { } labels && segmentation.Structures.Count > 0)
             {
-                var shown = visible.Select(st => st.Label).ToHashSet();
                 var data = new float[labels.Length];
-                for (int i = 0; i < labels.Length; i++) data[i] = shown.Contains(labels[i]) ? labels[i] : 0;
+                for (int i = 0; i < labels.Length; i++) data[i] = labels[i];
                 using (var s = File.Create(Path.Combine(folder, "labels.nii")))
                     NiftiImage.Write(s, volume.Width, volume.Height, volume.Depth, data, affine, asLabels: true);
                 labelsUrl = "labels.nii";
                 colours = LabelColours(segmentation.Structures);
             }
 
-            foreach (var st in visible.Where(st => st.Mesh is not null))
+            var withMesh = segmentation.Structures.Where(st => st.Mesh is not null).ToList();
+            var written = new NiiVueMesh[withMesh.Count];
+            Parallel.For(0, withMesh.Count, i =>
             {
+                var st = withMesh[i];
                 string name = $"mesh-{st.Label}.mz3";
                 var ras = st.Mesh!.Transform(p => PatientFrame.LpsToRas(volume.ToPatient(p)));
                 using (var s = File.Create(Path.Combine(folder, name)))
                     Mz3.Write(s, ras, gzip: false);
                 var c = st.Colour;
-                meshes.Add(new NiiVueMesh(name, st.Name, [c.R, c.G, c.B, (int)Math.Round(c.Opacity * 255)], st.Label));
-            }
+                written[i] = new NiiVueMesh(name, st.Name, [c.R, c.G, c.B, (int)Math.Round(c.Opacity * 255)], st.Label);
+            });
+            meshes.AddRange(written);
+            hidden = segmentation.Structures.Where(st => hiddenLabels?.Contains(st.Label) == true).Select(st => st.Label).ToList();
         }
 
-        return new NiiVueSceneDescription("volume.nii", window.Lower, window.Upper, labelsUrl, colours, meshes);
+        return new NiiVueSceneDescription(includeVolume ? "volume.nii" : null, window.Lower, window.Upper, labelsUrl, colours, meshes, hidden);
     }
 
     /// <summary>Row-major 3×4 voxel → RAS affine for a volume, from its patient (LPS) frame.</summary>
