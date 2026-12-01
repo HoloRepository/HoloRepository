@@ -59,8 +59,9 @@ public sealed class RemoteSegmentationService : ISegmentationService
                     var nifti = NiftiImage.Read(new MemoryStream(bytes));
                     labels = await Task.Run(() => nifti.ResampleLabelsTo(volume), cancellationToken).ConfigureAwait(false);
                 }
-                else if (f.FileType == ApiFileType.Mz3)
+                else if (f.FileType == ApiFileType.Mz3 && serverMesh is null && f.MeshStyle != ApiMeshStyle.Textured)
                 {
+                    // Only the coloured style for now: both styles share the same geometry.
                     var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
                     // Server meshes are in RAS millimetres (NiiVue convention); convert to this volume's space.
                     serverMesh = Mz3.Read(new MemoryStream(bytes))
@@ -157,7 +158,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
     {
         if (labels is not null)
         {
-            var structures = SegmentationResult.DescribeLabels(volume, labels);
+            var structures = SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label));
             if (structures.Count == 1 && serverMesh is not null)
                 return [structures[0] with { Mesh = serverMesh }];
             return structures;

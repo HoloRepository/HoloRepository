@@ -24,11 +24,19 @@ public enum ApiJobState
     Error,
 }
 
+/// <summary>How a mesh is coloured. Both styles of one record share the same geometry.</summary>
+public enum ApiMeshStyle
+{
+    Coloured,
+    Textured,
+}
+
 public sealed record ApiJob(string Id);
 
 public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null);
 
-public sealed record ApiFileRecord(string Id, ApiFileType FileType);
+/// <summary>A file in a record. <see cref="MeshStyle"/> is set for mz3 files only.</summary>
+public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle? MeshStyle = null);
 
 public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files);
 

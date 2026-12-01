@@ -10,6 +10,10 @@
     <PackageReference Include="fo-dicom.Codecs" Version="5.16.7" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The server's label table (src/server/src/segmentation/labels.json), for organ names. -->
+    <EmbeddedResource Include="Segmentation\ServerLabels.json" LogicalName="HoloRepository.Core.Segmentation.ServerLabels.json" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="HoloRepository.Core.Tests" />
   </ItemGroup>
 </Project>

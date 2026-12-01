@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Net;
 using System.Text;
 using HoloRepository.Core.Imaging;
@@ -375,7 +376,7 @@ internal sealed class FakeServer : HttpMessageHandler
                 return Json(HttpStatusCode.OK, """{"status":"done"}""");
             case "records":
                 return Json(HttpStatusCode.OK, _done
-                    ? """[{"id":"old","files":[]},{"id":"rec-1","files":[{"id":"f-dcm","file_type":"dicom"},{"id":"f-seg","file_type":"nifti_segmented"},{"id":"f-mesh","file_type":"mz3"}]}]"""
+                    ? """[{"id":"old","files":[]},{"id":"rec-1","files":[{"id":"f-dcm","file_type":"dicom"},{"id":"f-seg","file_type":"nifti_segmented"},{"id":"f-tex","file_type":"mz3","mesh_style":"textured"},{"id":"f-mesh","file_type":"mz3","mesh_style":"coloured"}]}]"""
                     : """[{"id":"old","files":[]}]""");
             case "files/f-seg":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
@@ -433,6 +434,9 @@ public class ApiClientTests
     [Fact]
     public void Enums_use_contract_wire_values()
     {
+        var file = JsonSerializer.Deserialize<ApiFileRecord>("""{"id":"m","file_type":"mz3","mesh_style":"coloured"}""", HoloRepositoryApiClient.Json)!;
+        Assert.Equal(ApiMeshStyle.Coloured, file.MeshStyle);
+        Assert.Null(JsonSerializer.Deserialize<ApiFileRecord>("""{"id":"n","file_type":"nifti"}""", HoloRepositoryApiClient.Json)!.MeshStyle);
         Assert.Equal("nifti_segmented", HoloRepositoryApiClient.ToWire(ApiFileType.NiftiSegmented));
         Assert.Equal("mz3", HoloRepositoryApiClient.ToWire(ApiFileType.Mz3));
         Assert.Equal("dicom", HoloRepositoryApiClient.ToWire(ApiFileType.Dicom));
@@ -489,6 +493,9 @@ public class RemoteSegmentationTests
         Assert.Equal(2, result.Labels![v.IndexOf(6, 6, 6)]);
         var structure = Assert.Single(result.Structures);
         Assert.Equal(216, structure.VoxelCount);
+        Assert.Equal("Kidney", structure.Name); // label 2 in the server's table
+        Assert.Contains("GET files/f-mesh", server.Calls);
+        Assert.DoesNotContain("GET files/f-tex", server.Calls);
         // Single structure: the server's own mesh is used, converted from RAS to volume space.
         Assert.Equal(1, structure.Mesh!.TriangleCount);
         var p = structure.Mesh.Vertex(0);
@@ -510,6 +517,17 @@ public class RemoteSegmentationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
         Assert.Contains("model crashed", ex.Message);
+    }
+
+    [Fact]
+    public void Server_label_table_names_organs()
+    {
+        Assert.Equal(132, ServerLabels.Count);
+        Assert.Equal("liver", ServerLabels.NameOf(1));
+        Assert.Equal("Right kidney", ServerLabels.DisplayName(5));
+        Assert.Equal("Hepatic vessel", ServerLabels.DisplayName(25));
+        Assert.Equal("Left kidney cyst", ServerLabels.DisplayName(116));
+        Assert.Equal("Structure 200", ServerLabels.DisplayName(200));
     }
 
     [Fact]
