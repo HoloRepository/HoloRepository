@@ -51,6 +51,10 @@
                     <StackPanel x:Name="TechnicalPanel" Spacing="12" Visibility="Collapsed">
                         <TextBox x:Name="ServerBox" Header="HoloRepository server address" PlaceholderText="http://127.0.0.1:8000/" MinWidth="320" MaxWidth="420"
                                  HorizontalAlignment="Left" LostFocus="Server_LostFocus" />
+                        <TextBox x:Name="ServerFolderBox" Header="Server folder on this computer" PlaceholderText="e.g. C:\HoloRepository\src\server" MinWidth="320" MaxWidth="420"
+                                 HorizontalAlignment="Left" LostFocus="ServerFolder_LostFocus" />
+                        <TextBlock x:Name="ServerFolderNote" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="420" HorizontalAlignment="Left"
+                                   Text="With the server's folder (src/server in a HoloRepository checkout) and an address on this computer, the app starts the server itself when needed and stops it when the app closes." />
                         <ComboBox x:Name="BackendBox" Header="Preferred acceleration backend" MinWidth="260" SelectionChanged="Backend_SelectionChanged" />
                         <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                                    Text="The prototype always renders on the CPU. The preference is passed to the daemon so a GPU/NPU backend can be selected once implemented." />

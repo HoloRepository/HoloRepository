@@ -34,6 +34,12 @@ public sealed class AppSettings
     /// <summary>Whether Find organs uses the server (true) or the offline demo; set by Connect and Disconnect.</summary>
     public bool UseServer { get; set; }
 
+    /// <summary>
+    /// The server's folder on this computer (src/server in a HoloRepository checkout). When set and the address is on
+    /// this computer, the app starts the server itself when it is not running. Empty: the server is started elsewhere.
+    /// </summary>
+    public string ServerFolder { get; set; } = string.Empty;
+
     public static AppSettings Load()
     {
         try

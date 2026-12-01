@@ -779,6 +779,9 @@ public sealed partial class ViewerPage : Page
 
         try
         {
+            // The server on this computer is started first if it is not running.
+            if (service is RemoteSegmentationService)
+                await _services.EnsureServerAsync(new Progress<string>(m => SegmentProgressText.Text = m), _segmentCts.Token);
             var request = new SegmentationRequest(seriesId, series, model, addons);
             var result = await service.SegmentAsync(request, progress, _segmentCts.Token);
             _services.SetSegmentation(result);

@@ -21,6 +21,9 @@ public partial class App : Application
         _window = new MainWindow();
         WindowHelper.Main = _window;
         WindowHelper.Track(_window);
+        // A server the app started holds a lot of (GPU) memory: stop it with the app.
+        _window.Closed += (_, _) => AppServices.Current.Server.Stop();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => AppServices.Current.Server.Stop();
         _window.Activate();
     }
 

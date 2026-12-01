@@ -21,11 +21,15 @@ public sealed class AppServices
     private AppServices()
     {
         Settings = AppSettings.Load();
+        Server = new LocalServer(Settings);
         Daemon = new InProcessDaemonClient { PreferredBackend = Settings.Backend };
         if (Settings.UseServer)
         {
             // Reconnect without waiting on the network; if the server is down, Find organs says so.
             try { _api = CreateApi(); } catch (InvalidOperationException) { Settings.UseServer = false; }
+            // A server on this computer is started now in the background, so it is ready (models loaded) by the
+            // time Find organs is used.
+            if (_api is not null && Server.CanStart) _ = StartServerQuietlyAsync();
         }
         Hub.AnnotationReceived += (_, annotation) => Annotations.Add(annotation);
     }
@@ -85,12 +89,35 @@ public sealed class AppServices
 
     public bool IsConnected => _api is not null;
 
+    /// <summary>Starts the server on this computer when the app can and it is not running (see <see cref="LocalServer"/>).</summary>
+    public LocalServer Server { get; }
+
+    /// <summary>
+    /// Makes sure the server answers before it is used, starting it on this computer when possible. Returns false when
+    /// it is not running and cannot be started here (the caller then reports it cannot be reached).
+    /// </summary>
+    public Task<bool> EnsureServerAsync(IProgress<string>? progress = null, CancellationToken cancellationToken = default) =>
+        Server.EnsureRunningAsync(progress, cancellationToken);
+
+    private async Task StartServerQuietlyAsync()
+    {
+        try
+        {
+            await Server.EnsureRunningAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or OperationCanceledException)
+        {
+            // Find organs tries again and reports the reason.
+        }
+    }
+
     /// <summary>Checks the server at <see cref="AppSettings.ServerAddress"/> answers, then uses it for Find organs.</summary>
     public async Task ConnectAsync()
     {
         var api = CreateApi();
         try
         {
+            await Server.EnsureRunningAsync(); // starts it on this computer if it is not running
             await api.CheckConnectionAsync();
         }
         catch
@@ -109,6 +136,7 @@ public sealed class AppServices
     {
         _api?.Dispose();
         _api = null;
+        Server.Stop(); // a server the app started is not needed for the offline demo
         Settings.UseServer = false;
         Settings.Save();
         ServerChanged?.Invoke(this, EventArgs.Empty);

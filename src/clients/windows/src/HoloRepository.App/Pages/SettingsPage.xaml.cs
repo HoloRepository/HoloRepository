@@ -23,6 +23,7 @@ public sealed partial class SettingsPage : Page
         BackendBox.SelectedIndex = (int)s.Backend;
         EndpointBox.Text = s.DaemonEndpoint;
         ServerBox.Text = s.ServerAddress;
+        ServerFolderBox.Text = s.ServerFolder;
         DisplayNameBox.Text = s.DisplayName;
         TechnicalToggle.IsOn = s.ShowTechnicalDetails;
         TechnicalPanel.Visibility = _services.TechnicalVisibility;
@@ -47,10 +48,20 @@ public sealed partial class SettingsPage : Page
     {
         ConnectButton.IsEnabled = DisconnectButton.IsEnabled = false;
         ServerProgress.IsActive = true;
+        if (_services.Server.CanStart)
+        {
+            ServerStatus.Severity = InfoBarSeverity.Informational;
+            ServerStatus.Title = "Connecting";
+            ServerStatus.Message = "Starting the HoloRepository server on this computer if it is not running. This can take up to a minute.";
+        }
         try
         {
             await _services.ConnectAsync();
             UpdateServer();
+        }
+        catch (TimeoutException ex)
+        {
+            ShowServerError(ex.Message);
         }
         catch (HoloRepositoryApiException ex)
         {
@@ -122,6 +133,16 @@ public sealed partial class SettingsPage : Page
         if (string.IsNullOrWhiteSpace(ServerBox.Text)) return;
         _services.Settings.ServerAddress = ServerBox.Text.Trim();
         _services.Settings.Save();
+    }
+
+    private void ServerFolder_LostFocus(object sender, RoutedEventArgs e)
+    {
+        string folder = ServerFolderBox.Text.Trim().Trim('"');
+        _services.Settings.ServerFolder = folder;
+        _services.Settings.Save();
+        ServerFolderNote.Text = folder.Length == 0 || LocalServer.IsServerFolder(folder)
+            ? "With the server's folder (src/server in a HoloRepository checkout) and an address on this computer, the app starts the server itself when needed and stops it when the app closes."
+            : "That folder does not hold the HoloRepository server (it needs pyproject.toml and src\\holo\\main.py).";
     }
 
     private void DisplayName_LostFocus(object sender, RoutedEventArgs e)
