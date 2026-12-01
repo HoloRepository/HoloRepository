@@ -1,5 +1,7 @@
 import contextlib
+import gc
 import json
+import logging
 import queue
 import threading
 import time
@@ -13,8 +15,8 @@ import torch
 from fastapi.testclient import TestClient
 from test_ct_input import nifti_upload, write_series, zip_upload
 
-from holo import log
-from holo.devices import Device, setup
+from holo import devices, log
+from holo.devices import setup
 from holo.jobs import pipeline, runner
 from holo.models import JobStatus, SegmentationModel
 from holo.segmentation import labels
@@ -398,48 +400,87 @@ def test_failed_load_fails_waiting_jobs_then_next_job_retries(start_server, tmp_
 
 
 class TensorEngine(Engine):
-    """Holds a tensor while it segments, like the real engine's buffers; `fail`: raises a fresh error from inside."""
+    """Holds a tensor while it segments, like the real engine's buffers. `fail`: raises a fresh error from inside;
+    `cycle`: the tensor sits in a reference cycle, which only the garbage collector frees."""
 
-    def __init__(self, fail):
+    def __init__(self, fail=False, cycle=False):
         super().__init__()
-        self.fail, self.tensors = fail, []
+        self.fail, self.cycle, self.tensors = fail, cycle, []
 
     def segment(self, ct, timer):
         scores = torch.zeros(1000)
         self.tensors.append(weakref.ref(scores))
+        if self.cycle:
+            holder = {"scores": scores}
+            holder["itself"] = holder
+            del scores, holder
         if self.fail:
             raise RuntimeError("out of memory")
         return super().segment(ct, timer)
 
 
-@pytest.mark.parametrize("fail", [False, True], ids=["done", "error"])
-def test_device_cache_emptied_after_loading_and_each_job(start_server, tmp_path, monkeypatch, fail):
-    """After a job, once its tensors are gone: a failed job's only when its traceback is."""
-    engine = TensorEngine(fail)
-    # pytest's log capture keeps each record, and a logged error's traceback holds the job's tensors; the server's
-    # own handlers write it and let go. So the runner's log skips pytest here.
-    monkeypatch.setattr(runner.log, "propagate", False)
+@pytest.fixture
+def cache_test(monkeypatch):
+    """For the device-cache tests: the garbage collector off, so only the runner's own gc.collect() frees a cycle;
+    and the runner logging to a logger of its own, outside pytest's capture: that keeps each record, so a logged
+    error's traceback and the tensors it holds (the server's own handlers write it and let go)."""
+    quiet = logging.Logger("runner, outside pytest's capture")  # noqa: LOG001 (getLogger's would reach pytest)
+    quiet.addHandler(logging.NullHandler())
+    monkeypatch.setattr(runner, "log", quiet)
+    was_enabled = gc.isenabled()
+    gc.disable()
+    yield
+    if was_enabled:
+        gc.enable()
+
+
+def wait_for(calls, n, timeout=5.0):
+    """The job's status is saved before the runner empties the cache: wait for the calls to arrive."""
+    end = time.monotonic() + timeout
+    while len(calls) < n and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    ("fail", "cycle"), [(False, False), (True, False), (False, True)], ids=["done", "error", "cycle"]
+)
+def test_device_cache_emptied_after_loading_and_each_job(start_server, tmp_path, monkeypatch, cache_test, fail, cycle):
+    """After a job, once its tensors are gone: a failed job's only when its traceback is, a cycle's after gc."""
+    engine = TensorEngine(fail, cycle)
     calls = []
 
-    def empty_cache(self):
+    def empty_cache_on(device):
         tensor = engine.tensors[-1]() if engine.tensors else None
         calls.append((len(engine.tensors), tensor is None))
 
-    monkeypatch.setattr(Device, "empty_cache", empty_cache)
+    monkeypatch.setattr(devices, "empty_cache_on", empty_cache_on)
     server = start_server(engine=engine)
     job_id = server.post(nifti(tmp_path)).json()["id"]
     wait(server, job_id, "error" if fail else "done")
-    end = time.monotonic() + 5  # the job's status is saved before the runner empties the cache
-    while len(calls) < 2 and time.monotonic() < end:
-        time.sleep(0.01)
+    wait_for(calls, 2)
     assert calls == [(0, True), (1, True)]  # after loading, before any job; after the job, its tensor freed
 
 
+def test_device_cache_emptied_after_a_failed_load(start_server, monkeypatch, cache_test):
+    """What a load had put on the device before it failed goes too: on the device a load picks (there's no Loaded)."""
+    weights, calls = [], []
+    monkeypatch.setattr(devices, "empty_cache_on", lambda device: calls.append((device, weights[0]() is None)))
+
+    def hook(n):
+        engine_weights = torch.zeros(1000)  # an engine loaded before a later one fails
+        weights.append(weakref.ref(engine_weights))
+        raise RuntimeError("no internet")
+
+    start_server(load_hook=hook)
+    wait_for(calls, 1)
+    assert calls == [(devices.detect(), True)]
+
+
 def test_runner_carries_on_when_emptying_the_cache_fails(server, tmp_path, monkeypatch):
-    def broken(self):
+    def broken(device):
         raise RuntimeError("driver error")
 
-    monkeypatch.setattr(Device, "empty_cache", broken)
+    monkeypatch.setattr(devices, "empty_cache_on", broken)
     for _ in range(2):
         wait(server, server.post(nifti(tmp_path)).json()["id"], "done")
 

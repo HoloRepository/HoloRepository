@@ -43,12 +43,10 @@ class Device:
         return self.device.type
 
     def free_gb(self) -> float | None:
-        """Free memory now, counting what PyTorch holds cached but unused (it reuses it); None on the CPU."""
+        """Free memory now; None on the CPU."""
         if self.type in ("cuda", "xpu"):
-            backend = getattr(torch, self.type)
-            free, _ = backend.mem_get_info(self.device)  # the driver's view: PyTorch's cache counts as used
-            cached = backend.memory_reserved(self.device) - backend.memory_allocated(self.device)
-            return round((free + cached) / GB, 2)
+            free, _ = getattr(torch, self.type).mem_get_info(self.device)
+            return round(free / GB, 2)
         if self.type == "mps":  # unified memory: what Metal allows, but no more than the system has free
             metal = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
             return round(min(metal, psutil.virtual_memory().available) / GB, 2)
@@ -69,8 +67,7 @@ class Device:
 
     def empty_cache(self) -> None:
         """Hand memory PyTorch keeps cached back to the device (on a Mac, to the system)."""
-        if self.type != "cpu":
-            getattr(torch, self.type).empty_cache()
+        empty_cache_on(self.device)
 
     def reset_peak(self) -> None:
         if self.type in ("cuda", "xpu"):
@@ -96,6 +93,13 @@ class Device:
             "precision": str(self.precision).removeprefix("torch.") if self.precision else "float32",
             "grid_sample": self.grid_sample,
         }
+
+
+def empty_cache_on(device: torch.device) -> None:
+    """Hand back the memory PyTorch keeps cached for `device`'s type (nothing on the CPU). Only unused blocks go: a
+    block that still holds part of a live tensor stays, so the driver keeps counting it as used."""
+    if device.type != "cpu":
+        getattr(torch, device.type).empty_cache()
 
 
 def detect() -> torch.device:

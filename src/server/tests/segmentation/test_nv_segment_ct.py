@@ -181,6 +181,19 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     assert torch.equal(choose(ours), choose(whole))
 
 
+def test_cache_emptied_before_planning(small, monkeypatch):
+    """The plan reads the driver's free memory, which counts PyTorch's cache as used: the cache goes first."""
+    order = []
+    monkeypatch.setattr(devices, "empty_cache_on", lambda device: order.append("empty cache"))
+    place = inference.buffer_device
+    monkeypatch.setattr(inference, "buffer_device", lambda *args: order.append("place buffer") or place(*args))
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: order.append("windows per pass") or 1)
+    padded, padding = pad(torch.rand(1, 1, 10, 20, 30))
+    rows = plan_rows(tuple(padded.shape[2:]))
+    list(stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer()))
+    assert order == ["empty cache", "place buffer", "windows per pass"]
+
+
 @pytest.mark.parametrize(
     ("free", "buffer", "window", "expected"),
     [(None, 5.0, 3.0, "gpu"), (20.0, 5.0, 3.0, "gpu"), (7.0, 5.0, 3.0, "cpu"), (7.0, 5.0, None, "gpu")],
