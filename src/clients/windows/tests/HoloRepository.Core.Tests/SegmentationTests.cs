@@ -210,12 +210,24 @@ public class MeshTests
 public class SegmentationModelTests
 {
     [Fact]
-    public void Models_match_server_contract_ids()
+    public void Models_and_addons_match_server_contract_ids()
     {
-        Assert.Equal(["nv-segment-ct", "ts-specialist-kidney", "ts-specialist-liver", "ts-specialist-head-n-neck"],
-            SegmentationModelInfo.All.Select(m => m.Id));
-        Assert.Equal("Liver", SegmentationModelInfo.FromId("ts-specialist-liver").DisplayName);
+        Assert.Equal(["nv-segment-ct"], SegmentationModelInfo.All.Select(m => m.Id));
+        Assert.Equal(["kidney", "liver"], SegmentationAddonInfo.All.Select(a => a.Id));
+        Assert.Equal("Liver vessels", SegmentationAddonInfo.FromId("liver").DisplayName);
         Assert.Equal("unknown", SegmentationModelInfo.FromId("unknown").DisplayName);
+    }
+
+    [Fact]
+    public void Result_description_lists_addons()
+    {
+        var result = new SegmentationResult
+        {
+            SeriesId = "s", Model = SegmentationModelInfo.WholeBodyCt, Source = "test",
+            Addons = [SegmentationAddonInfo.Kidney, SegmentationAddonInfo.Liver],
+        };
+        Assert.Equal("Organs and structures (CT) + kidney cysts, liver vessels", result.Description);
+        Assert.Equal("Organs and structures (CT)", (new SegmentationResult { SeriesId = "s", Model = SegmentationModelInfo.WholeBodyCt, Source = "t" }).Description);
     }
 
     [Fact]
@@ -277,11 +289,21 @@ public class DemoSegmentationTests
     }
 
     [Fact]
-    public async Task Specialist_models_explain_they_need_the_server()
+    public async Task Addons_explain_they_need_the_server()
     {
         var series = PhantomGenerator.CreateChestSeries(40, 32, 30);
         var result = await new DemoSegmentationService().SegmentAsync(
-            new SegmentationRequest("s1", series, SegmentationModelInfo.Liver));
+            new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt, [SegmentationAddonInfo.Liver]));
+        Assert.NotEmpty(result.Structures);
+        Assert.Contains("Add-ons (liver vessels) need the HoloRepository server", result.Note);
+    }
+
+    [Fact]
+    public async Task Unknown_models_explain_they_need_the_server()
+    {
+        var series = PhantomGenerator.CreateChestSeries(40, 32, 30);
+        var result = await new DemoSegmentationService().SegmentAsync(
+            new SegmentationRequest("s1", series, SegmentationModelInfo.FromId("future-model")));
         Assert.Empty(result.Structures);
         Assert.Contains("HoloRepository server", result.Note);
     }
@@ -306,6 +328,8 @@ internal sealed class FakeServer : HttpMessageHandler
     public readonly List<string> Calls = new();
     public string? LastModel;
     public string? LastFileType;
+    public List<string> LastAddons = new();
+    public HttpStatusCode? RejectUpload;
     public string? AuthHeader;
     public int StatusPolls;
     public bool FailJob;
@@ -329,12 +353,16 @@ internal sealed class FakeServer : HttpMessageHandler
                     : """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{}}}""");
             case "new-job":
             {
+                if (RejectUpload is { } rejected)
+                    return Json(rejected, """{"detail":"The scan has 300,000,000 voxels, over this server's limit of 200,000,000."}""");
+                LastAddons.Clear();
                 var multipart = (MultipartFormDataContent)request.Content!;
                 foreach (var part in multipart)
                 {
                     string? name = part.Headers.ContentDisposition?.Name?.Trim('"');
                     if (name == "model") LastModel = await part.ReadAsStringAsync(cancellationToken);
                     if (name == "file_type") LastFileType = await part.ReadAsStringAsync(cancellationToken);
+                    if (name == "addons") LastAddons.Add(await part.ReadAsStringAsync(cancellationToken));
                 }
                 return Json(HttpStatusCode.OK, """{"id":"job-1"}""");
             }
@@ -442,10 +470,13 @@ public class RemoteSegmentationTests
         var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
         var stages = new List<SegmentationStage>();
 
-        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.Liver),
+        var result = await service.SegmentAsync(
+            new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt, [SegmentationAddonInfo.Kidney, SegmentationAddonInfo.Liver]),
             new SyncProgress<SegmentationProgress>(p => stages.Add(p.Stage)));
 
-        Assert.Equal("ts-specialist-liver", server.LastModel);
+        Assert.Equal("nv-segment-ct", server.LastModel);
+        Assert.Equal(["kidney", "liver"], server.LastAddons);
+        Assert.Equal([SegmentationAddonInfo.Kidney, SegmentationAddonInfo.Liver], result.Addons);
         Assert.Equal("dicom", server.LastFileType);
         Assert.Equal(3, server.StatusPolls);
         Assert.Null(server.AuthHeader);
@@ -475,6 +506,43 @@ public class RemoteSegmentationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
         Assert.Contains("model crashed", ex.Message);
+    }
+
+    [Fact]
+    public async Task Sends_no_addons_field_when_none_are_chosen()
+    {
+        var (server, series) = Setup();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
+        Assert.Empty(server.LastAddons);
+        Assert.Empty(result.Addons);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge, "This scan is too large for the server. The scan has 300,000,000 voxels")]
+    [InlineData(HttpStatusCode.BadRequest, "The server could not read this scan. The scan has")]
+    public async Task Rejected_uploads_explain_why(HttpStatusCode status, string expectedStart)
+    {
+        var (server, series) = Setup();
+        server.RejectUpload = status;
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+        var ex = await Assert.ThrowsAsync<HoloRepositoryApiException>(() =>
+            service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
+        Assert.Equal(status, ex.Status);
+        Assert.StartsWith(expectedStart, RemoteSegmentationService.DescribeFailure(ex));
+        Assert.Equal(0, server.StatusPolls);
+    }
+
+    [Fact]
+    public void Describes_connection_failures_for_clinicians()
+    {
+        Assert.StartsWith("Could not reach the HoloRepository server",
+            RemoteSegmentationService.DescribeFailure(new HttpRequestException("No connection could be made")));
+        Assert.StartsWith("The server did not accept the request",
+            RemoteSegmentationService.DescribeFailure(new HoloRepositoryApiException(HttpStatusCode.UnprocessableEntity, "bad addon")));
+        Assert.Equal("boom", RemoteSegmentationService.DescribeFailure(new InvalidOperationException("boom")));
     }
 
     [Fact]

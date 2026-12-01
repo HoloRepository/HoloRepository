@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using HoloRepository.Core.Imaging;
 
 namespace HoloRepository.Core.Segmentation;
@@ -41,7 +42,8 @@ public sealed class RemoteSegmentationService : ISegmentationService
             progress?.Report(new SegmentationProgress(SegmentationStage.Uploading, "Uploading the scan securely…"));
             ApiJob job;
             await using (var file = File.OpenRead(zip))
-                job = await _api.CreateJobAsync(file, "series.zip", ApiFileType.Dicom, request.Model.Id, cancellationToken).ConfigureAwait(false);
+                job = await _api.CreateJobAsync(file, "series.zip", ApiFileType.Dicom, request.Model.Id,
+                    request.AddonList.Select(a => a.Id), cancellationToken).ConfigureAwait(false);
 
             await WaitForJobAsync(job.Id, progress, cancellationToken).ConfigureAwait(false);
 
@@ -77,6 +79,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
             {
                 SeriesId = request.SeriesId,
                 Model = request.Model,
+                Addons = request.AddonList,
                 Labels = labels,
                 Structures = structures,
                 Source = Name,
@@ -88,6 +91,20 @@ public sealed class RemoteSegmentationService : ISegmentationService
             try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    /// <summary>A sentence for clinicians explaining why finding organs on the server failed.</summary>
+    public static string DescribeFailure(Exception error) => error switch
+    {
+        HoloRepositoryApiException { Status: HttpStatusCode.BadRequest } e => $"The server could not read this scan. {e.Message}",
+        HoloRepositoryApiException { Status: HttpStatusCode.RequestEntityTooLarge } e => $"This scan is too large for the server. {e.Message}",
+        HoloRepositoryApiException { Status: HttpStatusCode.UnprocessableEntity } e =>
+            $"The server did not accept the request, so this app may need updating. {e.Message}",
+        HoloRepositoryApiException e => e.Message,
+        HttpRequestException =>
+            "Could not reach the HoloRepository server. Check that it is running, or switch to the offline demo under Settings.",
+        TimeoutException or TaskCanceledException => "The HoloRepository server did not respond in time. Please try again later.",
+        _ => error.Message,
+    };
 
     private async Task WaitForJobAsync(string jobId, IProgress<SegmentationProgress>? progress, CancellationToken cancellationToken)
     {

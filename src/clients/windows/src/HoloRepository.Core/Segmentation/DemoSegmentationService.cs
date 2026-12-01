@@ -58,7 +58,10 @@ public sealed class DemoSegmentationService : ISegmentationService
             Labels = labels,
             Structures = structures,
             Source = Name,
-            Note = "Demo result from simple CT thresholds, not a trained model. Do not use for clinical decisions.",
+            Note = "Demo result from simple CT thresholds, not a trained model. Do not use for clinical decisions." +
+                   (request.AddonList.Count == 0
+                       ? string.Empty
+                       : $" Add-ons ({string.Join(", ", request.AddonList.Select(a => a.DisplayName.ToLowerInvariant()))}) need the HoloRepository server."),
         };
     }
 

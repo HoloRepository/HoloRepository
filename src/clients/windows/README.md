@@ -13,7 +13,7 @@ Prototype of the **HoloRepository 2027** Windows client: a native WinUI 3 applic
 | Native Windows client | WinUI 3 (Windows App SDK 1.7), Mica, dark "reading room" and light themes, pop-out viewer windows, full-screen viewports, MSIX packaging | FR-01 |
 | Study ingestion | Opens DICOM from folders (including DICOMDIR layouts), individual files, `.zip` archives, drag and drop, or the command line. See [DICOM support](#dicom-support). Also includes a synthetic chest CT, and NIfTI images can be read and re-oriented | FR-03 |
 | Viewing | Axial / coronal / sagittal MPR with tissue presets, crosshair sync and a 3D view: CPU volume compositing or MIP, or GPU volume rendering with organ surfaces via the bundled [NiiVue](https://github.com/niivue/niivue) viewer. Any of the four views can be made full screen | FR-02, FR-04 |
-| Finding organs | *Find organs* sends the scan to the HoloRepository server with the chosen model (`nv-segment-ct`, kidney, liver, head and neck), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes and show/hide. An offline demo is used until you connect to the server | FR-10 |
+| Finding organs | *Find organs* sends the scan to the HoloRepository server with the `nv-segment-ct` model and any optional add-ons (kidney cysts, liver vessels), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes and show/hide. An offline demo is used until you connect to the server | FR-10 |
 | Spatial markup | Pins, measurements (mm) and notes stored in patient coordinates, shown on every plane and in 3D | FR-06 |
 | Consultation | Webex integration point with simulated participants, viewport and markup sync, and consultation capture (ClinicAVT stand-in) | FR-05, FR-06 |
 | Clinical notes | Structured MDT note plus a plain-language patient summary with a measured reading age (target ≤ 9), SNOMED CT grounding, NICE guideline links, and Markdown export | FR-07, FR-09 |
@@ -45,7 +45,7 @@ Simulated or not yet implemented: GPU kernels (CUDA, OpenVINO/oneAPI), the Webex
 The client talks to the HoloRepository FastAPI server in [`src/server`](../../server) (developed on the `server-init` branch) using its API contract v0.1.0:
 
 1. **Settings › HoloRepository server › Connect**: checks that a HoloRepository server answers at the configured address (`GET /openapi.json`). The server has no accounts, so there is nothing to sign in to.
-2. **Viewer › Find organs**: the series is zipped as DICOM (the original folder when there is one) and uploaded with the chosen model (`POST /new-job`).
+2. **Viewer › Find organs**: the series is zipped as DICOM (the original folder when there is one) and uploaded with the model and any ticked add-ons, one `addons` field each (`POST /new-job`). A file the server can't read (400) or a scan too large for it (413) is reported in plain words.
 3. The app polls `GET /job-status` until the job is `done`, finds the new record with `GET /records`, and downloads its `nifti_segmented` and `mz3` files (`GET /files/{id}`).
 4. The label map is resampled onto the open series through patient coordinates, and the `.mz3` mesh is converted from RAS (NiiVue convention) into the series' space.
 
@@ -111,7 +111,7 @@ Pushes and pull requests that touch `src/clients/windows/` run the [Windows clie
 
 1. **Studies**: choose *Open sample chest CT*, *Open scan folder…* or *Open DICOM files…* (which also accepts `.zip` archives), or drag a scan onto the page. If several series are found, pick the one to open.
 2. **Viewer**: use the mouse wheel to change slice and right-drag for brightness and contrast. Pick **Pin**, **Measure** or **Note** and click a slice. Drag the 3D view to rotate it. Use the corner button on any view (or double-click the 3D view) for full screen, and press Esc to return. *New window* opens a second viewer that shares the same markup.
-3. **Find organs**: choose a model, then *Start*. Structures appear in colour on the slices and in 3D, and the side panel lists each one with its volume and a show/hide checkbox.
+3. **Find organs**: optionally tick extra detail (kidney cysts, liver vessels; server only), then *Start*. Structures appear in colour on the slices and in 3D, and the side panel lists each one with its volume and a show/hide checkbox.
 4. **Consultation**: *Start consultation*, then press **Capture** to replay a sample MDT discussion. With technical details on, *Simulate colleague pin* and *Simulate colleague viewport* show remote markup and viewport sync.
 5. **Clinical notes**: generates the MDT note and the patient summary from the transcript and the markup. Use *Export Markdown…* to save them.
 

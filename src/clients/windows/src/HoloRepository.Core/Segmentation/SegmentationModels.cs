@@ -11,19 +11,28 @@ public sealed record SegmentationModelInfo(string Id, string DisplayName, string
     public static SegmentationModelInfo WholeBodyCt { get; } =
         new("nv-segment-ct", "Organs and structures (CT)", "Outlines the major organs, bones and vessels on a CT scan.");
 
-    public static SegmentationModelInfo Kidney { get; } =
-        new("ts-specialist-kidney", "Kidneys", "Detailed outline of the kidneys.");
-
-    public static SegmentationModelInfo Liver { get; } =
-        new("ts-specialist-liver", "Liver", "Detailed outline of the liver.");
-
-    public static SegmentationModelInfo HeadAndNeck { get; } =
-        new("ts-specialist-head-n-neck", "Head and neck", "Structures of the head and neck.");
-
-    public static IReadOnlyList<SegmentationModelInfo> All { get; } = [WholeBodyCt, Kidney, Liver, HeadAndNeck];
+    public static IReadOnlyList<SegmentationModelInfo> All { get; } = [WholeBodyCt];
 
     public static SegmentationModelInfo FromId(string id) =>
         All.FirstOrDefault(m => m.Id == id) ?? new SegmentationModelInfo(id, id, string.Empty);
+}
+
+/// <summary>
+/// An optional add-on the server runs after the model (`SegmentationAddon` in the API contract) to add detail to
+/// one organ. The server skips it when that organ is not in the scan.
+/// </summary>
+public sealed record SegmentationAddonInfo(string Id, string DisplayName, string Description)
+{
+    public static SegmentationAddonInfo Kidney { get; } =
+        new("kidney", "Kidney cysts", "Adds cysts in the kidneys. Skipped when the scan shows no kidneys.");
+
+    public static SegmentationAddonInfo Liver { get; } =
+        new("liver", "Liver vessels", "Adds the blood vessels inside the liver. Skipped when the scan shows no liver.");
+
+    public static IReadOnlyList<SegmentationAddonInfo> All { get; } = [Kidney, Liver];
+
+    public static SegmentationAddonInfo FromId(string id) =>
+        All.FirstOrDefault(a => a.Id == id) ?? new SegmentationAddonInfo(id, id, string.Empty);
 }
 
 /// <summary>One labelled structure in a segmentation, with its surface for 3D display.</summary>
@@ -37,6 +46,14 @@ public sealed class SegmentationResult
 {
     public required string SeriesId { get; init; }
     public required SegmentationModelInfo Model { get; init; }
+
+    /// <summary>Add-ons that were asked for. The server skips any whose organ is not in the scan.</summary>
+    public IReadOnlyList<SegmentationAddonInfo> Addons { get; init; } = Array.Empty<SegmentationAddonInfo>();
+
+    /// <summary>The model and any add-ons, for headings, e.g. "Organs and structures (CT) + kidney cysts".</summary>
+    public string Description => Addons.Count == 0
+        ? Model.DisplayName
+        : $"{Model.DisplayName} + {string.Join(", ", Addons.Select(a => a.DisplayName.ToLowerInvariant()))}";
 
     /// <summary>Label per voxel of the series volume (0 = background), or null when only a mesh was returned.</summary>
     public byte[]? Labels { get; init; }
@@ -114,7 +131,11 @@ public enum SegmentationStage
 
 public sealed record SegmentationProgress(SegmentationStage Stage, string Message);
 
-public sealed record SegmentationRequest(string SeriesId, LoadedSeries Series, SegmentationModelInfo Model);
+public sealed record SegmentationRequest(string SeriesId, LoadedSeries Series, SegmentationModelInfo Model,
+    IReadOnlyList<SegmentationAddonInfo>? Addons = null)
+{
+    public IReadOnlyList<SegmentationAddonInfo> AddonList => Addons ?? Array.Empty<SegmentationAddonInfo>();
+}
 
 /// <summary>Runs a segmentation model on a series. Implemented by the server client and the offline demo.</summary>
 public interface ISegmentationService

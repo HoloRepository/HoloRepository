@@ -88,8 +88,13 @@ public sealed class HoloRepositoryApiClient : IDisposable
         throw new HoloRepositoryApiException(response.StatusCode, "That address answered, but it is not a HoloRepository server.");
     }
 
+    /// <summary>
+    /// Uploads a scan and starts a job. <paramref name="addons"/> are `SegmentationAddon` values ("kidney", "liver"),
+    /// sent as one `addons` field each. A file the server cannot read as a CT fails with 400, a scan with more
+    /// voxels than the server takes with 413; both carry the server's reason as the message.
+    /// </summary>
     public async Task<ApiJob> CreateJobAsync(Stream file, string fileName, ApiFileType fileType, string model,
-        CancellationToken cancellationToken = default)
+        IEnumerable<string>? addons = null, CancellationToken cancellationToken = default)
     {
         using var content = new MultipartFormDataContent();
         var fileContent = new StreamContent(file);
@@ -98,6 +103,8 @@ public sealed class HoloRepositoryApiClient : IDisposable
         content.Add(fileContent, "\"file\"", $"\"{fileName}\"");
         content.Add(new StringContent(ToWire(fileType)), "\"file_type\"");
         content.Add(new StringContent(model), "\"model\"");
+        foreach (string addon in (addons ?? []).Distinct())
+            content.Add(new StringContent(addon), "\"addons\"");
         using var response = await SendAsync(HttpMethod.Post, "new-job", content, cancellationToken).ConfigureAwait(false);
         return await ReadAsync<ApiJob>(response, cancellationToken).ConfigureAwait(false);
     }

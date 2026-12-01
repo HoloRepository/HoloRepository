@@ -605,26 +605,64 @@ public sealed partial class ViewerPage : Page
     private async void FindOrgans_Click(object sender, RoutedEventArgs e)
     {
         if (_seriesId is null || _segmentCts is not null) return;
+        var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+        bool connected = _services.IsConnected;
+
+        // The model: a choice only when the server offers more than one.
         var models = SegmentationModelInfo.All;
         var choices = new RadioButtons { Header = "What should be outlined?", SelectedIndex = 0 };
         foreach (var m in models) choices.Items.Add(m.DisplayName);
-        var description = new TextBlock
-        {
-            Text = models[0].Description,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-        };
+        var description = new TextBlock { Text = models[0].Description, TextWrapping = TextWrapping.Wrap, Foreground = secondary };
         choices.SelectionChanged += (_, _) =>
         {
             if (choices.SelectedIndex >= 0) description.Text = models[choices.SelectedIndex].Description;
         };
+        var modelPanel = new StackPanel { Spacing = 4 };
+        if (models.Count > 1)
+        {
+            modelPanel.Children.Add(choices);
+        }
+        else
+        {
+            modelPanel.Children.Add(new TextBlock { Text = "What will be outlined", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            modelPanel.Children.Add(new TextBlock { Text = models[0].DisplayName });
+        }
+        modelPanel.Children.Add(description);
+
+        // Optional add-ons: only the server can run them.
+        var addonPanel = new StackPanel { Spacing = 2 };
+        addonPanel.Children.Add(new TextBlock { Text = "Extra detail (optional)", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+        var addonBoxes = new List<(CheckBox Box, SegmentationAddonInfo Addon)>();
+        foreach (var addon in SegmentationAddonInfo.All)
+        {
+            var box = new CheckBox { Content = addon.DisplayName, IsEnabled = connected };
+            addonBoxes.Add((box, addon));
+            addonPanel.Children.Add(box);
+            addonPanel.Children.Add(new TextBlock
+            {
+                Text = addon.Description,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = secondary,
+                Margin = new Thickness(28, -6, 0, 6),
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            });
+        }
+        if (!connected)
+            addonPanel.Children.Add(new TextBlock
+            {
+                Text = "Extra detail needs the HoloRepository server.",
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = secondary,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            });
+
         var source = new InfoBar
         {
             IsOpen = true,
             IsClosable = false,
-            Severity = _services.IsConnected ? InfoBarSeverity.Informational : InfoBarSeverity.Warning,
-            Title = _services.IsConnected ? "HoloRepository server" : "Offline demo",
-            Message = _services.IsConnected
+            Severity = connected ? InfoBarSeverity.Informational : InfoBarSeverity.Warning,
+            Title = connected ? "HoloRepository server" : "Offline demo",
+            Message = connected
                 ? "The scan is sent to your hospital's HoloRepository server for analysis. Results come back to this computer."
                 : "You are not connected to the HoloRepository server, so a simple offline demo will be used instead of the hospital's models. Connect under Settings.",
         };
@@ -633,16 +671,17 @@ public sealed partial class ViewerPage : Page
         {
             XamlRoot = XamlRoot,
             Title = "Find organs",
-            Content = new StackPanel { Spacing = 12, MinWidth = 420, Children = { choices, description, source } },
+            Content = new StackPanel { Spacing = 16, MinWidth = 420, Children = { modelPanel, addonPanel, source } },
             PrimaryButtonText = "Start",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedIndex < 0) return;
-        await RunSegmentationAsync(models[choices.SelectedIndex], _services.Segmentation);
+        var addons = addonBoxes.Where(a => a.Box.IsChecked == true).Select(a => a.Addon).ToList();
+        await RunSegmentationAsync(models[choices.SelectedIndex], addons, _services.Segmentation);
     }
 
-    private async Task RunSegmentationAsync(SegmentationModelInfo model, ISegmentationService service)
+    private async Task RunSegmentationAsync(SegmentationModelInfo model, IReadOnlyList<SegmentationAddonInfo> addons, ISegmentationService service)
     {
         if (_seriesId is null) return;
         string seriesId = _seriesId;
@@ -657,16 +696,17 @@ public sealed partial class ViewerPage : Page
 
         try
         {
-            var result = await service.SegmentAsync(new SegmentationRequest(seriesId, series, model), progress, _segmentCts.Token);
+            var request = new SegmentationRequest(seriesId, series, model, addons);
+            var result = await service.SegmentAsync(request, progress, _segmentCts.Token);
             _services.SetSegmentation(result);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_segmentCts.IsCancellationRequested)
         {
             SegmentNoteText.Text = "Cancelled.";
         }
         catch (Exception ex)
         {
-            SegmentNoteText.Text = $"Could not find organs. {ex.Message}";
+            SegmentNoteText.Text = $"Could not find organs. {RemoteSegmentationService.DescribeFailure(ex)}";
         }
         finally
         {
@@ -696,8 +736,12 @@ public sealed partial class ViewerPage : Page
 
         OrgansPanel.Visibility = Visibility.Visible;
         StructureList.ItemsSource = result.Structures.Select(s => new StructureRow(s, !_hiddenStructures.Contains(s.Label))).ToList();
-        string header = $"{result.Model.DisplayName} · {result.Source} · {result.CompletedAt.ToLocalTime():HH:mm}";
-        if (Technical) header += $" · model {result.Model.Id}";
+        string header = $"{result.Description} · {result.Source} · {result.CompletedAt.ToLocalTime():HH:mm}";
+        if (Technical)
+        {
+            header += $" · model {result.Model.Id}";
+            if (result.Addons.Count > 0) header += $" · add-ons {string.Join(", ", result.Addons.Select(a => a.Id))}";
+        }
         SegmentNoteText.Text = string.IsNullOrEmpty(result.Note) ? header : $"{header}\n{result.Note}";
     }
 
