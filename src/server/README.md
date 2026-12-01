@@ -74,6 +74,14 @@ uv run python tools/smoke.py   # GPU check for this machine, writes smoke-report
 
 The add-on slow tests run on two public CTs, kept out of the repo for size: set `HOLO_TEST_SCANS` to a folder holding `kits23_case_00082.nii.gz` (KiTS23) and `msd_hepatic_hepaticvessel_010.nii.gz` (MSD Task08). They're skipped without it.
 
+## Mesh textures
+
+The textured mesh style draws a colour, normal and surface (wetness, cavity, height) map per tissue from `src/holo/viewer_textures/`. They are procedural materials in `tools/bake_textures.py`; to change a look, edit its recipe and rebuild them all (or name tissues) with [Blender](https://www.blender.org/download/) 4.2+ on the `PATH` or in `$BLENDER`:
+
+```sh
+uv run python tools/make_textures.py --sheet textures.png   # about 30 s; the sheet previews every colour map
+```
+
 ## API contract
 
 `API contract.md` and `openapi.json` are generated from the code. Don't edit them by hand: change the endpoints in `src/holo/main.py` or the models in `src/holo/models.py` (docstrings and `Field(description=...)` become the contract text), then regenerate:

@@ -55,14 +55,15 @@ def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_worl
 
 
 def test_every_tissue_texture_the_shader_indexes_is_served():
-    """The shader indexes a colour and a normal texture per Tissue; a missing file leaves the viewer's textures unloaded."""
+    """The shader indexes a colour, normal and surface texture per Tissue; a missing file leaves the viewer's textures
+    unloaded."""
     from fastapi.testclient import TestClient
 
     from holo.main import app
 
     client = TestClient(app)
     for tissue in Tissue:
-        for name in (f"{tissue}.jpg", f"{tissue}_normal.jpg"):
+        for name in (f"{tissue}.jpg", f"{tissue}_normal.jpg", f"{tissue}_surface.jpg"):
             r = client.get(f"/viewer/textures/{name}")
             assert r.status_code == 200 and r.content.startswith(b"\xff\xd8"), name
     assert client.get("/viewer/textures/missing.jpg").status_code == 404

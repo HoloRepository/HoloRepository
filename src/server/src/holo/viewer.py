@@ -21,7 +21,7 @@ async def viewer() -> HTMLResponse:
 @router.get("/viewer/textures/{name}.jpg")
 async def viewer_texture(name: str) -> FileResponse:
     """One tissue texture for the viewer's mesh shader (tools/make_textures.py)."""
-    if name.removesuffix("_normal") not in Tissue.__members__:
+    if name.removesuffix("_normal").removesuffix("_surface") not in Tissue.__members__:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No texture {name}.")
     return FileResponse(TEXTURES / f"{name}.jpg", media_type="image/jpeg")
 
@@ -142,20 +142,26 @@ const hasFile = (record, kind) => record.files.some((f) => f.id === `${record.id
 // against ~4 ms for a 3.9 M-triangle mesh alone. 3D mode hides the volumes, so skip that pass.
 nv.drawImage3D = () => {};
 
-// Mesh shading, softer than NiiVue's default Phong (one hard light, a broad plastic highlight): a wrapped key light from
-// above and in front, a weak cool fill from below, sky/ground ambient so nothing goes black, a small moist highlight, and
-// slightly darker silhouettes so overlapping organs read apart. View space: the camera looks along z, front faces have
-// n.z < 0. The textured style (holo.processing.texturing) carries, per vertex, light in red (darker in creases) and the
-// tissue's index in green; its photo texture and normal map are drawn per pixel, projected along the three mesh axes in
-// mm (no UVs needed; on the side faces the texture's horizontal runs head to foot, along most muscles' fibres).
+// Mesh shading, softer than NiiVue's default Phong (one hard light, a broad plastic highlight). View space: the camera
+// looks along z, front faces have n.z < 0. Both styles share a key light from above and in front, a weak cool fill from
+// below and sky/ground ambient.
+// - Coloured: flat colours, lit in display space with a small highlight and slightly darker silhouettes.
+// - Textured (holo.processing.texturing): per vertex, ambient light in red (occlusion by surrounding tissue and creases)
+//   and the tissue's index in green. Its colour, normal and surface maps are drawn per pixel, projected along the three
+//   mesh axes in mm (no UVs needed; on the side faces the texture's horizontal runs head to foot, along most muscles'
+//   fibres), with a second, larger and rotated sample of the colour varying it so the repeats don't show. Lit in linear
+//   light like wet living tissue: light wraps past the terminator and comes back red where it scattered under the
+//   surface (translucency), a sharp wet highlight with Fresnel plus a broad sheen (wetness from the surface map), and
+//   the texture's own pits and grooves darker (cavity).
 const SOFT_SHADER = nv.setCustomMeshShader(`#version 300 es
 precision highp int;
 precision highp float;
 precision highp sampler2DArray;
 uniform float opacity;
 uniform mat4 normMtx;
-uniform sampler2DArray tissueColour;
+uniform sampler2DArray tissueColour;   // sRGB, decoded to linear when sampled
 uniform sampler2DArray tissueNormal;
+uniform sampler2DArray tissueSurface;  // R wetness, G cavity, B height
 uniform float texturesReady;
 uniform float textured;  // 1 while the mesh shown is the textured style
 in vec4 vClr;
@@ -163,51 +169,89 @@ in vec3 vN;
 in vec4 vP;
 out vec4 color;
 __TISSUE_GLSL__
+const vec3 KEY = normalize(vec3(0.3, 10.0, -6.0));
+const vec3 FILL = normalize(vec3(-0.5, -0.6, -1.0));
+const vec3 VIEW = vec3(0.0, 0.0, -1.0);  // towards the camera
+const mat2 MACRO_TURN = mat2(0.8, -0.6, 0.6, 0.8);
+const float MACRO_SCALE = 0.23;  // the second colour sample's repeat, relative to the tissue's tile
+
+vec3 triplanar(sampler2DArray maps, vec2 ux, vec2 uy, vec2 uz, float layer, vec3 w) {
+  return texture(maps, vec3(ux, layer)).rgb * w.x + texture(maps, vec3(uy, layer)).rgb * w.y
+       + texture(maps, vec3(uz, layer)).rgb * w.z;
+}
+
+vec4 shadeColoured(vec3 n) {
+  float k = max((dot(n, KEY) + 0.15) / 1.15, 0.0);  // barely wrapped: shapes keep a clear lit and shaded side
+  float f = max((dot(n, FILL) + 0.3) / 1.3, 0.0);
+  vec3 ambient = mix(vec3(0.5, 0.47, 0.47), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
+  vec3 lit = vClr.rgb * (0.28 * ambient + 0.72 * k + 0.14 * f * vec3(0.9, 0.95, 1.05));
+  float sheen = 0.08 * pow(max(dot(reflect(KEY, n), vec3(0.0, 0.0, 1.0)), 0.0), 48.0);
+  float rim = 1.0 - abs(vN.z);
+  return vec4(lit * (1.0 - 0.25 * rim * rim) + sheen, opacity);
+}
+
+vec4 shadeTextured(vec3 n) {
+  int t = clamp(int(vClr.g * 255.0 + 0.5), 0, TISSUE_COUNT - 1);
+  float ao = vClr.r;  // ambient light reaching the surface (enclosing tissue, creases)
+  vec3 albedo = pow(TINT[t], vec3(2.2));
+  float wetness = 0.7, cavity = 1.0;
+  if (texturesReady > 0.5) {
+    vec3 nObj = normalize(inverse(mat3(normMtx)) * n);  // back to mesh space, where the projections are fixed
+    vec3 w = pow(abs(nObj), vec3(4.0));
+    w /= w.x + w.y + w.z;
+    vec3 p = vP.xyz / TILE_MM[t];
+    float layer = float(t);
+    vec2 ux = p.zy, uy = p.zx, uz = p.xy;
+    albedo = triplanar(tissueColour, ux, uy, uz, layer, w);
+    vec3 average = textureLod(tissueColour, vec3(0.5, 0.5, layer), 16.0).rgb;
+    vec3 macro = triplanar(tissueColour, MACRO_TURN * ux * MACRO_SCALE, MACRO_TURN * uy * MACRO_SCALE,
+                           MACRO_TURN * uz * MACRO_SCALE, layer, w);
+    albedo *= mix(vec3(1.0), macro / max(average, vec3(0.002)), 0.35);
+    vec3 surface = triplanar(tissueSurface, ux, uy, uz, layer, w);
+    wetness = surface.r;
+    cavity = surface.g;
+    // whiteout blend of the three projected normal maps (Golus), then back to view space
+    vec3 nx = texture(tissueNormal, vec3(ux, layer)).xyz * 2.0 - 1.0;
+    vec3 ny = texture(tissueNormal, vec3(uy, layer)).xyz * 2.0 - 1.0;
+    vec3 nz = texture(tissueNormal, vec3(uz, layer)).xyz * 2.0 - 1.0;
+    nx.xy *= RELIEF[t]; ny.xy *= RELIEF[t]; nz.xy *= RELIEF[t];
+    nx = vec3(nx.xy + nObj.zy, abs(nx.z) * nObj.x);
+    ny = vec3(ny.xy + nObj.zx, abs(ny.z) * nObj.y);
+    nz = vec3(nz.xy + nObj.xy, abs(nz.z) * nObj.z);
+    n = normalize(mat3(normMtx) * normalize(nx.zyx * w.x + ny.yzx * w.y + nz.xyz * w.z));
+  }
+  float occlusion = ao * mix(1.0, cavity, 0.8);
+  // light that scattered under the surface wraps further round, red most (blood absorbs green and blue first)
+  vec3 wrap = TRANSLUCENCY[t] * vec3(0.6, 0.25, 0.18);
+  float nl = dot(n, KEY);
+  vec3 key = clamp((nl + wrap) / (1.0 + wrap), 0.0, 1.0);
+  key *= mix(vec3(1.0), vec3(1.0, 0.55, 0.45), TRANSLUCENCY[t] * (1.0 - clamp(nl * 2.0, 0.0, 1.0)));  // red terminator
+  float fill = max((dot(n, FILL) + 0.3) / 1.3, 0.0);
+  vec3 sky = mix(vec3(0.20, 0.17, 0.17), vec3(0.62, 0.62, 0.66), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
+  vec3 lit = albedo * (sky * occlusion * 0.4 + 1.45 * key * mix(1.0, occlusion, 0.55)
+                       + 0.12 * fill * occlusion * vec3(0.85, 0.92, 1.05));
+  // wet surface: a sharp highlight and a broad sheen, both stronger at grazing angles (Schlick, water F0 0.02)
+  vec3 h = normalize(KEY + VIEW);
+  float nh = max(dot(n, h), 0.0);
+  float fresnel = 0.02 + 0.98 * pow(1.0 - max(dot(n, VIEW), 0.0), 5.0);
+  float gloss = GLOSS[t] * wetness;
+  float sharp = mix(60.0, 600.0, wetness);
+  float highlight = (sharp + 8.0) / 25.0 * pow(nh, sharp) * 0.2 + 0.5 * pow(nh, 18.0);
+  float spec = gloss * highlight * mix(0.25, 1.0, fresnel) * max(nl, 0.0) * mix(1.0, occlusion, 0.7);
+  vec3 c = lit + spec;
+  float rim = 1.0 - abs(vN.z);
+  c *= 1.0 - 0.2 * rim * rim;
+  return vec4(pow(c / (1.0 + 0.12 * c), vec3(1.0 / 2.2)), opacity);  // gentle highlight roll-off, back to display
+}
+
 void main() {
   vec3 n = normalize(vN);
-  vec3 albedo = vClr.rgb;
-  float wet = 0.08;
-  float ao = 1.0;  // ambient light reaching the surface: the textured style's vertex red (enclosing tissue, creases)
-  if (textured > 0.5) {
-    int t = clamp(int(vClr.g * 255.0 + 0.5), 0, TISSUE_COUNT - 1);
-    albedo = TINT[t];
-    wet = GLOSS[t];
-    if (texturesReady > 0.5) {
-      vec3 nObj = normalize(inverse(mat3(normMtx)) * n);  // back to mesh space, where the projections are fixed
-      vec3 w = pow(abs(nObj), vec3(4.0));
-      w /= w.x + w.y + w.z;
-      vec3 p = vP.xyz / TILE_MM[t];
-      float layer = float(t);
-      vec2 ux = p.zy, uy = p.zx, uz = p.xy;
-      albedo = texture(tissueColour, vec3(ux, layer)).rgb * w.x + texture(tissueColour, vec3(uy, layer)).rgb * w.y
-             + texture(tissueColour, vec3(uz, layer)).rgb * w.z;
-      // whiteout blend of the three projected normal maps (Golus), then back to view space
-      vec3 nx = texture(tissueNormal, vec3(ux, layer)).xyz * 2.0 - 1.0;
-      vec3 ny = texture(tissueNormal, vec3(uy, layer)).xyz * 2.0 - 1.0;
-      vec3 nz = texture(tissueNormal, vec3(uz, layer)).xyz * 2.0 - 1.0;
-      nx.xy *= RELIEF[t]; ny.xy *= RELIEF[t]; nz.xy *= RELIEF[t];
-      nx = vec3(nx.xy + nObj.zy, abs(nx.z) * nObj.x);
-      ny = vec3(ny.xy + nObj.zx, abs(ny.z) * nObj.y);
-      nz = vec3(nz.xy + nObj.xy, abs(nz.z) * nObj.z);
-      n = normalize(mat3(normMtx) * normalize(nx.zyx * w.x + ny.yzx * w.y + nz.xyz * w.z));
-    }
-    ao = vClr.r;
-  }
-  vec3 key = normalize(vec3(0.3, 10.0, -6.0));
-  vec3 fill = normalize(vec3(-0.5, -0.6, -1.0));
-  float k = max((dot(n, key) + 0.15) / 1.15, 0.0);  // barely wrapped: shapes keep a clear lit and shaded side
-  float f = max((dot(n, fill) + 0.3) / 1.3, 0.0);
-  vec3 ambient = mix(vec3(0.5, 0.47, 0.47), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
-  // occlusion dims the ambient and fill fully and the key light partly (no shadow maps: it stands in for them)
-  vec3 lit = albedo * (0.28 * ambient * ao + 0.72 * k * mix(1.0, ao, 0.6) + 0.14 * f * ao * vec3(0.9, 0.95, 1.05));
-  float sheen = wet * ao * pow(max(dot(reflect(key, n), vec3(0.0, 0.0, 1.0)), 0.0), 48.0);
-  float rim = 1.0 - abs(vN.z);
-  color = vec4(lit * (1.0 - 0.25 * rim * rim) + sheen, opacity);
+  color = textured > 0.5 ? shadeTextured(n) : shadeColoured(n);
 }`, "Soft");
 
-// The tissue textures as two texture arrays (colour, normal) on units NiiVue leaves alone (11-15 are only its drawing
-// tools' graph cut). Until they load, textured meshes draw in each tissue's flat tint.
-const COLOUR_UNIT = 13, NORMAL_UNIT = 14;
+// The tissue textures as three texture arrays (colour, normal, surface) on units NiiVue leaves alone (11-15 are only
+// its drawing tools' graph cut). Until they load, textured meshes draw in each tissue's flat tint.
+const COLOUR_UNIT = 13, NORMAL_UNIT = 14, SURFACE_UNIT = 15;
 const TISSUES = __TISSUES__;
 {
   const gl = nv.gl;
@@ -215,8 +259,10 @@ const TISSUES = __TISSUES__;
   gl.useProgram(program);
   gl.uniform1i(gl.getUniformLocation(program, "tissueColour"), COLOUR_UNIT);
   gl.uniform1i(gl.getUniformLocation(program, "tissueNormal"), NORMAL_UNIT);
+  gl.uniform1i(gl.getUniformLocation(program, "tissueSurface"), SURFACE_UNIT);
 }
-async function textureArray(unit, files) {
+// `srgb`: colour maps, stored as sRGB so the GPU filters them and hands the shader linear values
+async function textureArray(unit, files, srgb = false) {
   const gl = nv.gl;
   const images = await Promise.all(files.map(async (file) => {
     const r = await fetch(`/viewer/textures/${file}`);
@@ -226,7 +272,7 @@ async function textureArray(unit, files) {
   const size = images[0].width;
   gl.activeTexture(gl.TEXTURE0 + unit);
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
-  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(size) + 1, gl.RGBA8, size, size, images.length);
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(size) + 1, srgb ? gl.SRGB8_ALPHA8 : gl.RGBA8, size, size, images.length);
   const flip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL), premultiply = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -243,8 +289,9 @@ async function textureArray(unit, files) {
   gl.activeTexture(gl.TEXTURE0);
 }
 async function loadTissueTextures() {
-  await textureArray(COLOUR_UNIT, TISSUES.map((t) => `${t}.jpg`));
+  await textureArray(COLOUR_UNIT, TISSUES.map((t) => `${t}.jpg`), true);
   await textureArray(NORMAL_UNIT, TISSUES.map((t) => `${t}_normal.jpg`));
+  await textureArray(SURFACE_UNIT, TISSUES.map((t) => `${t}_surface.jpg`));
   const gl = nv.gl;
   const program = nv.meshShaders[SOFT_SHADER].shader.program;
   gl.useProgram(program);
@@ -434,6 +481,7 @@ def _tissue_glsl() -> str:
         f"const float TILE_MM[{n}] = float[{n}]({floats([look.tile_mm for look in looks])});",
         f"const float RELIEF[{n}] = float[{n}]({floats([look.relief for look in looks])});",
         f"const float GLOSS[{n}] = float[{n}]({floats([look.gloss for look in looks])});",
+        f"const float TRANSLUCENCY[{n}] = float[{n}]({floats([look.translucency for look in looks])});",
     ])  # fmt: skip
 
 

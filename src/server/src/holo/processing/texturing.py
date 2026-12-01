@@ -1,12 +1,11 @@
 """Per-vertex colouring for the two mesh styles.
 
-The coloured style is one flat colour per tissue. The textured style draws each tissue's own photo texture (real
-specimens where there are good openly licensed ones, see holo/viewer_textures/CREDITS.md), but MZ3 and NiiVue have no
-UVs or image textures and vertices sit about 1 mm apart, too coarse to carry that detail. So its vertices only say what
-to draw: red is how much ambient light reaches the vertex (occlusion by surrounding tissue, see occlusion.py, and its own
-creases), green the
-tissue's index in Tissue order (= the viewer's texture-array layer). The viewer's shader then draws that tissue's texture
-per pixel, projected along the three axes in mm so no UVs are needed (and is told which style it is drawing).
+The coloured style is one flat colour per tissue. The textured style draws each tissue's own texture (a procedural
+material baked in Blender, see tools/make_textures.py), but MZ3 and NiiVue have no UVs or image textures and vertices
+sit about 1 mm apart, too coarse to carry that detail. So its vertices only say what to draw: red is how much ambient
+light reaches the vertex (occlusion by surrounding tissue, see occlusion.py, and its own creases), green the tissue's
+index in Tissue order (= the viewer's texture-array layer). The viewer's shader then draws that tissue's texture per
+pixel, projected along the three axes in mm so no UVs are needed (and is told which style it is drawing).
 """
 
 from dataclasses import dataclass
@@ -58,30 +57,32 @@ class TissueLook:
     """Textured: how much surface one repeat of the texture covers."""
     relief: float = 0.6
     """Textured: strength of the texture's normal map, 0 flat."""
-    gloss: float = 0.12
-    """Textured: strength of the small moist highlight."""
+    gloss: float = 0.6
+    """Textured: strength of the wet highlight, 0-1 (scaled per pixel by the texture's wetness)."""
+    translucency: float = 0.5
+    """Textured: how far light scatters under the surface, 0-1: softer shading with a red terminator."""
 
 
 TISSUES: dict[Tissue, TissueLook] = {
-    Tissue.liver: TissueLook((150, 60, 50), 90, 0.35, 0.24),
-    Tissue.spleen: TissueLook((130, 50, 70), 70, 0.7, 0.16),
-    Tissue.kidney: TissueLook((170, 80, 70), 55, 0.6, 0.18),
-    Tissue.pancreas: TissueLook((225, 185, 140), 45, 0.9, 0.1),
-    Tissue.adrenal: TissueLook((215, 170, 80), 30, 0.7, 0.1),
-    Tissue.thyroid: TissueLook((160, 80, 65), 40, 0.5, 0.12),
-    Tissue.prostate: TissueLook((205, 160, 140), 40, 0.4, 0.1),
-    Tissue.gallbladder: TissueLook((95, 125, 65), 45, 0.3, 0.22),
-    Tissue.heart: TissueLook((140, 50, 45), 70, 0.8, 0.16),
-    Tissue.muscle: TissueLook((180, 70, 70), 55, 1.0, 0.12),
-    Tissue.bone: TissueLook((230, 220, 195), 45, 0.6, 0.06),
-    Tissue.lung: TissueLook((225, 150, 160), 60, 0.5, 0.14),
-    Tissue.gut: TissueLook((210, 150, 130), 50, 0.5, 0.2),
-    Tissue.bladder: TissueLook((225, 195, 185), 70, 0.3, 0.16),
-    Tissue.artery: TissueLook((185, 60, 58), 45, 0.3, 0.18),
-    Tissue.vein: TissueLook((80, 72, 135), 45, 0.3, 0.18),
-    Tissue.nerve: TissueLook((235, 220, 175), 40, 0.4, 0.12),
-    Tissue.brain: TissueLook((215, 180, 175), 60, 0.5, 0.12),
-    Tissue.other: TissueLook((200, 170, 150), 60, 0.4, 0.12),
+    Tissue.liver: TissueLook((150, 60, 50), 90, 0.35, 0.9, 0.45),
+    Tissue.spleen: TissueLook((130, 50, 70), 70, 0.4, 0.7, 0.5),
+    Tissue.kidney: TissueLook((170, 80, 70), 60, 0.4, 0.75, 0.5),
+    Tissue.pancreas: TissueLook((225, 185, 140), 45, 0.9, 0.4, 0.6),
+    Tissue.adrenal: TissueLook((215, 170, 80), 30, 0.7, 0.4, 0.5),
+    Tissue.thyroid: TissueLook((160, 80, 65), 40, 0.5, 0.6, 0.55),
+    Tissue.prostate: TissueLook((205, 160, 140), 40, 0.4, 0.5, 0.6),
+    Tissue.gallbladder: TissueLook((95, 125, 65), 50, 0.3, 1.0, 0.8),
+    Tissue.heart: TissueLook((140, 50, 45), 80, 0.6, 0.8, 0.45),
+    Tissue.muscle: TissueLook((180, 70, 70), 55, 1.4, 0.55, 0.5),
+    Tissue.bone: TissueLook((230, 220, 195), 45, 0.6, 0.25, 0.3),
+    Tissue.lung: TissueLook((225, 150, 160), 110, 0.5, 0.8, 0.75),
+    Tissue.gut: TissueLook((210, 150, 130), 70, 0.5, 0.9, 0.75),
+    Tissue.bladder: TissueLook((225, 195, 185), 80, 0.3, 0.8, 0.8),
+    Tissue.artery: TissueLook((185, 60, 58), 45, 0.3, 0.8, 0.6),
+    Tissue.vein: TissueLook((80, 72, 135), 45, 0.3, 0.8, 0.7),
+    Tissue.nerve: TissueLook((235, 220, 175), 40, 0.4, 0.5, 0.5),
+    Tissue.brain: TissueLook((215, 180, 175), 70, 0.5, 0.8, 0.7),
+    Tissue.other: TissueLook((200, 170, 150), 60, 0.4, 0.6, 0.6),
 }
 """Starting values; tune by eye in the viewer."""
 
