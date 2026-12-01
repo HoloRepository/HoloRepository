@@ -23,7 +23,6 @@ public sealed partial class SettingsPage : Page
         BackendBox.SelectedIndex = (int)s.Backend;
         EndpointBox.Text = s.DaemonEndpoint;
         ServerBox.Text = s.ServerAddress;
-        ServerFolderBox.Text = s.ServerFolder;
         DisplayNameBox.Text = s.DisplayName;
         TechnicalToggle.IsOn = s.ShowTechnicalDetails;
         TechnicalPanel.Visibility = _services.TechnicalVisibility;
@@ -31,8 +30,85 @@ public sealed partial class SettingsPage : Page
         var version = typeof(App).Assembly.GetName().Version;
         VersionText.Text = $"HoloRepository for Windows {version?.ToString(3)}";
         UpdateServer();
+        _ = LoadServerFoldersAsync();
         _ = UpdateLocalServerAsync();
         _loading = false;
+    }
+
+    // ---- Server folder: found on this computer, or browsed for --------------------------------------
+
+    private const string BrowseItem = "Browse…";
+    private bool _fillingFolders;
+
+    /// <summary>
+    /// Lists the server folders found on this computer (and the one in use) with Browse… at the end. When none is set
+    /// yet, the first one found is used.
+    /// </summary>
+    private async Task LoadServerFoldersAsync()
+    {
+        ServerSearchProgress.IsActive = true;
+        var found = await Task.Run(() => LocalServer.FindServerFolders(TimeSpan.FromSeconds(5)));
+        ServerSearchProgress.IsActive = false;
+
+        string current = _services.Settings.ServerFolder;
+        bool chosenNow = string.IsNullOrWhiteSpace(current) && found.Count > 0;
+        if (chosenNow) current = found[0];
+        FillServerFolders(found, current);
+        if (chosenNow) SetServerFolder(current, note: "Found on this computer and selected.");
+        else if (found.Count == 0 && string.IsNullOrWhiteSpace(current))
+            ServerFolderBox.PlaceholderText = "No server found on this computer: choose Browse…";
+    }
+
+    private void FillServerFolders(IEnumerable<string> folders, string? selected)
+    {
+        _fillingFolders = true;
+        var items = folders.ToList();
+        if (!string.IsNullOrWhiteSpace(selected) && !items.Contains(selected, StringComparer.OrdinalIgnoreCase)) items.Insert(0, selected);
+        ServerFolderBox.Items.Clear();
+        foreach (var item in items) ServerFolderBox.Items.Add(item);
+        ServerFolderBox.Items.Add(BrowseItem);
+        ServerFolderBox.SelectedItem = items.FirstOrDefault(i => string.Equals(i, selected, StringComparison.OrdinalIgnoreCase));
+        _fillingFolders = false;
+    }
+
+    private async void ServerFolder_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_fillingFolders || ServerFolderBox.SelectedItem is not string choice) return;
+        if (choice != BrowseItem)
+        {
+            SetServerFolder(choice);
+            return;
+        }
+
+        var picker = WindowHelper.WithOwner(new Windows.Storage.Pickers.FolderPicker
+        {
+            SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.DocumentsLibrary,
+        });
+        picker.FileTypeFilter.Add("*");
+        var folder = await picker.PickSingleFolderAsync();
+        var listed = ServerFolderBox.Items.OfType<string>().Where(i => i != BrowseItem).ToList();
+        if (folder is null)
+        {
+            FillServerFolders(listed, _services.Settings.ServerFolder); // back to the folder in use
+            return;
+        }
+        // A HoloRepository checkout's root works too: its server is in src\server.
+        string path = LocalServer.IsServerFolder(folder.Path) ? folder.Path : Path.Combine(folder.Path, "src", "server");
+        if (!LocalServer.IsServerFolder(path)) path = folder.Path;
+        FillServerFolders(listed, path);
+        SetServerFolder(path);
+    }
+
+    private void SetServerFolder(string folder, string? note = null)
+    {
+        _services.Settings.ServerFolder = folder;
+        _services.Settings.Save();
+        bool valid = LocalServer.IsServerFolder(folder);
+        ServerFolderNote.Text = !valid
+            ? "That folder does not hold the HoloRepository server (it needs pyproject.toml and src/holo/main.py)."
+            : note ?? string.Empty;
+        ServerFolderNote.Visibility = ServerFolderNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _ = UpdateLocalServerAsync();
     }
 
     // ---- Server on this computer: Start server / Stop server --------------------------------------
@@ -182,16 +258,6 @@ public sealed partial class SettingsPage : Page
         _ = UpdateLocalServerAsync();
     }
 
-    private void ServerFolder_LostFocus(object sender, RoutedEventArgs e)
-    {
-        string folder = ServerFolderBox.Text.Trim().Trim('"');
-        _services.Settings.ServerFolder = folder;
-        _services.Settings.Save();
-        bool valid = folder.Length == 0 || LocalServer.IsServerFolder(folder);
-        ServerFolderNote.Text = valid ? string.Empty : "That folder does not hold the HoloRepository server (it needs pyproject.toml and src/holo/main.py).";
-        ServerFolderNote.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
-        _ = UpdateLocalServerAsync();
-    }
 
     private void DisplayName_LostFocus(object sender, RoutedEventArgs e)
     {

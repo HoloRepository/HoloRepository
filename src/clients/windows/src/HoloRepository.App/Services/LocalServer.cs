@@ -29,7 +29,7 @@ public sealed class LocalServer
     public string? WhyNotStartable =>
         Address is not { } address ? "the server address is not valid"
         : !IsLocal(address) ? "the server address is not on this computer"
-        : string.IsNullOrWhiteSpace(_settings.ServerFolder) ? "no server folder is set (enter it above)"
+        : string.IsNullOrWhiteSpace(_settings.ServerFolder) ? "no server folder is chosen above"
         : !IsServerFolder(_settings.ServerFolder) ? $"{_settings.ServerFolder} does not hold the HoloRepository server"
         : null;
 
@@ -177,6 +177,58 @@ public sealed class LocalServer
 
     private static bool IsLocal(Uri? address) =>
         address is not null && (address.IsLoopback || string.Equals(address.Host, "localhost", StringComparison.OrdinalIgnoreCase));
+
+    private static readonly HashSet<string> SkippedFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AppData", "node_modules", ".git", ".venv", "venv", "bin", "obj", "packages", ".nuget", ".cache", "__pycache__",
+        "$Recycle.Bin", "Windows", "Program Files", "Program Files (x86)", "ProgramData",
+    };
+
+    /// <summary>
+    /// HoloRepository server folders (src/server in a checkout) under the user's folders: a bounded search that skips
+    /// app data and package folders and stops after <paramref name="timeLimit"/>. Shortest paths first.
+    /// </summary>
+    public static IReadOnlyList<string> FindServerFolders(TimeSpan timeLimit, int maxDepth = 8)
+    {
+        var found = new List<string>();
+        var stopwatch = Stopwatch.StartNew();
+        var options = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = false,
+            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System | FileAttributes.Hidden,
+        };
+        var queue = new Queue<(string Path, int Depth)>();
+        queue.Enqueue((Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), 0));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (queue.Count > 0 && stopwatch.Elapsed < timeLimit)
+        {
+            var (dir, depth) = queue.Dequeue();
+            if (!seen.Add(dir)) continue;
+            if (string.Equals(Path.GetFileName(dir), "server", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFileName(Path.GetDirectoryName(dir)), "src", StringComparison.OrdinalIgnoreCase)
+                && IsServerFolder(dir))
+            {
+                found.Add(dir);
+                continue;
+            }
+            if (depth >= maxDepth) continue;
+            IEnumerable<string> children;
+            try
+            {
+                children = Directory.EnumerateDirectories(dir, "*", options);
+                foreach (var child in children)
+                    if (!SkippedFolders.Contains(Path.GetFileName(child))) queue.Enqueue((child, depth + 1));
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+        return found.OrderBy(f => f.Length).ThenBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+    }
 
     /// <summary>The folder holding the server: src/holo/main.py and its pyproject.toml.</summary>
     public static bool IsServerFolder(string? folder) =>

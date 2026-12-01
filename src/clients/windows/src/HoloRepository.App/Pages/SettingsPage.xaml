@@ -23,8 +23,12 @@
                     <!-- The server on this computer: started and stopped here, never automatically. -->
                     <MenuFlyoutSeparator />
                     <TextBlock Text="Server on this computer" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <TextBox x:Name="ServerFolderBox" Header="Server folder (src\server in a HoloRepository checkout)" PlaceholderText="e.g. C:\HoloRepository\src\server"
-                             MinWidth="320" MaxWidth="520" HorizontalAlignment="Left" LostFocus="ServerFolder_LostFocus" />
+                    <!-- Server folders found on this computer, plus Browse… for one elsewhere. -->
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <ComboBox x:Name="ServerFolderBox" Header="Server folder" PlaceholderText="Looking for the server on this computer…"
+                                  MinWidth="420" MaxWidth="620" SelectionChanged="ServerFolder_SelectionChanged" />
+                        <ProgressRing x:Name="ServerSearchProgress" IsActive="False" Width="20" Height="20" VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                    </StackPanel>
                     <TextBlock x:Name="ServerFolderNote" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                     <TextBlock x:Name="LocalServerText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
