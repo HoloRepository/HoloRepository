@@ -46,8 +46,8 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the results…"));
             var records = await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false);
-            var record = FindResultRecord(records)
-                         ?? throw new InvalidOperationException("The server finished but no results were found.");
+            var record = FindResultRecord(records, job.Id)
+                         ?? throw new InvalidOperationException("The server finished but no results were found for this scan.");
 
             byte[]? labels = null;
             SurfaceMesh? serverMesh = null;
@@ -92,11 +92,13 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
     /// <summary>
     /// The record holding this job's results, looked up once the job is done. The contract does not link a job to
-    /// its record yet, so this takes the newest record (the server lists records oldest first) that has a label map
-    /// or a mesh. Replace this with the job's record id once the server returns one.
+    /// its record, but the server names both after the job: the record id is the job id, and file ids are
+    /// "&lt;job id&gt;-&lt;kind&gt;". Matching on that is safe when several people upload at once, unlike taking the
+    /// newest record. Returns null when no record belongs to the job.
     /// </summary>
-    internal static ApiRecord? FindResultRecord(IReadOnlyList<ApiRecord> records) =>
-        records.LastOrDefault(r => r.Files.Any(f => f.FileType is ApiFileType.NiftiSegmented or ApiFileType.Mz3));
+    internal static ApiRecord? FindResultRecord(IReadOnlyList<ApiRecord> records, string jobId) =>
+        records.FirstOrDefault(r => r.Id == jobId)
+        ?? records.FirstOrDefault(r => r.Files.Count > 0 && r.Files.All(f => f.Id.StartsWith(jobId + "-", StringComparison.Ordinal)));
 
     /// <summary>A sentence for clinicians explaining why finding organs on the server failed.</summary>
     public static string DescribeFailure(Exception error) => error switch

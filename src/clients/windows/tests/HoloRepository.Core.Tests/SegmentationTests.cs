@@ -329,6 +329,8 @@ internal sealed class FakeServer : HttpMessageHandler
     public readonly List<string> Calls = new();
     public string? LastModel;
     public string? LastFileType;
+    public const string JobId = "0f3c9a6e2b7d4e1f8a5c3b2d1e0f9a8b";
+    public const string OtherJobId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     public List<string> LastAddons = new();
     public HttpStatusCode? RejectUpload;
     public string? AuthHeader;
@@ -365,7 +367,7 @@ internal sealed class FakeServer : HttpMessageHandler
                     if (name == "file_type") LastFileType = await part.ReadAsStringAsync(cancellationToken);
                     if (name == "addons") LastAddons.Add(await part.ReadAsStringAsync(cancellationToken));
                 }
-                return Json(HttpStatusCode.OK, """{"id":"job-1"}""");
+                return Json(HttpStatusCode.OK, $$"""{"id":"{{JobId}}"}""");
             }
             case "job-status":
                 StatusPolls++;
@@ -375,12 +377,14 @@ internal sealed class FakeServer : HttpMessageHandler
                 _done = true;
                 return Json(HttpStatusCode.OK, """{"status":"done"}""");
             case "records":
+                // As the server does: finished jobs only, newest first, record id = job id, file ids "<job>-<kind>".
+                // Another person's newer job is listed first, to check the client picks its own.
                 return Json(HttpStatusCode.OK, _done
-                    ? """[{"id":"old","files":[]},{"id":"rec-1","files":[{"id":"f-dcm","file_type":"dicom"},{"id":"f-seg","file_type":"nifti_segmented"},{"id":"f-tex","file_type":"mz3","mesh_style":"textured"},{"id":"f-mesh","file_type":"mz3","mesh_style":"coloured"}]}]"""
-                    : """[{"id":"old","files":[]}]""");
-            case "files/f-seg":
+                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}]},{"id":"{{JobId}}","files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}]}]"""
+                    : """[]""");
+            case $"files/{JobId}-labels":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
-            case "files/f-mesh":
+            case $"files/{JobId}-mesh-coloured":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Mesh) };
             default:
                 return Json(HttpStatusCode.NotFound, """{"detail":"Not Found"}""");
@@ -414,7 +418,7 @@ public class ApiClientTests
     {
         var server = new FakeServer();
         using var api = Client(server);
-        Assert.Single(await api.GetRecordsAsync());
+        Assert.Empty(await api.GetRecordsAsync());
         var missing = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.DownloadFileAsync("nope"));
         Assert.Equal(HttpStatusCode.NotFound, missing.Status);
         Assert.Equal("Not Found", missing.Message);
@@ -494,8 +498,9 @@ public class RemoteSegmentationTests
         var structure = Assert.Single(result.Structures);
         Assert.Equal(216, structure.VoxelCount);
         Assert.Equal("Kidney", structure.Name); // label 2 in the server's table
-        Assert.Contains("GET files/f-mesh", server.Calls);
-        Assert.DoesNotContain("GET files/f-tex", server.Calls);
+        Assert.Contains($"GET files/{FakeServer.JobId}-mesh-coloured", server.Calls);
+        Assert.DoesNotContain($"GET files/{FakeServer.JobId}-mesh-textured", server.Calls);
+        Assert.DoesNotContain($"GET files/{FakeServer.OtherJobId}-labels", server.Calls);
         // Single structure: the server's own mesh is used, converted from RAS to volume space.
         Assert.Equal(1, structure.Mesh!.TriangleCount);
         var p = structure.Mesh.Vertex(0);
@@ -531,17 +536,15 @@ public class RemoteSegmentationTests
     }
 
     [Fact]
-    public void Picks_the_newest_record_with_results()
+    public void Finds_the_record_that_belongs_to_the_job()
     {
-        ApiRecord Rec(string id, params ApiFileType[] types) => new(id, types.Select((ft, i) => new ApiFileRecord($"{id}-{i}", ft)).ToList());
-        var records = new[]
-        {
-            Rec("old", ApiFileType.Dicom, ApiFileType.NiftiSegmented),
-            Rec("new", ApiFileType.Dicom, ApiFileType.NiftiSegmented, ApiFileType.Mz3),
-            Rec("upload-only", ApiFileType.Dicom),
-        };
-        Assert.Equal("new", RemoteSegmentationService.FindResultRecord(records)!.Id);
-        Assert.Null(RemoteSegmentationService.FindResultRecord([Rec("upload-only", ApiFileType.Dicom)]));
+        ApiRecord Rec(string id, string filePrefix) => new(id, [new ApiFileRecord($"{filePrefix}-labels", ApiFileType.NiftiSegmented)]);
+        var records = new[] { Rec("newer", "newer"), Rec("mine", "mine"), Rec("older", "older") };
+        Assert.Equal("mine", RemoteSegmentationService.FindResultRecord(records, "mine")!.Id);
+        // A record with its own id still matches when its files are named after the job.
+        Assert.Equal("r7", RemoteSegmentationService.FindResultRecord([Rec("newer", "newer"), Rec("r7", "mine")], "mine")!.Id);
+        Assert.Null(RemoteSegmentationService.FindResultRecord(records, "someone-else"));
+        Assert.Null(RemoteSegmentationService.FindResultRecord([new ApiRecord("empty", [])], "mine"));
     }
 
     [Fact]
