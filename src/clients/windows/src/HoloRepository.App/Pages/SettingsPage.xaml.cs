@@ -43,7 +43,7 @@ public sealed partial class SettingsPage : Page
         var server = _services.Server;
         if (server.WhyNotStartable is { } reason)
         {
-            LocalServerText.Text = $"The server cannot be started from here: {reason}. The folder is under Advanced (turn on Show technical details).";
+            LocalServerText.Text = $"The server cannot be started from here: {reason}.";
             StartServerButton.IsEnabled = StopServerButton.IsEnabled = false;
             return;
         }
@@ -187,9 +187,9 @@ public sealed partial class SettingsPage : Page
         string folder = ServerFolderBox.Text.Trim().Trim('"');
         _services.Settings.ServerFolder = folder;
         _services.Settings.Save();
-        ServerFolderNote.Text = folder.Length == 0 || LocalServer.IsServerFolder(folder)
-            ? "The server's folder (src/server in a HoloRepository checkout). With it and an address on this computer, Start server above starts it in the background; it stops with Stop server or when the app closes."
-            : "That folder does not hold the HoloRepository server (it needs pyproject.toml and src\\holo\\main.py).";
+        bool valid = folder.Length == 0 || LocalServer.IsServerFolder(folder);
+        ServerFolderNote.Text = valid ? string.Empty : "That folder does not hold the HoloRepository server (it needs pyproject.toml and src/holo/main.py).";
+        ServerFolderNote.Visibility = valid ? Visibility.Collapsed : Visibility.Visible;
         _ = UpdateLocalServerAsync();
     }
 

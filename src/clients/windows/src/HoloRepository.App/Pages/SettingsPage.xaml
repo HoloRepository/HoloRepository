@@ -23,6 +23,9 @@
                     <!-- The server on this computer: started and stopped here, never automatically. -->
                     <MenuFlyoutSeparator />
                     <TextBlock Text="Server on this computer" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <TextBox x:Name="ServerFolderBox" Header="Server folder (src\server in a HoloRepository checkout)" PlaceholderText="e.g. C:\HoloRepository\src\server"
+                             MinWidth="320" MaxWidth="520" HorizontalAlignment="Left" LostFocus="ServerFolder_LostFocus" />
+                    <TextBlock x:Name="ServerFolderNote" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
                     <TextBlock x:Name="LocalServerText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button x:Name="StartServerButton" Content="Start server" Click="StartServer_Click" />
@@ -61,10 +64,6 @@
                     <StackPanel x:Name="TechnicalPanel" Spacing="12" Visibility="Collapsed">
                         <TextBox x:Name="ServerBox" Header="HoloRepository server address" PlaceholderText="http://127.0.0.1:8000/" MinWidth="320" MaxWidth="420"
                                  HorizontalAlignment="Left" LostFocus="Server_LostFocus" />
-                        <TextBox x:Name="ServerFolderBox" Header="Server folder on this computer" PlaceholderText="e.g. C:\HoloRepository\src\server" MinWidth="320" MaxWidth="420"
-                                 HorizontalAlignment="Left" LostFocus="ServerFolder_LostFocus" />
-                        <TextBlock x:Name="ServerFolderNote" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxWidth="420" HorizontalAlignment="Left"
-                                   Text="The server's folder (src/server in a HoloRepository checkout). With it and an address on this computer, Start server above starts it in the background; it stops with Stop server or when the app closes." />
                         <ComboBox x:Name="BackendBox" Header="Preferred acceleration backend" MinWidth="260" SelectionChanged="Backend_SelectionChanged" />
                         <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                                    Text="The prototype always renders on the CPU. The preference is passed to the daemon so a GPU/NPU backend can be selected once implemented." />

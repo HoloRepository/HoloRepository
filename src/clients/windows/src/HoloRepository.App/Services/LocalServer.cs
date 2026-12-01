@@ -29,7 +29,7 @@ public sealed class LocalServer
     public string? WhyNotStartable =>
         Address is not { } address ? "the server address is not valid"
         : !IsLocal(address) ? "the server address is not on this computer"
-        : string.IsNullOrWhiteSpace(_settings.ServerFolder) ? "no server folder is set under Settings › Advanced"
+        : string.IsNullOrWhiteSpace(_settings.ServerFolder) ? "no server folder is set (enter it above)"
         : !IsServerFolder(_settings.ServerFolder) ? $"{_settings.ServerFolder} does not hold the HoloRepository server"
         : null;
 
