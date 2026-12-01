@@ -66,8 +66,12 @@ class Device:
             getattr(torch, self.type).synchronize()
 
     def empty_cache(self) -> None:
-        """Hand memory PyTorch keeps cached back to the device (on a Mac, to the system)."""
-        empty_cache_on(self.device)
+        """Hand memory PyTorch keeps cached back to the device (on a Mac, to the system). Called mid-job (before a
+        scan's plan, before an add-on), so a failure only warns: the job carries on with the cache as it is."""
+        try:
+            empty_cache_on(self.device)
+        except Exception:
+            log.warning("Could not free the device's cached memory", exc_info=True)
 
     def reset_peak(self) -> None:
         if self.type in ("cuda", "xpu"):

@@ -194,6 +194,19 @@ def test_cache_emptied_before_planning(small, monkeypatch):
     assert order == ["empty cache", "place buffer", "windows per pass"]
 
 
+def test_scan_carries_on_when_emptying_the_cache_fails(small, monkeypatch):
+    def broken(device):
+        raise RuntimeError("driver error")
+
+    monkeypatch.setattr(devices, "empty_cache_on", broken)
+    image = torch.rand(1, 1, 10, 20, 30)
+    padded, padding = pad(image)
+    slabs = list(
+        stream(cast(VISTA3D, Fake()), padded, padding, plan_rows(tuple(padded.shape[2:])), CPU, None, StageTimer())
+    )
+    assert torch.cat([s.scores for s in slabs], dim=-1).shape[-1] == image.shape[-1]
+
+
 @pytest.mark.parametrize(
     ("free", "buffer", "window", "expected"),
     [(None, 5.0, 3.0, "gpu"), (20.0, 5.0, 3.0, "gpu"), (7.0, 5.0, 3.0, "cpu"), (7.0, 5.0, None, "gpu")],
