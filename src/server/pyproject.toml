@@ -1,16 +1,15 @@
 [project]
 name = "server"
 version = "0.1.0"
-description = "Add your description here"
+description = "HoloRepository server: segments CT uploads and returns label maps and meshes"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "fastapi[standard]>=0.163.1",
     "nibabel>=5.4.2",
     "numpy>=2.5.4",
-    "python-multipart>=0.0.34",
     "scikit-image>=0.26.0",
-    "tortoise-orm>=1.1.9",
+    "scipy>=1.18",
     "trimesh>=5.1.1",
     "torch==2.15.*",
     "monai==1.6.1",
@@ -32,6 +31,13 @@ xpu = [
     "torchvision",
     "triton-xpu ; sys_platform != 'darwin'",
 ]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.20"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "holo"
 
 [dependency-groups]
 dev = [
@@ -68,12 +74,15 @@ explicit = true
 [tool.ruff]
 line-length = 120
 
+[tool.ruff.lint]
+# Stubs keep a `...` body after their docstring until they're implemented.
+ignore = ["PIE790"]
+
 [tool.ruff.lint.per-file-ignores]
 # Each smoke check must report its failure and never stop the others.
 "tools/smoke.py" = ["BLE001"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
 testpaths = ["tests"]
 markers = ["slow: needs the real model files (run with -m slow)"]
 addopts = "-m 'not slow'"

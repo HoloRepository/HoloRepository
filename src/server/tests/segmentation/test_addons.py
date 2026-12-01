@@ -12,9 +12,12 @@ import SimpleITK as sitk
 import torch
 import totalsegmentator.nnunet
 
-from segmentation import addons, devices, labels
-from segmentation.addons import ADDONS, KidneyAddOn, LiverAddOn, from_nifti, ras_affine, to_nifti
-from segmentation.engines.nv_segment_ct.inference import buffer_device
+from holo import devices
+from holo.ct_input import ras_affine
+from holo.models import SegmentationModel
+from holo.segmentation import addons, labels
+from holo.segmentation.addons import ADDONS, KidneyAddOn, LiverAddOn, from_nifti, to_nifti
+from holo.segmentation.engines.nv_segment_ct.inference import buffer_device
 
 ID = {name: labels.id_of(name) for name in ("liver", "spleen", "left kidney", "right kidney", "colon", "aorta")}
 LEFT_CYST, RIGHT_CYST, VESSEL = (labels.id_of(n) for n in ("left kidney cyst", "right kidney cyst", "hepatic vessel"))
@@ -48,19 +51,18 @@ def base_map() -> np.ndarray:
 @pytest.fixture
 def predict(monkeypatch):
     """TotalSegmentator's predict call replaced: returns `predict.output` on the CT's grid and records each call."""
+    state = SimpleNamespace(calls=[], fail_on_gpu=False, fail_on_cpu=False, output=np.zeros((20, 40, 40), np.uint8))
 
     def fake(file_in, file_out, task_id, **kwargs):
-        predict.calls.append({"ct": file_in, "task_id": task_id, "handling": sys.exc_info()[1], **kwargs})
-        if predict.fail_on_gpu and isinstance(kwargs["device"], torch.device):
+        state.calls.append({"ct": file_in, "task_id": task_id, "handling": sys.exc_info()[1], **kwargs})
+        if state.fail_on_gpu and isinstance(kwargs["device"], torch.device):
             raise RuntimeError("out of memory")
-        if predict.fail_on_cpu and kwargs["device"] == "cpu":
+        if state.fail_on_cpu and kwargs["device"] == "cpu":
             raise RuntimeError("broken scan")
-        return nib.Nifti1Image(predict.output.transpose(2, 1, 0), file_in.affine), None, None
+        return nib.Nifti1Image(state.output.transpose(2, 1, 0), file_in.affine), None, None
 
-    predict.calls, predict.fail_on_gpu, predict.fail_on_cpu = [], False, False
-    predict.output = np.zeros((20, 40, 40), np.uint8)
     monkeypatch.setattr(totalsegmentator.nnunet, "nnUNet_predict_image", fake)
-    return predict
+    return state
 
 
 def ready(addon_class, device=CPU):
@@ -76,7 +78,7 @@ def test_names_and_settings_resolve():
     assert liver.crop_ids == {ID["liver"]} and (kidney.margin, liver.margin) == ([10] * 3, [20] * 3)
     assert (kidney.task_id, liver.task_id) == (789, 8)
     assert kidney.config["resample"] == [1.5] * 3 and liver.config["resample"] is None
-    assert all(set(a.outputs.values()) <= set(labels.BY_ID) for a in ADDONS.values())  # every output is a shared id
+    assert all(set(a.outputs.values()) <= set(labels.BY_ID) for a in (KidneyAddOn, LiverAddOn))
 
 
 def test_crop_mask_is_exactly_the_crop_organs():
@@ -92,6 +94,7 @@ def test_lps_ras_round_trip():
     array = np.arange(6 * 5 * 4, dtype=np.int16).reshape(6, 5, 4)
     ct = image(array)
     nifti = to_nifti(ct)
+    assert nifti.affine is not None
     for i, j, k in [(0, 0, 0), (3, 1, 4), (2, 4, 5)]:
         assert nifti.dataobj[i, j, k] == array[k, j, i]
         lps = np.array(ct.TransformIndexToPhysicalPoint((i, j, k)))
@@ -112,11 +115,12 @@ def test_lps_ras_round_trip():
 def test_kidney_merge(predict):
     m = base_map()
     predict.output[12, 22, 2], predict.output[12, 22, 35] = 1, 2  # add-on cysts, left and right
-    merged = sitk.GetArrayFromImage(ready(KidneyAddOn).run(image(predict.output), image(m)))
+    merged = ready(KidneyAddOn).run(image(predict.output), image(m))
+    assert merged is not None
     expected = m.copy()
     expected[10, 20, 0], expected[10, 20, 39] = ID["left kidney"], ID["right kidney"]  # NV cysts back to kidney
     expected[12, 22, 2], expected[12, 22, 35] = LEFT_CYST, RIGHT_CYST
-    np.testing.assert_array_equal(merged, expected)
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(merged), expected)
 
 
 def test_liver_merge(predict):
@@ -126,6 +130,7 @@ def test_liver_merge(predict):
     predict.output[3, 6, 6] = 2  # liver tumour: dropped
     ct = image(predict.output)
     merged = ready(LiverAddOn).run(ct, image(m))
+    assert merged is not None
     expected = m.copy()
     expected[2, 5, 5] = expected[12, 14, 20] = VESSEL
     np.testing.assert_array_equal(sitk.GetArrayFromImage(merged), expected)
@@ -187,6 +192,7 @@ def test_gpu_failure_retried_once_on_the_cpu(predict):
     predict.fail_on_gpu = True
     predict.output[2, 5, 5] = 1
     merged = ready(LiverAddOn, GPU).run(image(base_map()), image(base_map()))
+    assert merged is not None
     assert [c["device"] for c in predict.calls] == [torch.device("cuda"), "cpu"]
     assert predict.calls[1]["handling"] is None  # retried after the except block, so the failed attempt can be freed
     assert sitk.GetArrayViewFromImage(merged)[2, 5, 5] == VESSEL
@@ -202,18 +208,18 @@ def test_cpu_failure_propagates(predict):
 @pytest.fixture
 def weights(monkeypatch, tmp_path):
     """Weights folder in tmp_path; the download replaced by one that writes a checkpoint (or raises)."""
+    state = SimpleNamespace(downloads=[], fail=False)
 
     def download(task_id):
-        weights.downloads.append(task_id)
-        if weights.fail:
+        state.downloads.append(task_id)
+        if state.fail:
             raise ConnectionError("offline")
         (LiverAddOn().weights_dir() / "fold_0").mkdir(parents=True)
         (LiverAddOn().weights_dir() / "fold_0" / "checkpoint_final.pth").touch()
 
-    weights.downloads, weights.fail = [], False
     monkeypatch.setattr(addons, "get_weights_dir", lambda: tmp_path)
     monkeypatch.setattr(addons, "download_pretrained_weights", download)
-    return weights
+    return state
 
 
 def test_prepare_downloads_once(weights):
@@ -251,7 +257,8 @@ def test_mps_free_memory_is_capped_by_the_system(monkeypatch):
 REFERENCE = Path(
     os.environ.get("HOLO_ADDON_REFERENCE", "/cs/student/ug/2025/jborrajo/holorepo-gpu/engine_evals/addon_labels")
 )
-SCANS = Path(__file__).parents[2] / "tools" / "benchmark" / "data" / "step4-arc" / "cts"
+# Public CTs (KiTS23 case 82, MSD Task08 hepatic vessel 10) as <name>.nii.gz; kept out of the repo for size.
+SCANS = Path(os.environ.get("HOLO_TEST_SCANS", "")).expanduser()
 
 
 @pytest.mark.slow
@@ -265,14 +272,16 @@ SCANS = Path(__file__).parents[2] / "tools" / "benchmark" / "data" / "step4-arc"
 def test_addon_end_to_end(scan, name, reference, ids):
     """NV-Segment-CT then the add-on on a real scan. Against the demo's add-on output when it is reachable (cream, or
     $HOLO_ADDON_REFERENCE): an early warning, printed, not a pass condition (the crops differ)."""
-    from segmentation.engines import ENGINES
-    from segmentation.timing import StageTimer
+    from holo.segmentation.engines import ENGINES
+    from holo.timing import StageTimer
 
+    if not (SCANS / f"{scan}.nii.gz").is_file():
+        pytest.skip(f"set HOLO_TEST_SCANS to a folder with {scan}.nii.gz")
     device = devices.setup()
     ct = sitk.Cast(sitk.ReadImage(str(SCANS / f"{scan}.nii.gz")), sitk.sitkInt16)
-    engine = ENGINES["nv-segment-ct"]()
+    engine = ENGINES[SegmentationModel.nv_segment_ct]()
     engine.load(device)
-    base, _ = engine.segment(ct, StageTimer(device))
+    base = engine.segment(ct, StageTimer(device)).labels
     addon = ADDONS[name]()
     assert addon.prepare(device)
     merged = addon.run(ct, base)

@@ -23,8 +23,6 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-
 # The "everything" classes: 1-132 minus these (NV-Segment-CT release facts).
 EXCLUDED = {2, 16, 18, 20, 21, 23, 24, 25, 26, 27, 128, 129, 130, 131, 132}
 EVERYTHING = [c for c in range(1, 133) if c not in EXCLUDED]
@@ -212,7 +210,7 @@ def check_model_load(device, state):
     from monai.networks.nets.vista3d import vista3d132
     from safetensors.torch import load_file
 
-    from segmentation.engines.nv_segment_ct.weights import WEIGHTS, ensure_weights  # pyright: ignore[reportMissingImports] (src/ added to sys.path above)
+    from holo.segmentation.engines.nv_segment_ct.weights import WEIGHTS, ensure_weights
 
     files = ensure_weights()
     weights = {k.removeprefix("network."): v for k, v in load_file(files[WEIGHTS]).items()}

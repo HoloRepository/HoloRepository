@@ -1,0 +1,21 @@
+// Project settings for Zed. Type checking config lives in /pyrightconfig.json; ruff config in src/server/pyproject.toml.
+{
+  "languages": {
+    "Python": {
+      // basedpyright for types, ruff for lint + format; no pylsp/pyright duplicating diagnostics.
+      "language_servers": ["basedpyright", "ruff", "!pylsp", "!pyright", "!ty", "..."],
+      "formatter": [{ "code_action": "source.organizeImports.ruff" }, { "language_server": { "name": "ruff" } }],
+      "format_on_save": "on"
+    }
+  },
+  "lsp": {
+    "basedpyright": {
+      "settings": {
+        "basedpyright.analysis": {
+          // Only open files: the venv has torch/monai/TotalSegmentator, workspace mode is slow and noisy.
+          "diagnosticMode": "openFilesOnly"
+        }
+      }
+    }
+  }
+}

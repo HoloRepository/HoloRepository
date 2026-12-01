@@ -1,4 +1,4 @@
-"""Write src/segmentation/labels.json from NV-Segment-CT's metadata.json (not shipped).
+"""Write src/holo/segmentation/labels.json from NV-Segment-CT's metadata.json (not shipped).
 
 Run from src/server: uv run python tools/make_labels.py
 
@@ -7,15 +7,12 @@ that is itself output.
 """
 
 import json
-import sys
 from pathlib import Path
 
-SERVER = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SERVER / "src"))
+import holo.segmentation
+from holo.segmentation.engines.nv_segment_ct.weights import ensure_weights
 
-from segmentation.engines.nv_segment_ct.weights import ensure_weights
-
-OUT = SERVER / "src" / "segmentation" / "labels.json"
+OUT = Path(holo.segmentation.__file__).parent / "labels.json"
 PARENTS = {
     "left kidney cyst": "left kidney",
     "right kidney cyst": "right kidney",

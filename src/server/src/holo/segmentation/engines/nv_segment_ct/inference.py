@@ -1,0 +1,179 @@
+"""Sliding-window inference: MONAI's window positions, run row by row along Z."""
+
+import logging
+import math
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+import psutil
+import torch
+import torch.nn.functional as F
+from monai.data.utils import dense_patch_slices
+from monai.inferers.utils import _get_scan_interval
+
+from holo.devices import GB, Device
+from holo.segmentation.engines.nv_segment_ct.model import EVERYTHING, VISTA3D, WINDOW, forward
+from holo.timing import StageTimer
+
+log = logging.getLogger(__name__)
+
+OVERLAP = 0.25  # the release's automatic mode (0.3 is for point clicks)
+MAX_PER_PASS = 4  # windows per forward call
+MARGIN_GB = 1.0  # free memory kept spare when choosing windows per pass
+SLAB_SLICES = 8  # Z slices per yielded slab: keeps each slab (and its mapping) small
+
+Padding = tuple[tuple[int, int], tuple[int, int], tuple[int, int]]  # (before, after) for X, Y, Z
+
+
+@dataclass(frozen=True)
+class Row:
+    """Windows that start at the same Z: run together, then the slab before the next row is final."""
+
+    z_start: int
+    windows: list[tuple[slice, slice, slice]]  # X, Y, Z slices in the padded image, in MONAI's order
+
+
+def pad(image: torch.Tensor) -> tuple[torch.Tensor, Padding]:
+    """Pad axes shorter than WINDOW up to it, as sliding_window_inference does (replicate mode).
+
+    Returns the padded image and the padding, which is removed before labels are chosen.
+    """
+    x, y, z = (_split(max(WINDOW - n, 0)) for n in image.shape[2:])
+    padding = (x, y, z)
+    if padding == ((0, 0),) * 3:
+        return image, padding
+    return F.pad(image, [*z, *y, *x], mode="replicate"), padding  # F.pad lists the last axis first
+
+
+def _split(missing: int) -> tuple[int, int]:
+    """Padding before and after: half before, the rest after (MONAI's split)."""
+    return missing // 2, missing - missing // 2
+
+
+def plan_rows(shape: tuple[int, int, int]) -> list[Row]:
+    """MONAI's windows for a padded image of this shape, grouped into rows by Z start, in Z order."""
+    interval = _get_scan_interval(shape, (WINDOW,) * 3, 3, (OVERLAP,) * 3)
+    rows: dict[int, list[tuple[slice, slice, slice]]] = {}
+    for window in dense_patch_slices(shape, (WINDOW,) * 3, interval):
+        x, y, z = (slice(int(axis.start), int(axis.stop)) for axis in window)  # MONAI gives numpy ints
+        rows.setdefault(z.start, []).append((x, y, z))
+    return [Row(z_start, windows) for z_start, windows in sorted(rows.items())]
+
+
+@dataclass(frozen=True)
+class Slab:
+    """Finished scores for a run of Z slices: no later window can change them."""
+
+    z: slice  # Z range in the unpadded image
+    scores: torch.Tensor  # [117, X, Y, dz] float32 on the device, averaged over the windows covering each voxel
+
+
+def windows_per_pass(free_gb: float | None, window_gb: float | None) -> int:
+    """How many windows fit in free memory minus MARGIN_GB, between 1 and MAX_PER_PASS; 1 when either is unknown."""
+    if not free_gb or not window_gb:
+        return 1
+    usable = free_gb - MARGIN_GB
+    windows = math.floor(usable / window_gb)
+    return min(max(1, windows), MAX_PER_PASS)
+
+
+def stream(
+    model: VISTA3D,
+    image: torch.Tensor,
+    padding: Padding,
+    rows: list[Row],
+    device: Device,
+    window_gb: float | None,
+    timer: StageTimer,
+) -> Iterator[Slab]:
+    """Run the rows in Z order on the padded image, yielding each slab as soon as it is final, padding stripped.
+
+    Keeps one row's depth of scores and window counts on the device, or in system RAM when they don't fit there
+    (same sums, slower). Each row's work is timed as "inference".
+    """
+    X, Y, Z = image.shape[2:]
+    (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
+    real_z = Z - z_before - z_after
+    where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
+    score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
+    count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
+    base = 0  # padded Z of the buffers' first slice
+    n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
+
+    xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)
+    for i, row in enumerate(rows):
+        with timer("inference"):
+            for first in range(0, len(row.windows), n):
+                batch = row.windows[first : first + n]
+                crops = torch.stack([image[0, :, x, y, z] for x, y, z in batch])  # [n, 1, 128, 128, 128]
+                coords: list[Sequence[slice]] = [(slice(0, 1), slice(None), x, y, z) for x, y, z in batch]
+                scores = forward(model, crops, coords, device)
+                for window_scores, (x, y, z) in zip(scores, batch, strict=True):
+                    in_buffer = slice(z.start - base, z.stop - base)
+                    score_buffer[:, x, y, in_buffer] += window_scores.to(where)  # fp16 on CUDA: added as float32
+                    count_buffer[x, y, in_buffer] += 1
+                del crops, scores
+            device.sync()
+
+        # Slices before the next row's start are final: hand them out a few at a time, so no copy of the whole
+        # slab is ever made (the buffer is the only large allocation).
+        end = rows[i + 1].z_start if i + 1 < len(rows) else Z
+        for first in range(base, end, SLAB_SLICES):
+            last = min(first + SLAB_SLICES, end)
+            low, high = max(first - z_before, 0), min(last - z_before, real_z)  # unpadded Z, padding dropped
+            if high <= low:
+                continue
+            with timer("inference"):
+                in_buffer = slice(low + z_before - base, high + z_before - base)
+                slab = (score_buffer[:, xs, ys, in_buffer] / count_buffer[xs, ys, in_buffer]).to(device.device)
+            yield Slab(z=slice(low, high), scores=slab)
+
+        if i + 1 < len(rows):
+            with timer("inference"):
+                _shift(score_buffer, end - base)
+                _shift(count_buffer, end - base)
+            base = end
+
+
+class ScanTooWideError(RuntimeError):
+    """The score buffer doesn't fit in this machine's memory (a very wide body)."""
+
+
+def buffer_device(buffer_gb: float, device: Device, window_gb: float | None) -> torch.device:
+    """Where the score buffer goes: the device, unless it and one window don't fit in its free memory; then system
+    RAM. On MPS it stays on the device: system RAM is the same memory, so moving it there would save nothing.
+
+    Raises ScanTooWideError when it doesn't fit in RAM (shared memory on MPS) either, instead of running out of memory.
+    """
+    free = device.free_gb()
+    where = device.device
+    if device.type != "mps" and free is not None and window_gb is not None and buffer_gb + window_gb + MARGIN_GB > free:
+        log.info("Score buffer (%.1f GB) doesn't fit in %.1f GB free on %s: kept in system RAM", buffer_gb, free, where)
+        where = torch.device("cpu")
+    if where.type in ("cpu", "mps") and buffer_gb + MARGIN_GB > (ram := _free_ram_gb(where)):
+        raise ScanTooWideError(
+            f"The scan is too wide for this machine: it needs {buffer_gb:.1f} GB of working memory, {ram:.1f} GB is free"
+        )
+    return where
+
+
+def _free_ram_gb(where: torch.device) -> float:
+    """Memory the buffer can use. On MPS, what Metal still allows this process: macOS compresses and swaps other apps'
+    memory, so the system's "available" figure (~6 GB on a 16 GB Mac with apps open) rejects scans that run fine."""
+    if where.type == "mps":
+        torch.mps.empty_cache()  # the warm-up's cached memory, ~3 GB
+        return (torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()) / GB
+    return psutil.virtual_memory().available / GB
+
+
+def _shift(buffer: torch.Tensor, done: int) -> None:
+    """Move the last WINDOW − done slices (the overlap the next row still adds to) to the front; zero the rest.
+
+    Copied in pieces no longer than `done`, front to back, so source and destination never overlap and no copy of
+    the buffer is made.
+    """
+    kept = WINDOW - done
+    for first in range(0, kept, done):
+        last = min(first + done, kept)
+        buffer[..., first:last] = buffer[..., done + first : done + last]
+    buffer[..., kept:] = 0

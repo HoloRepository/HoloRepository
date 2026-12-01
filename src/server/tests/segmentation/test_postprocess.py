@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 
-from segmentation import labels
-from segmentation.postprocess import remove_stray_pieces
+from holo.segmentation import labels
+from holo.segmentation.postprocess import remove_stray_pieces
 
 LIVER, SPLEEN, AORTA = labels.id_of("liver"), labels.id_of("spleen"), labels.id_of("aorta")
 
