@@ -309,6 +309,7 @@ internal sealed class FakeServer : HttpMessageHandler
     public string? AuthHeader;
     public int StatusPolls;
     public bool FailJob;
+    public bool NotHoloRepository;
     public byte[] Nifti = [];
     public byte[] Mesh = [];
 
@@ -318,21 +319,14 @@ internal sealed class FakeServer : HttpMessageHandler
     {
         string path = request.RequestUri!.AbsolutePath.TrimStart('/');
         Calls.Add($"{request.Method} {path}");
-        if (path is not ("token" or "signup")) AuthHeader = request.Headers.Authorization?.ToString();
+        if (request.Headers.Authorization is not null) AuthHeader = request.Headers.Authorization.ToString();
 
         switch (path)
         {
-            case "signup":
-                return Json(HttpStatusCode.Created, """{"id":"u1","username":"doctor"}""");
-            case "token":
-            {
-                string form = await request.Content!.ReadAsStringAsync(cancellationToken);
-                return form.Contains("password=wrong")
-                    ? Json(HttpStatusCode.Unauthorized, """{"detail":"Incorrect username or password"}""")
-                    : Json(HttpStatusCode.OK, """{"access_token":"abc123","token_type":"bearer"}""");
-            }
-            case "me":
-                return Json(HttpStatusCode.OK, """{"id":"u1","username":"doctor"}""");
+            case "openapi.json":
+                return Json(HttpStatusCode.OK, NotHoloRepository
+                    ? """{"openapi":"3.1.0","paths":{"/items":{}}}"""
+                    : """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{}}}""");
             case "new-job":
             {
                 var multipart = (MultipartFormDataContent)request.Content!;
@@ -373,40 +367,34 @@ public class ApiClientTests
     private static HoloRepositoryApiClient Client(FakeServer server) => new(new Uri("http://server.test/"), server);
 
     [Fact]
-    public async Task Sign_in_stores_token_and_sends_it()
+    public async Task Connection_check_accepts_only_a_holorepository_server()
     {
         var server = new FakeServer();
         using var api = Client(server);
-        Assert.False(api.IsSignedIn);
-        await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.GetRecordsAsync());
-
-        var user = await api.SignInAsync("doctor", "password1");
-        Assert.Equal("doctor", user.Username);
-        Assert.True(api.IsSignedIn);
-        Assert.Equal("Bearer abc123", server.AuthHeader);
-        Assert.Equal("doctor", (await api.SignUpAsync("doctor", "password1")).Username);
+        await api.CheckConnectionAsync();
         Assert.Equal(new Uri("http://server.test/"), api.BaseAddress);
+        Assert.Null(server.AuthHeader);
 
-        api.SignOut();
-        Assert.False(api.IsSignedIn);
+        server.NotHoloRepository = true;
+        var ex = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.CheckConnectionAsync());
+        Assert.Contains("not a HoloRepository server", ex.Message);
     }
 
     [Fact]
-    public async Task Errors_use_server_detail()
+    public async Task Requests_need_no_sign_in_and_errors_use_server_detail()
     {
-        using var api = Client(new FakeServer());
-        var ex = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.SignInAsync("doctor", "wrong"));
-        Assert.Equal(HttpStatusCode.Unauthorized, ex.Status);
-        Assert.Equal("Incorrect username or password", ex.Message);
-
-        await api.SignInAsync("doctor", "password1");
+        var server = new FakeServer();
+        using var api = Client(server);
+        Assert.Single(await api.GetRecordsAsync());
         var missing = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.DownloadFileAsync("nope"));
+        Assert.Equal(HttpStatusCode.NotFound, missing.Status);
         Assert.Equal("Not Found", missing.Message);
+        Assert.Null(server.AuthHeader);
     }
 
     [Theory]
     [InlineData("""{"detail":[{"msg":"field required"},{"msg":"too short"}]}""", HttpStatusCode.UnprocessableEntity, "field required; too short")]
-    [InlineData("not json", HttpStatusCode.Unauthorized, "Your session has expired. Please sign in again.")]
+    [InlineData("not json", HttpStatusCode.BadRequest, "The server returned an error (400).")]
     [InlineData("", HttpStatusCode.NotFound, "The server could not find that item.")]
     [InlineData("{}", HttpStatusCode.InternalServerError, "The server returned an error (500).")]
     public void Describes_fastapi_errors(string body, HttpStatusCode status, string expected)
@@ -451,7 +439,6 @@ public class RemoteSegmentationTests
     {
         var (server, series) = Setup();
         using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
-        await api.SignInAsync("doctor", "password1");
         var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
         var stages = new List<SegmentationStage>();
 
@@ -461,6 +448,7 @@ public class RemoteSegmentationTests
         Assert.Equal("ts-specialist-liver", server.LastModel);
         Assert.Equal("dicom", server.LastFileType);
         Assert.Equal(3, server.StatusPolls);
+        Assert.Null(server.AuthHeader);
         Assert.Equal("HoloRepository server", result.Source);
         var v = series.Volume;
         Assert.Equal(2, result.Labels![v.IndexOf(6, 6, 6)]);
@@ -483,7 +471,6 @@ public class RemoteSegmentationTests
         var (server, series) = Setup();
         server.FailJob = true;
         using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
-        await api.SignInAsync("doctor", "password1");
         var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));

@@ -4,8 +4,6 @@ using HoloRepository.Core.Daemon;
 using HoloRepository.Core.Segmentation;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
-using Windows.System;
 
 namespace HoloRepository.App.Pages;
 
@@ -26,87 +24,68 @@ public sealed partial class SettingsPage : Page
         EndpointBox.Text = s.DaemonEndpoint;
         ServerBox.Text = s.ServerAddress;
         DisplayNameBox.Text = s.DisplayName;
-        UsernameBox.Text = s.ServerUsername;
         TechnicalToggle.IsOn = s.ShowTechnicalDetails;
         TechnicalPanel.Visibility = _services.TechnicalVisibility;
 
         var version = typeof(App).Assembly.GetName().Version;
         VersionText.Text = $"HoloRepository for Windows {version?.ToString(3)}";
-        UpdateAccount();
+        UpdateServer();
         _loading = false;
     }
 
-    private void UpdateAccount()
+    private void UpdateServer()
     {
-        bool signedIn = _services.IsSignedIn;
-        SignInPanel.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
-        SignOutButton.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
-        AccountStatus.Severity = signedIn ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
-        AccountStatus.Title = signedIn ? $"Signed in as {_services.SignedInUser}" : "Not signed in";
-        AccountStatus.Message = signedIn ? "Find organs will use the HoloRepository server." : "Find organs will use the offline demo.";
+        bool connected = _services.IsConnected;
+        ConnectButton.Content = connected ? "Reconnect" : "Connect";
+        DisconnectButton.Visibility = connected ? Visibility.Visible : Visibility.Collapsed;
+        ServerStatus.Severity = connected ? InfoBarSeverity.Success : InfoBarSeverity.Informational;
+        ServerStatus.Title = connected ? "Connected" : "Not connected";
+        ServerStatus.Message = connected ? "Find organs will use the HoloRepository server." : "Find organs will use the offline demo.";
     }
 
-    private async Task SignInAsync(bool createAccount)
+    private async void Connect_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(UsernameBox.Text) || string.IsNullOrEmpty(PasswordBox.Password))
-        {
-            ShowAccountError("Enter your username and password.");
-            return;
-        }
-
-        SignInButton.IsEnabled = CreateAccountButton.IsEnabled = false;
-        AccountProgress.IsActive = true;
+        ConnectButton.IsEnabled = DisconnectButton.IsEnabled = false;
+        ServerProgress.IsActive = true;
         try
         {
-            await _services.SignInAsync(UsernameBox.Text.Trim(), PasswordBox.Password, createAccount);
-            PasswordBox.Password = string.Empty;
-            UpdateAccount();
+            await _services.ConnectAsync();
+            UpdateServer();
         }
         catch (HoloRepositoryApiException ex)
         {
-            ShowAccountError(ex.Message);
+            ShowServerError(ex.Message);
         }
         catch (HttpRequestException)
         {
-            ShowAccountError("Could not reach the HoloRepository server. Check that it is running, or ask IT for the address.");
+            ShowServerError("Could not reach the HoloRepository server. Check that it is running, or ask IT for the address.");
         }
         catch (TaskCanceledException)
         {
-            ShowAccountError("The HoloRepository server did not respond in time.");
+            ShowServerError("The HoloRepository server did not respond in time.");
         }
         catch (InvalidOperationException ex)
         {
-            ShowAccountError(ex.Message);
+            ShowServerError(ex.Message);
         }
         finally
         {
-            SignInButton.IsEnabled = CreateAccountButton.IsEnabled = true;
-            AccountProgress.IsActive = false;
+            ConnectButton.IsEnabled = DisconnectButton.IsEnabled = true;
+            ServerProgress.IsActive = false;
         }
     }
 
-    private void ShowAccountError(string message)
+    private void ShowServerError(string message)
     {
-        AccountStatus.Severity = InfoBarSeverity.Error;
-        AccountStatus.Title = "Could not sign in";
-        AccountStatus.Message = message;
+        ServerStatus.Severity = InfoBarSeverity.Error;
+        ServerStatus.Title = "Could not connect";
+        ServerStatus.Message = message;
     }
 
-    private async void SignIn_Click(object sender, RoutedEventArgs e) => await SignInAsync(createAccount: false);
-
-    private async void CreateAccount_Click(object sender, RoutedEventArgs e) => await SignInAsync(createAccount: true);
-
-    private async void PasswordBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void Disconnect_Click(object sender, RoutedEventArgs e)
     {
-        if (e.Key != VirtualKey.Enter) return;
-        e.Handled = true;
-        await SignInAsync(createAccount: false);
-    }
-
-    private void SignOut_Click(object sender, RoutedEventArgs e)
-    {
-        _services.SignOut();
-        UpdateAccount();
+        _services.Disconnect();
+        UpdateServer();
     }
 
     private void TechnicalToggle_Toggled(object sender, RoutedEventArgs e)

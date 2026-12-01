@@ -622,11 +622,11 @@ public sealed partial class ViewerPage : Page
         {
             IsOpen = true,
             IsClosable = false,
-            Severity = _services.IsSignedIn ? InfoBarSeverity.Informational : InfoBarSeverity.Warning,
-            Title = _services.IsSignedIn ? "HoloRepository server" : "Offline demo",
-            Message = _services.IsSignedIn
+            Severity = _services.IsConnected ? InfoBarSeverity.Informational : InfoBarSeverity.Warning,
+            Title = _services.IsConnected ? "HoloRepository server" : "Offline demo",
+            Message = _services.IsConnected
                 ? "The scan is sent to your hospital's HoloRepository server for analysis. Results come back to this computer."
-                : "You are not signed in to the HoloRepository server, so a simple offline demo will be used instead of the hospital's models. Sign in under Settings.",
+                : "You are not connected to the HoloRepository server, so a simple offline demo will be used instead of the hospital's models. Connect under Settings.",
         };
 
         var dialog = new ContentDialog

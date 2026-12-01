@@ -13,7 +13,7 @@ Prototype of the **HoloRepository 2027** Windows client: a native WinUI 3 applic
 | Native Windows client | WinUI 3 (Windows App SDK 1.7), Mica, dark "reading room" and light themes, pop-out viewer windows, full-screen viewports, MSIX packaging | FR-01 |
 | Study ingestion | Opens DICOM from folders (including DICOMDIR layouts), individual files, `.zip` archives, drag and drop, or the command line. See [DICOM support](#dicom-support). Also includes a synthetic chest CT, and NIfTI images can be read and re-oriented | FR-03 |
 | Viewing | Axial / coronal / sagittal MPR with tissue presets, crosshair sync and a 3D view: CPU volume compositing or MIP, or GPU volume rendering with organ surfaces via the bundled [NiiVue](https://github.com/niivue/niivue) viewer. Any of the four views can be made full screen | FR-02, FR-04 |
-| Finding organs | *Find organs* sends the scan to the HoloRepository server with the chosen model (`nv-segment-ct`, kidney, liver, head and neck), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes and show/hide. An offline demo is used when not signed in | FR-10 |
+| Finding organs | *Find organs* sends the scan to the HoloRepository server with the chosen model (`nv-segment-ct`, kidney, liver, head and neck), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes and show/hide. An offline demo is used until you connect to the server | FR-10 |
 | Spatial markup | Pins, measurements (mm) and notes stored in patient coordinates, shown on every plane and in 3D | FR-06 |
 | Consultation | Webex integration point with simulated participants, viewport and markup sync, and consultation capture (ClinicAVT stand-in) | FR-05, FR-06 |
 | Clinical notes | Structured MDT note plus a plain-language patient summary with a measured reading age (target ≤ 9), SNOMED CT grounding, NICE guideline links, and Markdown export | FR-07, FR-09 |
@@ -44,12 +44,12 @@ Simulated or not yet implemented: GPU kernels (CUDA, OpenVINO/oneAPI), the Webex
 
 The client talks to the HoloRepository FastAPI server in [`src/server`](../../server) (developed on the `server-init` branch) using its API contract v0.1.0:
 
-1. **Settings › HoloRepository account**: sign in (`POST /token`) or create an account (`POST /signup`).
+1. **Settings › HoloRepository server › Connect**: checks that a HoloRepository server answers at the configured address (`GET /openapi.json`). The server has no accounts, so there is nothing to sign in to.
 2. **Viewer › Find organs**: the series is zipped as DICOM (the original folder when there is one) and uploaded with the chosen model (`POST /new-job`).
 3. The app polls `GET /job-status` until the job is `done`, finds the new record with `GET /records`, and downloads its `nifti_segmented` and `mz3` files (`GET /files/{id}`).
 4. The label map is resampled onto the open series through patient coordinates, and the `.mz3` mesh is converted from RAS (NiiVue convention) into the series' space.
 
-The server address is under **Settings › Advanced** (default `http://127.0.0.1:8000/`). Without a sign-in, *Find organs* uses an offline demo based on simple CT thresholds. It is clearly labelled as a demo and is not a trained model.
+The server address is under **Settings › Advanced** (default `http://127.0.0.1:8000/`). Until you connect, *Find organs* uses an offline demo based on simple CT thresholds. It is clearly labelled as a demo and is not a trained model.
 
 ## Getting started
 
@@ -144,5 +144,5 @@ The app writes the scan and its organ label map as NIfTI and the organ surfaces 
 ## Privacy
 
 - Scans and transcripts are processed on this computer. A scan leaves the machine only when a signed-in user chooses *Find organs*; it is then sent to the configured HoloRepository server.
-- The app has no telemetry. Settings live in `%LOCALAPPDATA%\HoloRepository\settings.json` (passwords are never stored), and unexpected errors are logged to `%LOCALAPPDATA%\HoloRepository\logs\app.log`.
+- The app has no telemetry. Settings live in `%LOCALAPPDATA%\HoloRepository\settings.json`, and unexpected errors are logged to `%LOCALAPPDATA%\HoloRepository\logs\app.log`.
 - The SNOMED CT table is a small illustrative subset. Verify codes in the [NHS SNOMED CT browser](https://termbrowser.nhs.uk/) before relying on them.

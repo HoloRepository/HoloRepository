@@ -22,6 +22,11 @@ public sealed class AppServices
     {
         Settings = AppSettings.Load();
         Daemon = new InProcessDaemonClient { PreferredBackend = Settings.Backend };
+        if (Settings.UseServer)
+        {
+            // Reconnect without waiting on the network; if the server is down, Find organs says so.
+            try { _api = CreateApi(); } catch (InvalidOperationException) { Settings.UseServer = false; }
+        }
         Hub.AnnotationReceived += (_, annotation) => Annotations.Add(annotation);
     }
 
@@ -45,7 +50,7 @@ public sealed class AppServices
 
     public event EventHandler<string>? SegmentationChanged;
 
-    public event EventHandler? AccountChanged;
+    public event EventHandler? ServerChanged;
 
     public string? CurrentSeriesId
     {
@@ -78,33 +83,39 @@ public sealed class AppServices
 
     // ---- HoloRepository server ----------------------------------------------------------------
 
-    public bool IsSignedIn => _api?.IsSignedIn == true;
+    public bool IsConnected => _api is not null;
 
-    public string? SignedInUser { get; private set; }
-
-    public async Task SignInAsync(string username, string password, bool createAccount)
+    /// <summary>Checks the server at <see cref="AppSettings.ServerAddress"/> answers, then uses it for Find organs.</summary>
+    public async Task ConnectAsync()
     {
         var api = CreateApi();
-        if (createAccount) await api.SignUpAsync(username, password);
-        var user = await api.SignInAsync(username, password);
+        try
+        {
+            await api.CheckConnectionAsync();
+        }
+        catch
+        {
+            api.Dispose();
+            throw;
+        }
         _api?.Dispose();
         _api = api;
-        SignedInUser = user.Username;
-        Settings.ServerUsername = user.Username;
+        Settings.UseServer = true;
         Settings.Save();
-        AccountChanged?.Invoke(this, EventArgs.Empty);
+        ServerChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public void SignOut()
+    public void Disconnect()
     {
         _api?.Dispose();
         _api = null;
-        SignedInUser = null;
-        AccountChanged?.Invoke(this, EventArgs.Empty);
+        Settings.UseServer = false;
+        Settings.Save();
+        ServerChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>The server when signed in, otherwise the offline demo.</summary>
-    public ISegmentationService Segmentation => _api is { IsSignedIn: true } api
+    /// <summary>The server when connected, otherwise the offline demo.</summary>
+    public ISegmentationService Segmentation => _api is { } api
         ? new RemoteSegmentationService(api)
         : _demoSegmentation;
 

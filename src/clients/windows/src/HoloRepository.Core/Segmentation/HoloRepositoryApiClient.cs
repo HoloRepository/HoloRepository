@@ -24,10 +24,6 @@ public enum ApiJobState
     Error,
 }
 
-public sealed record ApiUser(string Id, string Username);
-
-public sealed record ApiToken(string AccessToken, string TokenType = "bearer");
-
 public sealed record ApiJob(string Id);
 
 public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null);
@@ -42,8 +38,8 @@ public sealed class HoloRepositoryApiException(HttpStatusCode status, string mes
 }
 
 /// <summary>
-/// Typed client for the HoloRepository server (FastAPI). Workflow: sign in, upload a zipped DICOM folder
-/// or a NIfTI file with a model, poll the job, then download the record's files.
+/// Typed client for the HoloRepository server (FastAPI). Workflow: upload a zipped DICOM folder or a NIfTI file
+/// with a model, poll the job, then download the record's files. The server has no accounts.
 /// </summary>
 public sealed class HoloRepositoryApiClient : IDisposable
 {
@@ -72,37 +68,24 @@ public sealed class HoloRepositoryApiClient : IDisposable
 
     public Uri? BaseAddress => _http.BaseAddress;
 
-    public string? AccessToken { get; set; }
-
-    public bool IsSignedIn => !string.IsNullOrEmpty(AccessToken);
-
-    public async Task<ApiUser> SignUpAsync(string username, string password, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Checks that a HoloRepository server answers at <see cref="BaseAddress"/>. The contract has no health route,
+    /// so this asks for the API description FastAPI always serves and checks it is the HoloRepository API.
+    /// </summary>
+    public async Task CheckConnectionAsync(CancellationToken cancellationToken = default)
     {
-        using var content = new FormUrlEncodedContent(new Dictionary<string, string> { ["username"] = username, ["password"] = password });
-        using var response = await _http.PostAsync("signup", content, cancellationToken).ConfigureAwait(false);
-        return await ReadAsync<ApiUser>(response, cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task<ApiUser> SignInAsync(string username, string password, CancellationToken cancellationToken = default)
-    {
-        using var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        using var response = await SendAsync(HttpMethod.Get, "openapi.json", null, cancellationToken).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            ["grant_type"] = "password",
-            ["username"] = username,
-            ["password"] = password,
-        });
-        using var response = await _http.PostAsync("token", content, cancellationToken).ConfigureAwait(false);
-        var token = await ReadAsync<ApiToken>(response, cancellationToken).ConfigureAwait(false);
-        AccessToken = token.AccessToken;
-        return await GetMeAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    public void SignOut() => AccessToken = null;
-
-    public async Task<ApiUser> GetMeAsync(CancellationToken cancellationToken = default)
-    {
-        using var response = await SendAsync(HttpMethod.Get, "me", null, cancellationToken).ConfigureAwait(false);
-        return await ReadAsync<ApiUser>(response, cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("paths", out var paths) && paths.TryGetProperty("/new-job", out _)) return;
+        }
+        catch (JsonException)
+        {
+        }
+        throw new HoloRepositoryApiException(response.StatusCode, "That address answered, but it is not a HoloRepository server.");
     }
 
     public async Task<ApiJob> CreateJobAsync(Stream file, string fileName, ApiFileType fileType, string model,
@@ -149,9 +132,7 @@ public sealed class HoloRepositoryApiClient : IDisposable
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content, CancellationToken cancellationToken)
     {
-        if (!IsSignedIn) throw new HoloRepositoryApiException(HttpStatusCode.Unauthorized, "Sign in to the HoloRepository server first.");
         using var request = new HttpRequestMessage(method, path) { Content = content };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", AccessToken);
         return await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
     }
 
@@ -194,7 +175,6 @@ public sealed class HoloRepositoryApiClient : IDisposable
 
         return status switch
         {
-            HttpStatusCode.Unauthorized => "Your session has expired. Please sign in again.",
             HttpStatusCode.NotFound => "The server could not find that item.",
             _ => $"The server returned an error ({(int)status}).",
         };

@@ -46,7 +46,7 @@ flowchart LR
     Daemon -.implemented by.-> InProc --> Imaging
     Hub -.implemented by.-> Loopback
     NoteGen -.implemented by.-> Template --> Terms
-    Seg -.signed in.-> Remote --> Models
+    Seg -.connected.-> Remote --> Models
     Seg -.offline.-> Demo --> Imaging
     Daemon -.future.-> RealDaemon
     Hub -.future.-> Webex

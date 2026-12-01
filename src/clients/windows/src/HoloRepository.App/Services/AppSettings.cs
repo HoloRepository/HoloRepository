@@ -31,7 +31,8 @@ public sealed class AppSettings
     /// <summary>Base address of the HoloRepository server (FastAPI).</summary>
     public string ServerAddress { get; set; } = "http://127.0.0.1:8000/";
 
-    public string ServerUsername { get; set; } = string.Empty;
+    /// <summary>Whether Find organs uses the server (true) or the offline demo; set by Connect and Disconnect.</summary>
+    public bool UseServer { get; set; }
 
     public static AppSettings Load()
     {
