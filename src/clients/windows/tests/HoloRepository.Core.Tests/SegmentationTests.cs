@@ -617,3 +617,95 @@ internal sealed class SyncProgress<T>(Action<T> report) : IProgress<T>
 {
     public void Report(T value) => report(value);
 }
+
+public class ServerMeshSplitterTests
+{
+    private static (Volume Volume, byte[] Labels) Phantom()
+    {
+        var v = new Volume(40, 40, 40, new VoxelSpacing(0.8, 0.8, 2.0));
+        var labels = new byte[v.Voxels.Length];
+        void Box(byte label, int x0, int x1, int y0, int y1, int z0, int z1)
+        {
+            for (int z = z0; z < z1; z++)
+            for (int y = y0; y < y1; y++)
+            for (int x = x0; x < x1; x++)
+                labels[v.IndexOf(x, y, z)] = label;
+        }
+        Box(3, 4, 20, 4, 20, 4, 20);     // a "kidney"...
+        Box(9, 9, 15, 9, 15, 9, 15);     // ...with a "cyst" inside it (higher id, as on the server)
+        Box(5, 26, 34, 4, 12, 4, 12);    // a separate organ
+        Box(7, 26, 32, 20, 26, 20, 26);  // an organ in two pieces
+        Box(7, 26, 32, 30, 36, 30, 36);
+        return (v, labels);
+    }
+
+    /// <summary>The server's layout: one mesh per label, appended in increasing label order.</summary>
+    private static (SurfaceMesh Combined, Dictionary<byte, SurfaceMesh> Parts) ServerStyleMesh(Volume v, byte[] labels)
+    {
+        var parts = new Dictionary<byte, SurfaceMesh>();
+        foreach (byte label in new byte[] { 3, 5, 7, 9 })
+            parts[label] = SurfaceExtractor.Extract(v, labels, label, step: 1)!;
+        var vertices = new List<float>();
+        var indices = new List<int>();
+        foreach (var mesh in parts.Values)
+        {
+            int offset = vertices.Count / 3;
+            vertices.AddRange(mesh.Vertices);
+            indices.AddRange(mesh.Indices.Select(i => i + offset));
+        }
+        return (new SurfaceMesh(vertices.ToArray(), indices.ToArray()), parts);
+    }
+
+    [Fact]
+    public void Splits_the_combined_mesh_back_into_each_label()
+    {
+        var (v, labels) = Phantom();
+        var (combined, parts) = ServerStyleMesh(v, labels);
+
+        var split = ServerMeshSplitter.SplitByLabel(combined, v, labels);
+
+        Assert.Equal(new byte[] { 3, 5, 7, 9 }, split.Keys.Order());
+        foreach (var (label, mesh) in parts)
+        {
+            Assert.Equal(mesh.VertexCount, split[label].VertexCount);
+            Assert.Equal(mesh.TriangleCount, split[label].TriangleCount);
+            Assert.Equal(mesh.Vertices, split[label].Vertices);
+        }
+    }
+
+    [Fact]
+    public void Finds_blocks_no_triangle_crosses()
+    {
+        var mesh = new SurfaceMesh(new float[18], [0, 1, 2, 2, 1, 0, 3, 5, 4]);
+        var blocks = ServerMeshSplitter.FindBlocks(mesh);
+        Assert.Equal([(0, 2), (3, 5)], blocks.Select(b => (b.First, b.Last)));
+        Assert.Equal([0, 1], blocks[0].Triangles);
+    }
+
+    [Fact]
+    public void Keeps_labels_in_increasing_order_along_the_blocks()
+    {
+        // Block 1 looks more like label 0 than label 1, but it comes after a block of label 1, so it must be 1 or 2.
+        int[][] votes = [[0, 10, 0], [6, 5, 0], [0, 0, 9], [0, 0, 0]];
+        Assert.Equal([1, 1, 2, -1], ServerMeshSplitter.AssignInOrder(votes, 3));
+    }
+
+    [Fact]
+    public async Task Remote_results_use_the_server_mesh_per_structure()
+    {
+        var series = PhantomGenerator.CreateChestSeries(40, 40, 40);
+        var v = series.Volume;
+        // The phantom label map, copied voxel for voxel onto the series' grid.
+        var labels = new byte[v.Voxels.Length];
+        var (pv, plabels) = Phantom();
+        for (int z = 0; z < 40; z++) for (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++)
+            labels[v.IndexOf(x, y, z)] = plabels[pv.IndexOf(x, y, z)];
+        var mesh = ServerStyleMesh(v, labels).Combined;
+
+        var structures = RemoteSegmentationService.BuildStructures(v, labels, mesh);
+
+        Assert.Equal([3, 5, 7, 9], structures.Select(s => (int)s.Label));
+        Assert.Equal(mesh.TriangleCount, structures.Sum(s => s.Mesh!.TriangleCount));
+        Assert.Equal("Right kidney", structures.Single(s => s.Label == 5).Name);
+    }
+}

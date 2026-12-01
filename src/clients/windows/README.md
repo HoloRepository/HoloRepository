@@ -46,7 +46,7 @@ The client talks to the HoloRepository FastAPI server in [`src/server`](../../se
 
 1. **Settings › HoloRepository server › Connect**: checks that a HoloRepository server answers at the configured address (`GET /openapi.json`). The server has no accounts, so there is nothing to sign in to.
 2. **Viewer › Find organs**: the series is zipped as DICOM (the original folder when there is one) and uploaded with the model and any ticked add-ons, one `addons` field each (`POST /new-job`). A file the server can't read (400) or a scan too large for it (413) is reported in plain words.
-3. The app polls `GET /job-status` until the job is `done`, finds the new record with `GET /records`, and downloads its `nifti_segmented` file and the `coloured` `mz3` mesh (`GET /files/{id}`). Organ names come from the server's label table, bundled in the app as `ServerLabels.json`.
+3. The app polls `GET /job-status` until the job is `done`, finds the new record with `GET /records`, and downloads its `nifti_segmented` file and the `coloured` `mz3` mesh (`GET /files/{id}`). Organ names come from the server's label table, bundled in the app as `ServerLabels.json`. The server's mesh holds every organ in one file; the app splits it back into one surface per organ (`ServerMeshSplitter`), so organs can be shown and hidden one by one without meshing the scan again on this computer.
 4. The label map is resampled onto the open series through patient coordinates, and the `.mz3` mesh is converted from RAS (NiiVue convention) into the series' space.
 
 The server address is under **Settings › Advanced** (default `http://127.0.0.1:8000/`). Until you connect, *Find organs* uses an offline demo based on simple CT thresholds. It is clearly labelled as a demo and is not a trained model.

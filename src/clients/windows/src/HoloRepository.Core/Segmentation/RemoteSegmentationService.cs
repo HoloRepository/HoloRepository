@@ -160,10 +160,11 @@ public sealed class RemoteSegmentationService : ISegmentationService
     {
         if (labels is not null)
         {
-            var structures = SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label));
-            if (structures.Count == 1 && serverMesh is not null)
-                return [structures[0] with { Mesh = serverMesh }];
-            return structures;
+            // Use the server's surfaces, split per label, instead of meshing every label again here (slow on a
+            // full-size scan). Labels the server mesh has no surface for are meshed locally.
+            var serverMeshes = serverMesh is null ? null : ServerMeshSplitter.SplitByLabel(serverMesh, volume, labels);
+            return SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label),
+                meshOf: serverMeshes is null ? null : label => serverMeshes.GetValueOrDefault(label));
         }
 
         if (serverMesh is not null)

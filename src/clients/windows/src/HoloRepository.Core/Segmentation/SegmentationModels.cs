@@ -76,7 +76,8 @@ public sealed class SegmentationResult
     /// Builds structures (counts, volumes, colours and surfaces) for every label present in <paramref name="labels"/>.
     /// </summary>
     public static IReadOnlyList<SegmentedStructure> DescribeLabels(Volume volume, byte[] labels,
-        Func<byte, string>? nameOf = null, Func<byte, string, Rgba>? colourOf = null, int meshStep = 2)
+        Func<byte, string>? nameOf = null, Func<byte, string, Rgba>? colourOf = null, int meshStep = 2,
+        Func<byte, SurfaceMesh?>? meshOf = null)
     {
         var counts = new int[256];
         foreach (byte l in labels) counts[l]++;
@@ -88,8 +89,9 @@ public sealed class SegmentationResult
             byte label = (byte)l;
             string name = nameOf?.Invoke(label) ?? $"Structure {l}";
             var colour = colourOf?.Invoke(label, name) ?? LabelPalette.ColourFor(label, name);
-            // Small structures (e.g. lesions) get full-resolution surfaces; large organs are meshed at half resolution.
-            var mesh = SurfaceExtractor.Extract(volume, labels, label, counts[l] < 20000 ? 1 : meshStep);
+            // A ready-made surface (the server's) when there is one. Otherwise small structures (e.g. lesions) get
+            // full-resolution surfaces and large organs are meshed at half resolution.
+            var mesh = meshOf?.Invoke(label) ?? SurfaceExtractor.Extract(volume, labels, label, counts[l] < 20000 ? 1 : meshStep);
             structures.Add(new SegmentedStructure(label, name, colour, counts[l], counts[l] * voxelMl, mesh));
         }
         return structures;
