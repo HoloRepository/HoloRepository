@@ -51,7 +51,7 @@ The client talks to the HoloRepository FastAPI server in [`src/server`](../../se
 
 The server address is under **Settings › Advanced** (default `http://127.0.0.1:8000/`). Until you connect, *Find organs* uses an offline demo based on simple CT thresholds. It is clearly labelled as a demo and is not a trained model.
 
-**Server on this computer:** set **Settings › Advanced › Server folder on this computer** to the server's folder (`src/server` in a HoloRepository checkout, set up once with `uv sync`, plus `--extra cuda` or `--extra xpu` for a GPU). The app then starts the server itself, hidden, when it needs it (on launch when connected, on **Connect**, and before *Find organs*), and stops it when the app closes. It runs `uv run --no-sync fastapi run src/holo/main.py`, so the installed packages (including a GPU build of PyTorch) are used as they are; the server's console output goes to `%LOCALAPPDATA%\HoloRepository\logs\server-console.log`. A server that was already running is used and left running.
+**Server on this computer:** set **Settings › Advanced › Server folder on this computer** to the server's folder (`src/server` in a HoloRepository checkout, set up once with `uv sync`, plus `--extra cuda` or `--extra xpu` for a GPU). **Settings › Start server** then starts it in the background (no terminal or window) and connects to it; **Stop server** stops it, and so does closing the app. It is never started automatically. It runs `uv run --no-sync fastapi run src/holo/main.py`, so the installed packages (including a GPU build of PyTorch) are used as they are; the server's console output goes to `%LOCALAPPDATA%\HoloRepository\logs\server-console.log`. A server started some other way is used and left running.
 
 ## Getting started
 

@@ -109,7 +109,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
             $"The server did not accept the request, so this app may need updating. {e.Message}",
         HoloRepositoryApiException e => e.Message,
         HttpRequestException =>
-            "Could not reach the HoloRepository server. Check that it is running, or switch to the offline demo under Settings.",
+            "Could not reach the HoloRepository server. Start it under Settings (Start server), check that it is running, or switch to the offline demo there.",
         TimeoutException or TaskCanceledException => "The HoloRepository server did not respond in time. Please try again later.",
         _ => error.Message,
     };

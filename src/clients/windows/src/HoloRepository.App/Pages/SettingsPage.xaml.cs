@@ -31,7 +31,61 @@ public sealed partial class SettingsPage : Page
         var version = typeof(App).Assembly.GetName().Version;
         VersionText.Text = $"HoloRepository for Windows {version?.ToString(3)}";
         UpdateServer();
+        _ = UpdateLocalServerAsync();
         _loading = false;
+    }
+
+    // ---- Server on this computer: Start server / Stop server --------------------------------------
+
+    /// <summary>Shows whether the server on this computer is running and which of Start / Stop apply.</summary>
+    private async Task UpdateLocalServerAsync()
+    {
+        var server = _services.Server;
+        if (server.WhyNotStartable is { } reason)
+        {
+            LocalServerText.Text = $"The server cannot be started from here: {reason}. The folder is under Advanced (turn on Show technical details).";
+            StartServerButton.IsEnabled = StopServerButton.IsEnabled = false;
+            return;
+        }
+        bool running = await server.IsRunningAsync();
+        LocalServerText.Text = running
+            ? server.IsStartedByApp
+                ? "Running (started here). It stops when you press Stop server or close the app."
+                : "Running (started outside this app)."
+            : "Not running. Start server starts it in the background (it is ready in about a minute) and connects to it.";
+        StartServerButton.IsEnabled = !running;
+        StopServerButton.IsEnabled = server.IsStartedByApp;
+    }
+
+    private async void StartServer_Click(object sender, RoutedEventArgs e)
+    {
+        StartServerButton.IsEnabled = StopServerButton.IsEnabled = false;
+        LocalServerProgress.IsActive = true;
+        LocalServerText.Text = "Starting the server… This can take up to a minute.";
+        try
+        {
+            await _services.Server.StartAsync();
+            await _services.ConnectAsync(); // use it for Find organs straight away
+            UpdateServer();
+            await UpdateLocalServerAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or HttpRequestException or HoloRepositoryApiException)
+        {
+            LocalServerText.Text = $"Could not start the server: {ex.Message}";
+            StartServerButton.IsEnabled = true;
+            StopServerButton.IsEnabled = _services.Server.IsStartedByApp;
+        }
+        finally
+        {
+            LocalServerProgress.IsActive = false;
+        }
+    }
+
+    private async void StopServer_Click(object sender, RoutedEventArgs e)
+    {
+        _services.Server.Stop();
+        await Task.Delay(500);
+        await UpdateLocalServerAsync();
     }
 
     private void UpdateServer()
@@ -48,20 +102,10 @@ public sealed partial class SettingsPage : Page
     {
         ConnectButton.IsEnabled = DisconnectButton.IsEnabled = false;
         ServerProgress.IsActive = true;
-        if (_services.Server.CanStart)
-        {
-            ServerStatus.Severity = InfoBarSeverity.Informational;
-            ServerStatus.Title = "Connecting";
-            ServerStatus.Message = "Starting the HoloRepository server on this computer if it is not running. This can take up to a minute.";
-        }
         try
         {
             await _services.ConnectAsync();
             UpdateServer();
-        }
-        catch (TimeoutException ex)
-        {
-            ShowServerError(ex.Message);
         }
         catch (HoloRepositoryApiException ex)
         {
@@ -69,7 +113,9 @@ public sealed partial class SettingsPage : Page
         }
         catch (HttpRequestException)
         {
-            ShowServerError("Could not reach the HoloRepository server. Check that it is running, or ask IT for the address.");
+            ShowServerError(_services.Server.CanStart
+                ? "Could not reach the HoloRepository server. Start it below with Start server."
+                : "Could not reach the HoloRepository server. Check that it is running, or ask IT for the address.");
         }
         catch (TaskCanceledException)
         {
@@ -133,6 +179,7 @@ public sealed partial class SettingsPage : Page
         if (string.IsNullOrWhiteSpace(ServerBox.Text)) return;
         _services.Settings.ServerAddress = ServerBox.Text.Trim();
         _services.Settings.Save();
+        _ = UpdateLocalServerAsync();
     }
 
     private void ServerFolder_LostFocus(object sender, RoutedEventArgs e)
@@ -141,8 +188,9 @@ public sealed partial class SettingsPage : Page
         _services.Settings.ServerFolder = folder;
         _services.Settings.Save();
         ServerFolderNote.Text = folder.Length == 0 || LocalServer.IsServerFolder(folder)
-            ? "With the server's folder (src/server in a HoloRepository checkout) and an address on this computer, the app starts the server itself when needed and stops it when the app closes."
+            ? "The server's folder (src/server in a HoloRepository checkout). With it and an address on this computer, Start server above starts it in the background; it stops with Stop server or when the app closes."
             : "That folder does not hold the HoloRepository server (it needs pyproject.toml and src\\holo\\main.py).";
+        _ = UpdateLocalServerAsync();
     }
 
     private void DisplayName_LostFocus(object sender, RoutedEventArgs e)

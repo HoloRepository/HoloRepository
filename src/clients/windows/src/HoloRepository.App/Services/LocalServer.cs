@@ -4,10 +4,10 @@ using System.Net.Http;
 namespace HoloRepository.App.Services;
 
 /// <summary>
-/// Starts the HoloRepository server on this computer when the app needs it and it is not already running, so nobody
-/// has to start it from a terminal. Only for a server address on this computer (localhost) and a server folder set
-/// under Settings › Advanced. The server runs hidden; its output goes to logs\server-console.log. A server the app
-/// started is stopped when the app closes (it holds a lot of GPU memory); one started elsewhere is left alone.
+/// Starts and stops the HoloRepository server on this computer from the Settings page (Start server / Stop server), so
+/// nobody has to start it from a terminal. Only for a server address on this computer (localhost) and a server folder
+/// set under Settings › Advanced. The server runs hidden; its output goes to logs\server-console.log. A server the
+/// app started is stopped when the app closes (it holds a lot of GPU memory); one started elsewhere is left alone.
 /// </summary>
 public sealed class LocalServer
 {
@@ -23,30 +23,43 @@ public sealed class LocalServer
     public LocalServer(AppSettings settings) => _settings = settings;
 
     /// <summary>Whether the app can start the server itself: a local address and a folder that holds the server.</summary>
-    public bool CanStart => IsLocal(Address) && IsServerFolder(_settings.ServerFolder);
+    public bool CanStart => WhyNotStartable is null;
+
+    /// <summary>Why the app cannot start the server itself, in words for the user; null when it can.</summary>
+    public string? WhyNotStartable =>
+        Address is not { } address ? "the server address is not valid"
+        : !IsLocal(address) ? "the server address is not on this computer"
+        : string.IsNullOrWhiteSpace(_settings.ServerFolder) ? "no server folder is set under Settings › Advanced"
+        : !IsServerFolder(_settings.ServerFolder) ? $"{_settings.ServerFolder} does not hold the HoloRepository server"
+        : null;
 
     /// <summary>True while a server the app started is running.</summary>
     public bool IsStartedByApp => _process is { HasExited: false };
 
     private Uri? Address => Uri.TryCreate(_settings.ServerAddress.Trim().TrimEnd('/') + "/", UriKind.Absolute, out var uri) ? uri : null;
 
+    /// <summary>Whether a server answers at the configured address now.</summary>
+    public async Task<bool> IsRunningAsync(CancellationToken cancellationToken = default) =>
+        Address is { } address && await AnswersAsync(address, cancellationToken);
+
     /// <summary>
-    /// Makes sure a server answers at the configured address, starting it hidden when possible. Returns true when one
-    /// answers (it may still be loading its models: jobs sent meanwhile wait in its queue).
+    /// Starts the server hidden unless one already answers, and waits until it answers (it may still be loading its
+    /// models: jobs sent meanwhile wait in its queue). Throws with the reason when it cannot be started here.
     /// </summary>
-    public async Task<bool> EnsureRunningAsync(IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+    public async Task StartAsync(CancellationToken cancellationToken = default)
     {
-        if (Address is not { } address) return false;
-        if (await AnswersAsync(address, cancellationToken)) return true;
-        if (!CanStart) return false;
+        if (WhyNotStartable is { } reason)
+            throw new InvalidOperationException($"The server cannot be started from here: {reason}.");
+        var address = Address!;
+        if (await AnswersAsync(address, cancellationToken)) return;
 
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (await AnswersAsync(address, cancellationToken)) return true;
+            if (await AnswersAsync(address, cancellationToken)) return;
             if (!IsStartedByApp)
             {
-                progress?.Report("Starting the HoloRepository server…");
+                Log($"Starting the server in {_settings.ServerFolder} for {address}");
                 Start(address);
             }
 
@@ -57,7 +70,7 @@ public sealed class LocalServer
                 if (_process is { HasExited: true })
                     throw new InvalidOperationException(
                         $"The HoloRepository server stopped while starting. Details are in {ConsoleLogPath}.");
-                if (await AnswersAsync(address, cancellationToken)) return true;
+                if (await AnswersAsync(address, cancellationToken)) return;
             }
             throw new TimeoutException("The HoloRepository server did not start in time.");
         }
@@ -143,6 +156,22 @@ public sealed class LocalServer
         catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
+        }
+    }
+
+    /// <summary>Notes what the launcher decided in the app's log (logs\app.log), to explain a server that did not start.</summary>
+    private static void Log(string message)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(App.LogPath)!);
+            File.AppendAllText(App.LogPath, $"{DateTimeOffset.Now:O} [server] {message}{Environment.NewLine}");
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 
