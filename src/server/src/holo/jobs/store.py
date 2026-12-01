@@ -22,6 +22,7 @@ FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
     "ct": ("ct.nii", FileType.nifti, None),
     "labels": ("labels.nii", FileType.nifti_segmented, None),
     "mesh-coloured": ("mesh-coloured.mz3", FileType.mz3, MeshStyle.coloured),
+    "mesh-textured": ("mesh-textured.mz3", FileType.mz3, MeshStyle.textured),
 }
 
 

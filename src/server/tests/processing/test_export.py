@@ -8,10 +8,10 @@ from nibabel.affines import apply_affine
 from holo.models import MeshStyle
 from holo.processing.export import export_mesh_variants
 from holo.processing.meshing import mesh_labels
-from holo.processing.texturing import TISSUES, Tissue
+from holo.processing.texturing import TISSUE_INDEX, TISSUES, Tissue
 from holo.segmentation import labels
 
-LIVER, HEART = labels.id_of("liver"), labels.id_of("heart")
+LIVER, BLADDER = labels.id_of("liver"), labels.id_of("bladder")
 
 
 def read_mz3(path):
@@ -27,23 +27,45 @@ def read_mz3(path):
     return faces, vertices, rgba
 
 
-def test_coloured_mz3_has_each_label_in_its_tissue_colour_in_world_mm(tmp_path):
+def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_world_mm(tmp_path):
     array = np.zeros((30, 30, 30), np.uint16)
     array[2:8, 2:8, 2:8] = LIVER
-    array[15:25, 15:25, 15:25] = HEART
+    array[15:25, 15:25, 15:25] = BLADDER
     affine = np.diag([2.0, 1.0, 0.5, 1.0])
     affine[:3, 3] = [-30, 10, 0]
 
     written = export_mesh_variants(mesh_labels(array, affine), tmp_path)
 
-    assert list(written) == [MeshStyle.coloured]
+    assert list(written) == [MeshStyle.coloured, MeshStyle.textured]
     faces, vertices, rgba = read_mz3(written[MeshStyle.coloured])
     assert faces.max() == len(vertices) - 1
-    colours = {tuple(c[:3]) for c in rgba}
-    assert colours == {TISSUES[Tissue.liver].colour, TISSUES[Tissue.other].colour}
-    # the heart block spans voxels 15..24 (± the half-voxel surface) along x: (14.5 .. 24.5) * 2 mm - 30
-    heart = vertices[(rgba[:, :3] == TISSUES[Tissue.other].colour).all(1)]
-    assert np.allclose([heart[:, 0].min(), heart[:, 0].max()], [-1, 19], atol=1)
+    liver_colour, bladder_colour = TISSUES[Tissue.liver].colour, TISSUES[Tissue.bladder].colour
+    assert {tuple(c[:3]) for c in rgba} == {liver_colour, bladder_colour}
+    # the bladder block spans voxels 15..24 (± the half-voxel surface) along x: (14.5 .. 24.5) * 2 mm - 30
+    is_bladder = (rgba[:, :3] == bladder_colour).all(axis=1)
+    assert np.allclose([vertices[is_bladder, 0].min(), vertices[is_bladder, 0].max()], [-1, 19], atol=1)
+
+    # Textured: the same mesh (a viewer switches styles without the camera moving), each vertex carrying its tissue's
+    # texture layer in green and its light in red (full, or darker in creases).
+    t_faces, t_vertices, t_rgba = read_mz3(written[MeshStyle.textured])
+    assert np.array_equal(t_faces, faces) and np.array_equal(t_vertices, vertices)
+    assert set(t_rgba[~is_bladder, 1]) == {TISSUE_INDEX[Tissue.liver]}
+    assert set(t_rgba[is_bladder, 1]) == {TISSUE_INDEX[Tissue.bladder]}
+    assert t_rgba[:, 0].max() == 255 and t_rgba[:, 0].min() >= 0.65 * 255
+
+
+def test_every_tissue_texture_the_shader_indexes_is_served():
+    """The shader indexes a colour and a normal texture per Tissue; a missing file leaves the viewer's textures unloaded."""
+    from fastapi.testclient import TestClient
+
+    from holo.main import app
+
+    client = TestClient(app)
+    for tissue in Tissue:
+        for name in (f"{tissue}.jpg", f"{tissue}_normal.jpg"):
+            r = client.get(f"/viewer/textures/{name}")
+            assert r.status_code == 200 and r.content.startswith(b"\xff\xd8"), name
+    assert client.get("/viewer/textures/missing.jpg").status_code == 404
 
 
 def test_no_labels_writes_nothing(tmp_path):

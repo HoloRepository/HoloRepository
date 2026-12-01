@@ -24,6 +24,7 @@ from holo.jobs import store
 from holo.models import SegmentationModel, Status
 from holo.processing.export import export_mesh_variants
 from holo.processing.meshing import mesh_labels
+from holo.processing.occlusion import Occlusion
 from holo.segmentation import labels
 from holo.segmentation.addons import ADDONS, AddOn
 from holo.segmentation.engines import ENGINES, Engine
@@ -174,7 +175,8 @@ def _mesh(
         meshes = mesh_labels(_voxels(model_grid), ras_affine(model_grid), only=ids - from_ct)
     on_model_grid = len(meshes)
     meshes |= mesh_labels(_voxels(label_map), ras_affine(label_map), only=ids - set(meshes))
-    written = export_mesh_variants(dict(sorted(meshes.items())), folder)
+    occlusion = Occlusion(_voxels(label_map), ras_affine(label_map))
+    written = export_mesh_variants(dict(sorted(meshes.items())), folder, occlusion)
     log.info(
         "Meshes written: %s; %d of %d labels from the model grid",
         ", ".join(path.name for path in written.values()) or "none (no labels)", on_model_grid, len(meshes),

@@ -1,8 +1,12 @@
 """Per-vertex colouring for the two mesh styles.
 
-MZ3 and NiiVue have no UVs or image textures, so the textured style is baked into
-per-vertex colours instead: a procedural tissue texture is sampled along the X, Y
-and Z planes at each vertex and blended by the vertex normal (triplanar mapping).
+The coloured style is one flat colour per tissue. The textured style draws each tissue's own photo texture (real
+specimens where there are good openly licensed ones, see holo/viewer_textures/CREDITS.md), but MZ3 and NiiVue have no
+UVs or image textures and vertices sit about 1 mm apart, too coarse to carry that detail. So its vertices only say what
+to draw: red is how much ambient light reaches the vertex (occlusion by surrounding tissue, see occlusion.py, and its own
+creases), green the
+tissue's index in Tissue order (= the viewer's texture-array layer). The viewer's shader then draws that tissue's texture
+per pixel, projected along the three axes in mm so no UVs are needed (and is told which style it is drawing).
 """
 
 from dataclasses import dataclass
@@ -11,6 +15,7 @@ from enum import StrEnum
 import numpy as np
 import numpy.typing as npt
 import trimesh
+from scipy import sparse
 
 from holo.segmentation import labels
 
@@ -19,32 +24,27 @@ VertexColours = npt.NDArray[np.uint8]
 RGB = tuple[int, int, int]
 
 
-@dataclass(frozen=True)
-class TissueTexture:
-    """Parameters for one procedural tissue texture."""
-
-    base: RGB
-    """Dominant surface colour."""
-    accent: RGB
-    """Colour mixed in by the noise, e.g. darker mottling or vessels."""
-    scale_mm: float
-    """Size of the noise features in millimetres."""
-    contrast: float
-    """How strongly the accent colour shows, 0-1."""
-    seed: int = 0
-
-
 class Tissue(StrEnum):
-    """Tissue kinds that share a look. Many labels map to one tissue."""
+    """Tissue kinds that share a look; many labels map to one. Order = the viewer's texture layers (append only)."""
 
     liver = "liver"
-    kidney = "kidney"
     spleen = "spleen"
-    bone = "bone"
+    kidney = "kidney"
+    pancreas = "pancreas"
+    adrenal = "adrenal"
+    thyroid = "thyroid"
+    prostate = "prostate"
+    gallbladder = "gallbladder"
+    heart = "heart"
     muscle = "muscle"
+    bone = "bone"
     lung = "lung"
+    gut = "gut"
+    bladder = "bladder"
     artery = "artery"
     vein = "vein"
+    nerve = "nerve"
+    brain = "brain"
     other = "other"
 
 
@@ -54,20 +54,34 @@ class TissueLook:
 
     colour: RGB
     """Flat colour for the coloured style."""
-    texture: TissueTexture
-    """Procedural texture for the textured style."""
+    tile_mm: float
+    """Textured: how much surface one repeat of the texture covers."""
+    relief: float = 0.6
+    """Textured: strength of the texture's normal map, 0 flat."""
+    gloss: float = 0.12
+    """Textured: strength of the small moist highlight."""
 
 
 TISSUES: dict[Tissue, TissueLook] = {
-    Tissue.liver: TissueLook((150, 60, 50), TissueTexture((120, 45, 38), (80, 25, 22), 4.0, 0.4)),
-    Tissue.kidney: TissueLook((170, 80, 70), TissueTexture((140, 60, 52), (95, 35, 30), 3.0, 0.35)),
-    Tissue.spleen: TissueLook((130, 50, 70), TissueTexture((105, 40, 55), (70, 25, 40), 3.5, 0.35)),
-    Tissue.bone: TissueLook((230, 220, 195), TissueTexture((225, 215, 190), (190, 175, 145), 1.5, 0.3)),
-    Tissue.muscle: TissueLook((180, 70, 70), TissueTexture((160, 55, 55), (110, 30, 35), 1.0, 0.5)),
-    Tissue.lung: TissueLook((225, 150, 160), TissueTexture((215, 140, 150), (170, 95, 110), 2.5, 0.3)),
-    Tissue.artery: TissueLook((200, 40, 40), TissueTexture((185, 35, 35), (140, 20, 25), 2.0, 0.25)),
-    Tissue.vein: TissueLook((60, 70, 170), TissueTexture((70, 60, 130), (45, 35, 90), 2.0, 0.25)),
-    Tissue.other: TissueLook((200, 170, 150), TissueTexture((190, 160, 140), (150, 120, 105), 3.0, 0.3)),
+    Tissue.liver: TissueLook((150, 60, 50), 90, 0.35, 0.24),
+    Tissue.spleen: TissueLook((130, 50, 70), 70, 0.7, 0.16),
+    Tissue.kidney: TissueLook((170, 80, 70), 55, 0.6, 0.18),
+    Tissue.pancreas: TissueLook((225, 185, 140), 45, 0.9, 0.1),
+    Tissue.adrenal: TissueLook((215, 170, 80), 30, 0.7, 0.1),
+    Tissue.thyroid: TissueLook((160, 80, 65), 40, 0.5, 0.12),
+    Tissue.prostate: TissueLook((205, 160, 140), 40, 0.4, 0.1),
+    Tissue.gallbladder: TissueLook((95, 125, 65), 45, 0.3, 0.22),
+    Tissue.heart: TissueLook((140, 50, 45), 70, 0.8, 0.16),
+    Tissue.muscle: TissueLook((180, 70, 70), 55, 1.0, 0.12),
+    Tissue.bone: TissueLook((230, 220, 195), 45, 0.6, 0.06),
+    Tissue.lung: TissueLook((225, 150, 160), 60, 0.5, 0.14),
+    Tissue.gut: TissueLook((210, 150, 130), 50, 0.5, 0.2),
+    Tissue.bladder: TissueLook((225, 195, 185), 70, 0.3, 0.16),
+    Tissue.artery: TissueLook((185, 60, 58), 45, 0.3, 0.18),
+    Tissue.vein: TissueLook((80, 72, 135), 45, 0.3, 0.18),
+    Tissue.nerve: TissueLook((235, 220, 175), 40, 0.4, 0.12),
+    Tissue.brain: TissueLook((215, 180, 175), 60, 0.5, 0.12),
+    Tissue.other: TissueLook((200, 170, 150), 60, 0.4, 0.12),
 }
 """Starting values; tune by eye in the viewer."""
 
@@ -77,7 +91,7 @@ BONES = (
     "cartilage",
 )  # fmt: skip
 # Name words → tissue, checked in order: findings first (a liver tumour isn't liver), then vessels (the portal and
-# splenic vein isn't spleen), then organs. Names come from the shared label list (segmentation/labels.json).
+# splenic vein isn't spleen), gallbladder before bladder, then organs. Names come from segmentation/labels.json.
 KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
     (("tumor", "cyst", "mass", "lesion", "cancer"), Tissue.other),
     (("artery", "aorta", "trunk"), Tissue.artery),
@@ -86,8 +100,18 @@ KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
     (("kidney",), Tissue.kidney),
     (("spleen",), Tissue.spleen),
     (BONES, Tissue.bone),
+    (("heart",), Tissue.heart),
     (("gluteus", "autochthon", "iliopsoas"), Tissue.muscle),
     (("lung",), Tissue.lung),
+    (("gallbladder",), Tissue.gallbladder),
+    (("bladder",), Tissue.bladder),
+    (("stomach", "duodenum", "bowel", "colon", "esophagus", "rectum"), Tissue.gut),
+    (("pancreas",), Tissue.pancreas),
+    (("adrenal",), Tissue.adrenal),
+    (("thyroid",), Tissue.thyroid),
+    (("prostate",), Tissue.prostate),
+    (("brain",), Tissue.brain),
+    (("spinal cord",), Tissue.nerve),
 ]
 
 
@@ -101,6 +125,7 @@ def tissue_of(name: str) -> Tissue:
 LABELS: dict[int, Tissue] = {
     i: tissue for i, label in labels.BY_ID.items() if (tissue := tissue_of(label.name)) is not Tissue.other
 }
+TISSUE_INDEX = {tissue: i for i, tissue in enumerate(Tissue)}
 
 
 def colour_flat(mesh: trimesh.Trimesh, colour: RGB) -> VertexColours:
@@ -108,15 +133,38 @@ def colour_flat(mesh: trimesh.Trimesh, colour: RGB) -> VertexColours:
     return np.tile(np.array([*colour, 255], dtype=np.uint8), (len(mesh.vertices), 1))
 
 
-def sample_texture(texture: TissueTexture, points_mm: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    """Evaluate `texture` at 2D points (N x 2, in mm) and return N x 3 RGB in 0-1."""
-    ...
+CREASE_DARKENING = 0.3  # how dark the deepest creases get, 0-1
+CREASE_RINGS = 4  # neighbour rings the crease measure is averaged over: wider creases, less speckle
 
 
-def bake_triplanar(mesh: trimesh.Trimesh, texture: TissueTexture) -> VertexColours:
-    """Bake `texture` into per-vertex colours with triplanar projection.
+def textured(mesh: trimesh.Trimesh, tissue: Tissue, ambient: npt.NDArray[np.float64] | None = None) -> VertexColours:
+    """Per-vertex data of `mesh` for the textured style: R light (`ambient`, 0-1 per vertex, and darker in creases),
+    G the tissue's index."""
+    light = 1.0 - CREASE_DARKENING * creases(mesh)
+    if ambient is not None:
+        light *= ambient
+    rgba = np.zeros((len(mesh.vertices), 4), np.uint8)
+    rgba[:, 0] = np.clip(np.rint(255 * light), 0, 255)
+    rgba[:, 1] = TISSUE_INDEX[tissue]
+    rgba[:, 3] = 255
+    return rgba
 
-    Samples the texture on the YZ, XZ and XY planes at each vertex and blends the
-    three by the absolute vertex normal, so no UV unwrapping is needed.
-    """
-    ...
+
+def creases(mesh: trimesh.Trimesh) -> npt.NDArray[np.float64]:
+    """Per vertex, 0 on flat or bulging surface up to 1 in tight folds (a cheap stand-in for ambient occlusion)."""
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    edges = np.asarray(mesh.edges_unique)
+    n = len(vertices)
+    if not len(edges):
+        return np.zeros(n)
+    ones = np.ones(len(edges))
+    adjacency = sparse.coo_matrix((ones, (edges[:, 0], edges[:, 1])), shape=(n, n)).tocsr()
+    adjacency = adjacency + adjacency.T
+    degree = np.maximum(np.asarray(adjacency.sum(axis=1)).ravel(), 1.0)
+    average = sparse.diags(1.0 / degree) @ adjacency  # row-normalised: neighbour mean
+    # How far the neighbours' centre sits outside the surface (along the normal), per mm of edge: > 0 in a fold
+    edge_mm = float(np.linalg.norm(vertices[edges[:, 0]] - vertices[edges[:, 1]], axis=1).mean())
+    concave = np.einsum("ij,ij->i", average @ vertices - vertices, np.asarray(mesh.vertex_normals)) / edge_mm
+    for _ in range(CREASE_RINGS):
+        concave = average @ concave
+    return np.clip(concave * 8.0, 0.0, 1.0)

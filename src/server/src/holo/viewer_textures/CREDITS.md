@@ -1,0 +1,21 @@
+Made by `tools/make_textures.py`, adapted from these openly licensed images (cropped, de-lit, seam-blended, colour-graded and resized). Files made from a CC BY-SA source are shared under the same licence; CC BY sources require this attribution.
+
+- `liver`: [Domuz ciğeri](https://commons.wikimedia.org/wiki/File:Domuz_ci%C4%9Feri.jpg) by Joris Egger, CC BY-SA 4.0
+- `spleen`: [Spleen](https://commons.wikimedia.org/wiki/File:Spleen.jpg) by Hic et nunc, CC BY-SA 3.0
+- `kidney`: [Kidney of lamb 3](https://commons.wikimedia.org/wiki/File:Kidney_of_lamb_3.jpg) by Jurfeld, CC BY 4.0
+- `pancreas`: [Cauliflower-closeup-view5](https://commons.wikimedia.org/w/index.php?curid=18459540) by Navaneeth Krishnan S (Edukeralam), CC BY-SA 3.0
+- `adrenal`: [orange](https://www.flickr.com/photos/57201140@N08/8735341475) by Gwyrosydd, CC BY 2.0
+- `thyroid`: [Diffuse Thyroid Hyperplasia](https://www.flickr.com/photos/78147607@N00/3334227546) by Ed Uthman, CC BY 2.0
+- `prostate`: [Benign Hypertrophy of Prostate](https://commons.wikimedia.org/wiki/File:Benign_Hypertrophy_of_Prostate.jpg) by Netha Hussain, CC BY-SA 3.0
+- `gallbladder`: [Macro Vésicule biliaire - Cholécystite 55-o.apatho-1522d-vesbil](https://commons.wikimedia.org/wiki/File:Macro_V%C3%A9sicule_biliaire_-_Chol%C3%A9cystite_55-o.apatho-1522d-vesbil.jpg) by Denis Desaulniers / Bernard Têtu, CC BY-SA 4.0
+- `heart`: [Observación macroscópica ... corazón de cerdo. Histolabet 02](https://commons.wikimedia.org/wiki/File:Observaci%C3%B3n_macrosc%C3%B3pica_y_disecci%C3%B3n_de_cavidades_y_arterias_coronarias_en_coraz%C3%B3n_de_cerdo._Histolabet_02.jpg) by Histolabet, CC BY-SA 4.0; patches: [Human heart male adult autopsy](https://commons.wikimedia.org/wiki/File:Human_heart_male_adult_autopsy.jpg) by Jebulon, CC0
+- `muscle`: [Flank steaks](https://commons.wikimedia.org/wiki/File:Flank_steaks.jpg) by Pannet, CC BY-SA 4.0
+- `bone`: Plaster001, [ambientCG](https://ambientcg.com), CC0
+- `lung`: [Mud Cracked Dry Riverbed 002](https://polyhaven.com/a/mud_cracked_dry_riverbed_002), Poly Haven, CC0
+- `gut`: Marble021, [ambientCG](https://ambientcg.com), CC0
+- `bladder`: Marble021, [ambientCG](https://ambientcg.com), CC0
+- `artery`: Clay007, [ambientCG](https://ambientcg.com), CC0
+- `vein`: Clay009, [ambientCG](https://ambientcg.com), CC0
+- `nerve`: Clay007, [ambientCG](https://ambientcg.com), CC0
+- `brain`: Clay009, [ambientCG](https://ambientcg.com), CC0
+- `other`: Clay009, [ambientCG](https://ambientcg.com), CC0

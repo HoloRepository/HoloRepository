@@ -1,18 +1,29 @@
 """Standalone viewer for local iteration."""
 
 import json
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from holo.jobs import store
+from holo.processing.texturing import TISSUES, Tissue
 
 router = APIRouter(include_in_schema=False)
+TEXTURES = Path(__file__).parent / "viewer_textures"
 
 
 @router.get("/")
 async def viewer() -> HTMLResponse:
     return HTMLResponse(VIEWER_HTML)
+
+
+@router.get("/viewer/textures/{name}.jpg")
+async def viewer_texture(name: str) -> FileResponse:
+    """One tissue texture for the viewer's mesh shader (tools/make_textures.py)."""
+    if name.removesuffix("_normal") not in Tissue.__members__:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No texture {name}.")
+    return FileResponse(TEXTURES / f"{name}.jpg", media_type="image/jpeg")
 
 
 @router.get("/viewer/labels/{job_id}")
@@ -49,6 +60,7 @@ VIEWER_HTML = """<!doctype html>
     font: inherit; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg + .seg { margin-top: 6px; }
   .seg button { flex: 1; background: transparent; color: var(--muted); border-radius: 0; }
   .seg button.on { background: var(--line); color: var(--text); }
   #status { min-height: 20px; color: var(--muted); }
@@ -88,6 +100,10 @@ VIEWER_HTML = """<!doctype html>
       <button data-mode="3d" class="on">3D mesh</button>
       <button data-mode="slices">Slices</button>
     </div>
+    <div class="seg" id="style">
+      <button data-style="textured" class="on">Textures</button>
+      <button data-style="coloured">Colours</button>
+    </div>
     <label>Labels <input id="labelOpacity" type="range" min="0" max="1" step="0.05" value="0.5"></label>
     <label>Mesh <input id="meshOpacity" type="range" min="0" max="1" step="0.05" value="1"></label>
   </section>
@@ -119,33 +135,123 @@ nv.onLocationChange = (data) => {
 
 let mode = "3d";
 let current = null;
+let style = "textured"; // mesh style: "textured" or "coloured"
+const hasFile = (record, kind) => record.files.some((f) => f.id === `${record.id}-${kind}`);
 
 // NiiVue 0.69 ray-casts every loaded volume in the 3D view even at opacity 0: ~90 ms a frame for a 768×768×90 CT,
 // against ~4 ms for a 3.9 M-triangle mesh alone. 3D mode hides the volumes, so skip that pass.
 nv.drawImage3D = () => {};
 
-// Softer than NiiVue's default Phong (one hard light, a broad plastic highlight): a wrapped key light from above and
-// in front, a weak cool fill from below, sky/ground ambient so nothing goes black, a small moist sheen, and slightly
-// darker silhouettes so overlapping organs read apart. View space: the camera looks along z, front faces have n.z < 0.
+// Mesh shading, softer than NiiVue's default Phong (one hard light, a broad plastic highlight): a wrapped key light from
+// above and in front, a weak cool fill from below, sky/ground ambient so nothing goes black, a small moist highlight, and
+// slightly darker silhouettes so overlapping organs read apart. View space: the camera looks along z, front faces have
+// n.z < 0. The textured style (holo.processing.texturing) carries, per vertex, light in red (darker in creases) and the
+// tissue's index in green; its photo texture and normal map are drawn per pixel, projected along the three mesh axes in
+// mm (no UVs needed; on the side faces the texture's horizontal runs head to foot, along most muscles' fibres).
 const SOFT_SHADER = nv.setCustomMeshShader(`#version 300 es
 precision highp int;
 precision highp float;
+precision highp sampler2DArray;
 uniform float opacity;
+uniform mat4 normMtx;
+uniform sampler2DArray tissueColour;
+uniform sampler2DArray tissueNormal;
+uniform float texturesReady;
+uniform float textured;  // 1 while the mesh shown is the textured style
 in vec4 vClr;
 in vec3 vN;
+in vec4 vP;
 out vec4 color;
+__TISSUE_GLSL__
 void main() {
   vec3 n = normalize(vN);
+  vec3 albedo = vClr.rgb;
+  float wet = 0.08;
+  float ao = 1.0;  // ambient light reaching the surface: the textured style's vertex red (enclosing tissue, creases)
+  if (textured > 0.5) {
+    int t = clamp(int(vClr.g * 255.0 + 0.5), 0, TISSUE_COUNT - 1);
+    albedo = TINT[t];
+    wet = GLOSS[t];
+    if (texturesReady > 0.5) {
+      vec3 nObj = normalize(inverse(mat3(normMtx)) * n);  // back to mesh space, where the projections are fixed
+      vec3 w = pow(abs(nObj), vec3(4.0));
+      w /= w.x + w.y + w.z;
+      vec3 p = vP.xyz / TILE_MM[t];
+      float layer = float(t);
+      vec2 ux = p.zy, uy = p.zx, uz = p.xy;
+      albedo = texture(tissueColour, vec3(ux, layer)).rgb * w.x + texture(tissueColour, vec3(uy, layer)).rgb * w.y
+             + texture(tissueColour, vec3(uz, layer)).rgb * w.z;
+      // whiteout blend of the three projected normal maps (Golus), then back to view space
+      vec3 nx = texture(tissueNormal, vec3(ux, layer)).xyz * 2.0 - 1.0;
+      vec3 ny = texture(tissueNormal, vec3(uy, layer)).xyz * 2.0 - 1.0;
+      vec3 nz = texture(tissueNormal, vec3(uz, layer)).xyz * 2.0 - 1.0;
+      nx.xy *= RELIEF[t]; ny.xy *= RELIEF[t]; nz.xy *= RELIEF[t];
+      nx = vec3(nx.xy + nObj.zy, abs(nx.z) * nObj.x);
+      ny = vec3(ny.xy + nObj.zx, abs(ny.z) * nObj.y);
+      nz = vec3(nz.xy + nObj.xy, abs(nz.z) * nObj.z);
+      n = normalize(mat3(normMtx) * normalize(nx.zyx * w.x + ny.yzx * w.y + nz.xyz * w.z));
+    }
+    ao = vClr.r;
+  }
   vec3 key = normalize(vec3(0.3, 10.0, -6.0));
   vec3 fill = normalize(vec3(-0.5, -0.6, -1.0));
-  float k = max((dot(n, key) + 0.4) / 1.4, 0.0);
-  float f = max((dot(n, fill) + 0.5) / 1.5, 0.0);
-  vec3 ambient = mix(vec3(0.55, 0.52, 0.52), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
-  vec3 lit = vClr.rgb * (0.35 * ambient + 0.5 * k + 0.18 * f * vec3(0.9, 0.95, 1.05));
-  float sheen = 0.08 * pow(max(dot(reflect(key, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0);
-  float rim = 1.0 - abs(n.z);
+  float k = max((dot(n, key) + 0.15) / 1.15, 0.0);  // barely wrapped: shapes keep a clear lit and shaded side
+  float f = max((dot(n, fill) + 0.3) / 1.3, 0.0);
+  vec3 ambient = mix(vec3(0.5, 0.47, 0.47), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
+  // occlusion dims the ambient and fill fully and the key light partly (no shadow maps: it stands in for them)
+  vec3 lit = albedo * (0.28 * ambient * ao + 0.72 * k * mix(1.0, ao, 0.6) + 0.14 * f * ao * vec3(0.9, 0.95, 1.05));
+  float sheen = wet * ao * pow(max(dot(reflect(key, n), vec3(0.0, 0.0, 1.0)), 0.0), 48.0);
+  float rim = 1.0 - abs(vN.z);
   color = vec4(lit * (1.0 - 0.25 * rim * rim) + sheen, opacity);
 }`, "Soft");
+
+// The tissue textures as two texture arrays (colour, normal) on units NiiVue leaves alone (11-15 are only its drawing
+// tools' graph cut). Until they load, textured meshes draw in each tissue's flat tint.
+const COLOUR_UNIT = 13, NORMAL_UNIT = 14;
+const TISSUES = __TISSUES__;
+{
+  const gl = nv.gl;
+  const program = nv.meshShaders[SOFT_SHADER].shader.program;
+  gl.useProgram(program);
+  gl.uniform1i(gl.getUniformLocation(program, "tissueColour"), COLOUR_UNIT);
+  gl.uniform1i(gl.getUniformLocation(program, "tissueNormal"), NORMAL_UNIT);
+}
+async function textureArray(unit, files) {
+  const gl = nv.gl;
+  const images = await Promise.all(files.map(async (file) => {
+    const r = await fetch(`/viewer/textures/${file}`);
+    if (!r.ok) throw new Error(`${file}: ${r.status}`);
+    return createImageBitmap(await r.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  }));
+  const size = images[0].width;
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, gl.createTexture());
+  gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(size) + 1, gl.RGBA8, size, size, images.length);
+  const flip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL), premultiply = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  images.forEach((image, i) => gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, image));
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flip);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply);
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  gl.activeTexture(gl.TEXTURE0);
+}
+async function loadTissueTextures() {
+  await textureArray(COLOUR_UNIT, TISSUES.map((t) => `${t}.jpg`));
+  await textureArray(NORMAL_UNIT, TISSUES.map((t) => `${t}_normal.jpg`));
+  const gl = nv.gl;
+  const program = nv.meshShaders[SOFT_SHADER].shader.program;
+  gl.useProgram(program);
+  gl.uniform1f(gl.getUniformLocation(program, "texturesReady"), 1.0);
+  nv.drawScene();
+}
+loadTissueTextures().catch((e) => console.warn("Tissue textures not loaded; textured meshes stay flat:", e));
 
 function setStatus(text, kind = "") {
   $("status").textContent = text;
@@ -178,7 +284,7 @@ function show(record) {
 async function load(record) {
   const stale = () => current !== record.id;
   setStatus("Loading result…", "busy");
-  const has = (kind) => record.files.some((f) => f.id === `${record.id}-${kind}`);
+  const has = (kind) => hasFile(record, kind);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
   const volumes = [{ url: `/files/${record.id}-ct`, name: "ct.nii", colormap: "gray", cal_min: -160, cal_max: 240 }];
   if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", colormap: "random" });
@@ -194,18 +300,27 @@ async function load(record) {
     if (stale()) return;
     names = found;
   }
-  if (has("mesh-coloured")) {
-    for (const m of [...nv.meshes]) nv.removeMesh(m);
-    const mesh = await NVMesh.loadFromUrl({ url: `/files/${record.id}-mesh-coloured`, name: "mesh.mz3", gl: nv.gl });
-    if (stale()) return;
-    for (const m of [...nv.meshes]) nv.removeMesh(m);
-    nv.addMesh(mesh);
-    nv.setMeshShader(mesh.id, SOFT_SHADER);
-  } else if (mode === "3d") {
-    mode = "slices";
-  }
+  const meshed = await loadMesh(record, stale);
+  if (stale()) return;
+  if (!meshed && mode === "3d") mode = "slices";
   applyMode();
-  setStatus(has("mesh-coloured") ? "" : "No mesh for this result: showing slices.");
+  setStatus(meshed ? "" : "No mesh for this result: showing slices.");
+}
+
+// The mesh in the chosen style (results from before textures have only the coloured one); false when there is none.
+// The old mesh stays up until the new one has loaded, so switching styles doesn't flash an empty scene.
+async function loadMesh(record, stale) {
+  const kind = [`mesh-${style}`, "mesh-coloured"].find((k) => hasFile(record, k));
+  if (!kind) return false;
+  const mesh = await NVMesh.loadFromUrl({ url: `/files/${record.id}-${kind}`, name: `${kind}.mz3`, gl: nv.gl });
+  if (stale()) return false;
+  for (const m of [...nv.meshes]) nv.removeMesh(m);
+  const program = nv.meshShaders[SOFT_SHADER].shader.program;
+  nv.gl.useProgram(program);
+  nv.gl.uniform1f(nv.gl.getUniformLocation(program, "textured"), kind === "mesh-textured" ? 1 : 0);
+  nv.addMesh(mesh);
+  nv.setMeshShader(mesh.id, SOFT_SHADER);
+  return true;
 }
 
 let lastRecords = [];
@@ -277,6 +392,22 @@ $("mode").onclick = (event) => {
   mode = event.target.dataset.mode;
   applyMode();
 };
+$("style").onclick = (event) => {
+  if (!event.target.dataset.style || event.target.dataset.style === style) return;
+  style = event.target.dataset.style;
+  document.querySelectorAll("#style button").forEach((b) => b.classList.toggle("on", b.dataset.style === style));
+  const record = lastRecords.find((r) => r.id === current);
+  if (!record) return;
+  // queued behind any load in progress, like `show`
+  loading = loading.catch(() => {}).then(async () => {
+    if (current !== record.id) return;
+    setStatus("Loading mesh…", "busy");
+    await loadMesh(record, () => current !== record.id);
+    applyMode();
+    setStatus("");
+  });
+  loading.catch((e) => setStatus(String(e), "error"));
+};
 $("labelOpacity").oninput = () => { if (mode === "slices" && nv.volumes[1]) nv.setOpacity(1, Number($("labelOpacity").value)); };
 $("meshOpacity").oninput = () => { if (mode === "3d" && nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", Number($("meshOpacity").value)); };
 
@@ -286,3 +417,27 @@ if (records.length) show(records[0]).catch((e) => setStatus(String(e), "error"))
 </body>
 </html>
 """
+
+
+def _tissue_glsl() -> str:
+    """Per-tissue shader constants, indexed by the tissue index the textured mesh carries (Tissue order)."""
+    looks = [TISSUES[t] for t in Tissue]
+    n = len(looks)
+
+    def floats(values: list[float]) -> str:
+        return ", ".join(f"{v:.3f}" for v in values)
+
+    tints = ", ".join(f"vec3({floats([c / 255 for c in look.colour])})" for look in looks)
+    return "\n".join([
+        f"const int TISSUE_COUNT = {n};",
+        f"const vec3 TINT[{n}] = vec3[{n}]({tints});",
+        f"const float TILE_MM[{n}] = float[{n}]({floats([look.tile_mm for look in looks])});",
+        f"const float RELIEF[{n}] = float[{n}]({floats([look.relief for look in looks])});",
+        f"const float GLOSS[{n}] = float[{n}]({floats([look.gloss for look in looks])});",
+    ])  # fmt: skip
+
+
+# The texture layers the mesh shader indexes, and its per-tissue constants, from the one Tissue list the meshes use
+VIEWER_HTML = VIEWER_HTML.replace("__TISSUES__", json.dumps([str(t) for t in Tissue])).replace(
+    "__TISSUE_GLSL__", _tissue_glsl()
+)

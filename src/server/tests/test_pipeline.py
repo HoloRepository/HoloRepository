@@ -24,7 +24,9 @@ def test_thick_slices_mesh_from_the_model_grid_except_addon_labels(tmp_path, mon
     model[16:24, 16:24, 16:24] = VESSEL
     model[2:6, 2:6, 2:6] = SPLEEN  # removed by post-processing on the CT grid
     meshed = {}
-    monkeypatch.setattr(pipeline, "export_mesh_variants", lambda meshes, folder: meshed.update(meshes) or {})
+    monkeypatch.setattr(
+        pipeline, "export_mesh_variants", lambda meshes, folder, occlusion=None: meshed.update(meshes) or {}
+    )
 
     pipeline._mesh(image(ct, (1.0, 1.0, 5.0)), tmp_path, image(model, (1.5, 1.5, 1.5)), from_ct={VESSEL})
 
