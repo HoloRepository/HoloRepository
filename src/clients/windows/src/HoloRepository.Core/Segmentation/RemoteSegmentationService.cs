@@ -36,9 +36,6 @@ public sealed class RemoteSegmentationService : ISegmentationService
             progress?.Report(new SegmentationProgress(SegmentationStage.Preparing, "Preparing the scan for upload…"));
             string zip = await Task.Run(() => PrepareZip(request.Series, work, cancellationToken), cancellationToken).ConfigureAwait(false);
 
-            // The contract does not return a record id with the job, so note which records exist beforehand.
-            var before = (await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false)).Select(r => r.Id).ToHashSet();
-
             progress?.Report(new SegmentationProgress(SegmentationStage.Uploading, "Uploading the scan securely…"));
             ApiJob job;
             await using (var file = File.OpenRead(zip))
@@ -49,8 +46,8 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the results…"));
             var records = await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false);
-            var record = records.LastOrDefault(r => !before.Contains(r.Id))
-                         ?? throw new InvalidOperationException("The server finished but no new results were found.");
+            var record = FindResultRecord(records)
+                         ?? throw new InvalidOperationException("The server finished but no results were found.");
 
             byte[]? labels = null;
             SurfaceMesh? serverMesh = null;
@@ -91,6 +88,14 @@ public sealed class RemoteSegmentationService : ISegmentationService
             try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    /// <summary>
+    /// The record holding this job's results, looked up once the job is done. The contract does not link a job to
+    /// its record yet, so this takes the newest record (the server lists records oldest first) that has a label map
+    /// or a mesh. Replace this with the job's record id once the server returns one.
+    /// </summary>
+    internal static ApiRecord? FindResultRecord(IReadOnlyList<ApiRecord> records) =>
+        records.LastOrDefault(r => r.Files.Any(f => f.FileType is ApiFileType.NiftiSegmented or ApiFileType.Mz3));
 
     /// <summary>A sentence for clinicians explaining why finding organs on the server failed.</summary>
     public static string DescribeFailure(Exception error) => error switch

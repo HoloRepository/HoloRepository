@@ -476,6 +476,10 @@ public class RemoteSegmentationTests
 
         Assert.Equal("nv-segment-ct", server.LastModel);
         Assert.Equal(["kidney", "liver"], server.LastAddons);
+        // The record is looked up only once the job is done (the server can't list records before then).
+        var recordCalls = server.Calls.Select((c, i) => (c, i)).Where(x => x.c == "GET records").Select(x => x.i).ToList();
+        Assert.Single(recordCalls);
+        Assert.True(recordCalls[0] > server.Calls.LastIndexOf("GET job-status"));
         Assert.Equal([SegmentationAddonInfo.Kidney, SegmentationAddonInfo.Liver], result.Addons);
         Assert.Equal("dicom", server.LastFileType);
         Assert.Equal(3, server.StatusPolls);
@@ -506,6 +510,20 @@ public class RemoteSegmentationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
         Assert.Contains("model crashed", ex.Message);
+    }
+
+    [Fact]
+    public void Picks_the_newest_record_with_results()
+    {
+        ApiRecord Rec(string id, params ApiFileType[] types) => new(id, types.Select((ft, i) => new ApiFileRecord($"{id}-{i}", ft)).ToList());
+        var records = new[]
+        {
+            Rec("old", ApiFileType.Dicom, ApiFileType.NiftiSegmented),
+            Rec("new", ApiFileType.Dicom, ApiFileType.NiftiSegmented, ApiFileType.Mz3),
+            Rec("upload-only", ApiFileType.Dicom),
+        };
+        Assert.Equal("new", RemoteSegmentationService.FindResultRecord(records)!.Id);
+        Assert.Null(RemoteSegmentationService.FindResultRecord([Rec("upload-only", ApiFileType.Dicom)]));
     }
 
     [Fact]
