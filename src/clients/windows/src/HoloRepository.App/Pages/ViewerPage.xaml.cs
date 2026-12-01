@@ -736,6 +736,7 @@ public sealed partial class ViewerPage : Page
 
         OrgansPanel.Visibility = Visibility.Visible;
         StructureList.ItemsSource = result.Structures.Select(s => new StructureRow(s, !_hiddenStructures.Contains(s.Label))).ToList();
+        UpdateShowHideAll();
         string header = $"{result.Description} · {result.Source} · {result.CompletedAt.ToLocalTime():HH:mm}";
         if (Technical)
         {
@@ -750,8 +751,35 @@ public sealed partial class ViewerPage : Page
         if (sender is not CheckBox { Tag: byte label } box) return;
         if (box.IsChecked == true) _hiddenStructures.Remove(label);
         else _hiddenStructures.Add(label);
+        UpdateShowHideAll();
         await RefreshAllAsync();
     }
+
+    private void UpdateShowHideAll()
+    {
+        var structures = _services.SegmentationFor(_seriesId)?.Structures ?? [];
+        bool several = structures.Count > 1;
+        ShowAllButton.Visibility = several && _hiddenStructures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        HideAllButton.Visibility = several && structures.Any(s => !_hiddenStructures.Contains(s.Label)) ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void ShowAllStructures_Click(object sender, RoutedEventArgs e)
+    {
+        _hiddenStructures.Clear();
+        RefreshSegmentationUi();
+        await RefreshAllAsync();
+    }
+
+    private async void HideAllStructures_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var s in _services.SegmentationFor(_seriesId)?.Structures ?? []) _hiddenStructures.Add(s.Label);
+        RefreshSegmentationUi();
+        await RefreshAllAsync();
+    }
+
+    /// <summary>The organ list takes up to half the side panel and scrolls beyond that, leaving room for markup.</summary>
+    private void SidePanel_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        StructureScroll.MaxHeight = Math.Max(160, e.NewSize.Height * 0.5);
 
     private async void OrgansToggle_Click(object sender, RoutedEventArgs e) => await RefreshAllAsync();
 
