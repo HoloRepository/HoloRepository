@@ -122,7 +122,7 @@ public static class Mz3
         using var ms = new MemoryStream();
         Span<byte> header = stackalloc byte[16];
         BinaryPrimitives.WriteUInt16LittleEndian(header, Magic);
-        BinaryPrimitives.WriteUInt16LittleEndian(header[2..], HasFaces | HasVertices);
+        BinaryPrimitives.WriteUInt16LittleEndian(header[2..], (ushort)(HasFaces | HasVertices | (mesh.Colours is null ? 0 : HasRgba)));
         BinaryPrimitives.WriteUInt32LittleEndian(header[4..], (uint)mesh.TriangleCount);
         BinaryPrimitives.WriteUInt32LittleEndian(header[8..], (uint)mesh.VertexCount);
         BinaryPrimitives.WriteUInt32LittleEndian(header[12..], 0);
@@ -130,6 +130,7 @@ public static class Mz3
         Span<byte> four = stackalloc byte[4];
         foreach (int i in mesh.Indices) { BinaryPrimitives.WriteInt32LittleEndian(four, i); ms.Write(four); }
         foreach (float v in mesh.Vertices) { BinaryPrimitives.WriteSingleLittleEndian(four, v); ms.Write(four); }
+        if (mesh.Colours is { } colours) ms.Write(colours); // per-vertex RGBA after the vertices, as the server writes it
 
         if (gzip)
         {

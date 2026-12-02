@@ -36,17 +36,22 @@ public static class NiiVueHost
     {
         ".html" => "text/html; charset=utf-8",
         ".js" => "text/javascript; charset=utf-8",
-        ".txt" => "text/plain; charset=utf-8",
+        ".txt" or ".md" => "text/plain; charset=utf-8",
+        ".jpg" => "image/jpeg",
         _ => "application/octet-stream",
     };
 
-    /// <summary>Copies the bundled NiiVue page and scripts next to the scene folders.</summary>
+    /// <summary>Copies the bundled NiiVue page, scripts and tissue textures next to the scene folders.</summary>
     public static void PrepareAssets()
     {
         Directory.CreateDirectory(Root);
         string source = Path.Combine(AppContext.BaseDirectory, "NiiVue");
-        foreach (var file in Directory.EnumerateFiles(source))
-            File.Copy(file, Path.Combine(Root, Path.GetFileName(file)), overwrite: true);
+        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
+        {
+            string target = Path.Combine(Root, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
     }
 
     /// <summary>Creates an empty folder for a new scene and returns its path and the URL prefix NiiVue should use.</summary>

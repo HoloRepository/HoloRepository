@@ -339,6 +339,8 @@ internal sealed class FakeServer : HttpMessageHandler
     public bool NotHoloRepository;
     public byte[] Nifti = [];
     public byte[] Mesh = [];
+    /// <summary>The textured-style mesh; null answers 404, as an older server would.</summary>
+    public byte[]? TexturedMesh;
 
     private bool _done;
 
@@ -386,6 +388,8 @@ internal sealed class FakeServer : HttpMessageHandler
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
             case $"files/{JobId}-mesh-coloured":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Mesh) };
+            case $"files/{JobId}-mesh-textured" when TexturedMesh is not null:
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(TexturedMesh) };
             default:
                 return Json(HttpStatusCode.NotFound, """{"detail":"Not Found"}""");
         }
@@ -499,7 +503,9 @@ public class RemoteSegmentationTests
         Assert.Equal(216, structure.VoxelCount);
         Assert.Equal("Kidney", structure.Name); // label 2 in the server's table
         Assert.Contains($"GET files/{FakeServer.JobId}-mesh-coloured", server.Calls);
-        Assert.DoesNotContain($"GET files/{FakeServer.JobId}-mesh-textured", server.Calls);
+        // The textured mesh is asked for; when it is missing the organs keep their plain colours.
+        Assert.Contains($"GET files/{FakeServer.JobId}-mesh-textured", server.Calls);
+        Assert.False(result.TexturedSurfaces);
         Assert.DoesNotContain($"GET files/{FakeServer.OtherJobId}-labels", server.Calls);
         // Single structure: the server's own mesh is used, converted from RAS to volume space.
         Assert.Equal(1, structure.Mesh!.TriangleCount);
@@ -510,6 +516,40 @@ public class RemoteSegmentationTests
         Assert.Equal(expected.Z, p.Z, 3);
         Assert.Equal([SegmentationStage.Preparing, SegmentationStage.Uploading, SegmentationStage.Queued, SegmentationStage.Processing,
                       SegmentationStage.Downloading, SegmentationStage.Building, SegmentationStage.Done], stages);
+    }
+
+    [Fact]
+    public async Task Uses_the_textured_mesh_when_the_server_has_one()
+    {
+        var (server, series) = Setup();
+        // Same triangle as the coloured mesh; per vertex: light (R) and tissue (G).
+        var textured = new SurfaceMesh([-60, -60, 40, -70, -60, 40, -60, -70, 50], [0, 1, 2],
+            [200, 3, 0, 255, 180, 3, 0, 255, 160, 3, 0, 255]);
+        var mz3 = new MemoryStream();
+        Mz3.Write(mz3, textured);
+        server.TexturedMesh = mz3.ToArray();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+
+        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
+
+        Assert.True(result.TexturedSurfaces);
+        var structure = Assert.Single(result.Structures);
+        Assert.Equal((byte)3, structure.Mesh!.Colours![1]);
+    }
+
+    [Fact]
+    public void Mz3_keeps_vertex_colours()
+    {
+        var mesh = new SurfaceMesh([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2], [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        foreach (bool gzip in new[] { false, true })
+        {
+            var ms = new MemoryStream();
+            Mz3.Write(ms, mesh, gzip);
+            var read = Mz3.Read(new MemoryStream(ms.ToArray()));
+            Assert.Equal(mesh.Colours, read.Colours);
+            Assert.Equal(mesh.Vertices, read.Vertices);
+        }
     }
 
     [Fact]

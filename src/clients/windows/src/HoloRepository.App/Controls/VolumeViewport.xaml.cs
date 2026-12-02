@@ -78,6 +78,9 @@ public sealed partial class VolumeViewport : UserControl
 
     public Task SetNiiVueLabelOpacityAsync(double value) => RunNiiVueAsync(FormattableString.Invariant($"holo.setLabelOpacity({value})"));
 
+    /// <summary>Organ surfaces with the tissue textures (true) or in flat colours (false).</summary>
+    public Task SetNiiVueTexturedAsync(bool textured) => RunNiiVueAsync(textured ? "holo.setStyle('textured')" : "holo.setStyle('coloured')");
+
     public Task SetNiiVueMeshOpacityAsync(double value) => RunNiiVueAsync(FormattableString.Invariant($"holo.setMeshOpacity({value})"));
 
     /// <summary>Runs a call on the NiiVue page when it is ready; settings made before then are applied by the page on load.</summary>
@@ -95,6 +98,14 @@ public sealed partial class VolumeViewport : UserControl
         if (_image is null) EmptyText.Visibility = Visibility.Visible;
     }
 
+    /// <summary>
+    /// Raised when the NiiVue page stopped drawing: its page or GPU process ended, or WebGL lost its context (e.g. the
+    /// GPU ran out of memory or was reset). The page is reloaded; the owner shows its scene again.
+    /// </summary>
+    public event EventHandler<string>? NiiVueCrashed;
+
+    private bool _webViewSetUp;
+
     private async Task EnsureNiiVueAsync(bool allowDevTools)
     {
         if (_niivueReady is not null)
@@ -104,6 +115,14 @@ public sealed partial class VolumeViewport : UserControl
         }
 
         _niivueReady = new TaskCompletionSource<bool>();
+        if (_webViewSetUp)
+        {
+            // After a crash: a fresh page, which says "ready" again.
+            NiiVueWeb.CoreWebView2.Navigate(NiiVueHost.PageUri.ToString());
+            await _niivueReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            return;
+        }
+        _webViewSetUp = true;
         await Task.Run(NiiVueHost.PrepareAssets);
         var environment = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateWithOptionsAsync(
             null, NiiVueHost.UserDataFolder, new Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions());
@@ -134,15 +153,33 @@ public sealed partial class VolumeViewport : UserControl
         core.WebMessageReceived += (_, e) =>
         {
             string message = e.TryGetWebMessageAsString();
-            if (message == "ready") _niivueReady.TrySetResult(true);
+            var ready = _niivueReady;
+            if (message == "ready") ready?.TrySetResult(true);
+            else if (message == "contextlost") OnNiiVueCrashed("WebGL context lost");
             else if (message == "loaded" || message.StartsWith("error:", StringComparison.Ordinal))
             {
-                if (!_niivueReady.Task.IsCompleted) _niivueReady.TrySetException(new InvalidOperationException(message[6..]));
+                if (ready is { Task.IsCompleted: false }) ready.TrySetException(new InvalidOperationException(message[6..]));
                 _niivueLoad?.TrySetResult(message.StartsWith("error:", StringComparison.Ordinal) ? message[6..] : message);
             }
         };
+        // The page's own process, or the GPU process it draws with, ended (the white page with a sad face).
+        core.ProcessFailed += (_, e) => OnNiiVueCrashed(e.ProcessFailedKind.ToString());
         NiiVueWeb.Source = NiiVueHost.PageUri;
         await _niivueReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    /// <summary>Forgets the page (the next show loads it afresh), fails any load in progress and tells the owner.</summary>
+    private void OnNiiVueCrashed(string reason)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            // One failure often arrives twice (the GPU process exits and the page loses its WebGL context): report it
+            // once, until the page has been reloaded.
+            if (_niivueReady is null && _niivueLoad is not { Task.IsCompleted: false }) return;
+            _niivueReady = null;
+            _niivueLoad?.TrySetResult($"the 3D view stopped ({reason})");
+            NiiVueCrashed?.Invoke(this, reason);
+        });
     }
 
     /// <summary>Raised while dragging with (delta yaw, delta pitch) in degrees.</summary>

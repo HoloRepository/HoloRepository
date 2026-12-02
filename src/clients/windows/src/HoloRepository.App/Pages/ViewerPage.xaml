@@ -182,6 +182,17 @@
                         <!-- View controls, as in the server's own viewer: how strongly the organs are drawn. -->
                         <StackPanel x:Name="ViewControls" Spacing="2" Visibility="Collapsed" Margin="0,4,0,0">
                             <TextBlock Text="View" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <!-- Surface style in 3D, as the server's viewer: the tissue textures, or flat colours. -->
+                            <Grid x:Name="SurfaceStylePanel" ColumnSpacing="4" Margin="0,2,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="TexturesButton" Content="Textures" IsChecked="True" HorizontalAlignment="Stretch" Click="SurfaceStyle_Click"
+                                              ToolTipService.ToolTip="Draw organs with realistic tissue textures" />
+                                <ToggleButton x:Name="ColoursButton" Grid.Column="1" Content="Colours" HorizontalAlignment="Stretch" Click="SurfaceStyle_Click"
+                                              ToolTipService.ToolTip="Draw organs in flat colours" />
+                            </Grid>
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="56" />

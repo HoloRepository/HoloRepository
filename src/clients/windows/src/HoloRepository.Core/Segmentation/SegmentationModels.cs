@@ -65,6 +65,12 @@ public sealed class SegmentationResult
 
     public string? Note { get; init; }
 
+    /// <summary>
+    /// The structures' surfaces carry the server's textured-style data per vertex (light in R, tissue in G), so the
+    /// 3D view can draw them with the tissue textures.
+    /// </summary>
+    public bool TexturedSurfaces { get; init; }
+
     public DateTimeOffset CompletedAt { get; init; } = DateTimeOffset.Now;
 
     public IReadOnlyList<MeshLayer> MeshLayers =>

@@ -127,6 +127,7 @@ public sealed partial class ViewerPage : Page
             Request3D();
         };
         VolumeView.RotationFinished += (_, _) => Request3D();
+        VolumeView.NiiVueCrashed += (_, reason) => OnNiiVueCrashed(reason);
         VolumeView.Zoomed += (_, factor) =>
         {
             _zoom = Math.Clamp(_zoom * factor, 0.6, 4);
@@ -585,8 +586,16 @@ public sealed partial class ViewerPage : Page
                     _niivueKey = key;
                     NiiVueHost.DeleteScenes(keep: folder);
                     // Settings chosen before the page was ready.
+                    await VolumeView.SetNiiVueTexturedAsync(TexturesButton.IsChecked == true);
                     await VolumeView.SetNiiVueLabelOpacityAsync(LabelOpacitySlider.Value);
                     await VolumeView.SetNiiVueMeshOpacityAsync(MeshOpacitySlider.Value);
+                    if (_niivueReloading) { _niivueReloading = false; UpdateSyncText(); }
+                }
+                else if (error.StartsWith("the 3D view stopped", StringComparison.Ordinal) && !TooManyNiiVueCrashes())
+                {
+                    // The page crashed while loading: OnNiiVueCrashed asked for the scene again on a fresh page.
+                    _niivueKey = null;
+                    continue;
                 }
                 else
                 {
@@ -610,6 +619,37 @@ public sealed partial class ViewerPage : Page
         {
             _niivueBusy = false;
         }
+    }
+
+    private readonly List<DateTime> _niivueCrashes = new();
+    private bool _niivueReloading; // "Reloading the 3D view…" is shown until the scene is back
+
+    /// <summary>Two NiiVue crashes within two minutes: stop reloading it and use the built-in 3D view.</summary>
+    private bool TooManyNiiVueCrashes()
+    {
+        _niivueCrashes.RemoveAll(t => DateTime.UtcNow - t > TimeSpan.FromMinutes(2));
+        return _niivueCrashes.Count >= 2;
+    }
+
+    /// <summary>
+    /// NiiVue's page or GPU process stopped (e.g. the GPU ran out of memory). Show the scene again on a fresh page;
+    /// after a second crash within two minutes, use the built-in 3D view instead of leaving the view blank.
+    /// </summary>
+    private void OnNiiVueCrashed(string reason)
+    {
+        _niivueKey = null;
+        _niivueCrashes.Add(DateTime.UtcNow);
+        if (TooManyNiiVueCrashes())
+        {
+            SyncText.Text = Technical
+                ? $"The detailed 3D view stopped twice ({reason}), so the built-in 3D view is used. The graphics card may be short of memory."
+                : "The detailed 3D view stopped working, so a simpler one is used. Closing other programs may help.";
+            if (_renderMode == NiiVueMode) RenderBox.SelectedIndex = 0;
+            return;
+        }
+        SyncText.Text = Technical ? $"The detailed 3D view stopped ({reason}); reloading it." : "Reloading the 3D view…";
+        _niivueReloading = true;
+        if (_renderMode == NiiVueMode) Request3D();
     }
 
     private async void Request3D()
@@ -845,9 +885,19 @@ public sealed partial class ViewerPage : Page
         ShowAllButton.Visibility = several && _hiddenStructures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         HideAllButton.Visibility = several && structures.Any(s => !_hiddenStructures.Contains(s.Label)) ? Visibility.Visible : Visibility.Collapsed;
         ViewControls.Visibility = structures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SurfaceStylePanel.Visibility = _services.SegmentationFor(_seriesId)?.TexturedSurfaces == true ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---- View controls (as in the server's viewer) ---------------------------------------------
+
+    /// <summary>Textures or Colours: how organ surfaces are drawn in 3D.</summary>
+    private async void SurfaceStyle_Click(object sender, RoutedEventArgs e)
+    {
+        bool textured = ReferenceEquals(sender, TexturesButton);
+        TexturesButton.IsChecked = textured;
+        ColoursButton.IsChecked = !textured;
+        await VolumeView.SetNiiVueTexturedAsync(textured);
+    }
 
     /// <summary>Labels: how strongly organs are drawn over the scan on the slices.</summary>
     private async void LabelOpacity_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)

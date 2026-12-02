@@ -24,7 +24,8 @@ public sealed record NiiVueSceneDescription(
     IReadOnlyList<NiiVueMesh> Meshes,
     IReadOnlyList<byte>? HiddenLabels = null,
     double? SliceCalMin = null,
-    double? SliceCalMax = null)
+    double? SliceCalMax = null,
+    bool Textured = false)
 {
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -94,7 +95,7 @@ public static class NiiVueSceneWriter
 
         var slices = sliceWindow ?? window;
         return new NiiVueSceneDescription(includeVolume ? "volume.nii" : null, window.Lower, window.Upper, labelsUrl, colours, meshes,
-            hidden, slices.Lower, slices.Upper);
+            hidden, slices.Lower, slices.Upper, Textured: segmentation?.TexturedSurfaces == true);
     }
 
     /// <summary>Row-major 3×4 voxel → RAS affine for a volume, from its patient (LPS) frame.</summary>

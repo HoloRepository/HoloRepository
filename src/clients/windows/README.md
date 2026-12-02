@@ -146,6 +146,8 @@ The Viewer follows the server's own viewer (`src/server/src/holo/viewer.py`):
 - **Layout:** **3D** (the default) fills the Viewer with the 3D view; **Slices** splits it into axial, coronal, sagittal and 3D views. Pin, Measure and Note draw on the slices, so choosing one switches to Slices.
 - **What is shown in 3D:** the scan (in the bone window) until organs are found; then the organ surfaces only, which include the bones. NiiVue ray-casts a loaded scan on every frame even when it is transparent, so that pass is skipped while surfaces are shown. Turning **Show organs** off, or hiding every organ, shows the scan again.
 - **View panel:** **Labels** sets how strongly organs are coloured on the slices (0.5 to start) and **Mesh** how solid the surfaces are in 3D (1 to start), as the server viewer's sliders do.
+- **Textures / Colours:** with a server that sends the textured mesh, organs are drawn with the server viewer's tissue textures (bundled in `NiiVue/textures`, made by the team in Blender); **Colours** shows the flat organ colours instead.
+- **If the 3D view stops** (for example when the graphics card runs out of shared memory), it reloads itself; after a second stop within two minutes the built-in 3D view is used instead.
 - **Colours and lighting:** each organ takes the tissue colour from the server's mesh, so the organ list, the slices and 3D match the server's viewer, and surfaces use its soft lighting shader.
 - **Organ under the cursor:** moving over a slice shows the organ there (with position and HU when technical details are on).
 - **Showing and hiding organs** changes visibility on the GPU (`holo.setHidden`); nothing is written or loaded again. Each scan and result is loaded into NiiVue once.

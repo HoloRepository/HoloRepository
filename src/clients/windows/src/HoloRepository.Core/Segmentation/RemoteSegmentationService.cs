@@ -50,7 +50,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
                          ?? throw new InvalidOperationException("The server finished but no results were found for this scan.");
 
             byte[]? labels = null;
-            SurfaceMesh? serverMesh = null;
+            SurfaceMesh? serverMesh = null, texturedMesh = null;
             foreach (var f in record.Files)
             {
                 if (f.FileType == ApiFileType.NiftiSegmented)
@@ -59,18 +59,23 @@ public sealed class RemoteSegmentationService : ISegmentationService
                     var nifti = NiftiImage.Read(new MemoryStream(bytes));
                     labels = await Task.Run(() => nifti.ResampleLabelsTo(volume), cancellationToken).ConfigureAwait(false);
                 }
-                else if (f.FileType == ApiFileType.Mz3 && serverMesh is null && f.MeshStyle != ApiMeshStyle.Textured)
+                else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle == ApiMeshStyle.Textured && texturedMesh is null)
                 {
-                    // Only the coloured style for now: both styles share the same geometry.
-                    var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
-                    // Server meshes are in RAS millimetres (NiiVue convention); convert to this volume's space.
-                    serverMesh = Mz3.Read(new MemoryStream(bytes))
-                        .Transform(ras => volume.FromPatient(PatientFrame.RasToLps(ras)));
+                    // Same geometry as the coloured style; per vertex it carries light (R) and tissue (G) for the
+                    // textured shading in the 3D view.
+                    // Optional: without it the organs are shown in their plain colours.
+                    try { texturedMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is HoloRepositoryApiException or InvalidDataException or HttpRequestException) { }
+                }
+                else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle != ApiMeshStyle.Textured && serverMesh is null)
+                {
+                    serverMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false);
                 }
             }
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Building, "Building 3D surfaces…"));
-            var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh), cancellationToken).ConfigureAwait(false);
+            var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh, texturedMesh), cancellationToken)
+                .ConfigureAwait(false);
             progress?.Report(new SegmentationProgress(SegmentationStage.Done, "Done"));
 
             return new SegmentationResult
@@ -80,6 +85,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
                 Addons = request.AddonList,
                 Labels = labels,
                 Structures = structures,
+                TexturedSurfaces = texturedMesh is not null && structures.Any(s => s.Mesh?.Colours is not null),
                 Source = Name,
                 Note = structures.Count == 0 ? "The model did not find any structures in this scan." : null,
             };
@@ -156,24 +162,37 @@ public sealed class RemoteSegmentationService : ISegmentationService
     /// Uses the label map for per-structure colours and volumes. The server's mesh merges every label, so it is
     /// used directly only when there is a single structure or no label map.
     /// </summary>
-    internal static IReadOnlyList<SegmentedStructure> BuildStructures(Volume volume, byte[]? labels, SurfaceMesh? serverMesh)
+    internal static IReadOnlyList<SegmentedStructure> BuildStructures(Volume volume, byte[]? labels, SurfaceMesh? serverMesh,
+        SurfaceMesh? texturedMesh = null)
     {
         if (labels is not null)
         {
             // Use the server's surfaces, split per label, instead of meshing every label again here (slow on a
             // full-size scan). Labels the server mesh has no surface for are meshed locally.
             var serverMeshes = serverMesh is null ? null : ServerMeshSplitter.SplitByLabel(serverMesh, volume, labels);
+            // The textured style's surfaces (same geometry, per-vertex light and tissue) are what 3D shows when the
+            // server sent them; the coloured style gives each organ its colour.
+            var texturedMeshes = texturedMesh is null ? null : ServerMeshSplitter.SplitByLabel(texturedMesh, volume, labels);
             // Each organ takes the server's tissue colour from its surface, as the server's own viewer shows it,
             // so the list, the slices and 3D all match; organs without a coloured surface use the app's palette.
             return SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label),
                 colourOf: (label, name) => ServerColour(serverMeshes?.GetValueOrDefault(label)) ?? LabelPalette.ColourFor(label, name),
-                meshOf: serverMeshes is null ? null : label => serverMeshes.GetValueOrDefault(label));
+                meshOf: serverMeshes is null && texturedMeshes is null
+                    ? null
+                    : label => texturedMeshes?.GetValueOrDefault(label) ?? serverMeshes?.GetValueOrDefault(label));
         }
 
         if (serverMesh is not null)
             return [new SegmentedStructure(1, "Segmented structures", LabelPalette.ColourFor(1, "structures"), 0, 0, serverMesh)];
 
         return Array.Empty<SegmentedStructure>();
+    }
+
+    /// <summary>A server mesh, converted from RAS millimetres (NiiVue's convention) into this volume's space.</summary>
+    private async Task<SurfaceMesh> DownloadMeshAsync(string fileId, Volume volume, CancellationToken cancellationToken)
+    {
+        var bytes = await _api.DownloadFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+        return Mz3.Read(new MemoryStream(bytes)).Transform(ras => volume.FromPatient(PatientFrame.RasToLps(ras)));
     }
 
     /// <summary>The server's colour for a surface (its first vertex, opaque), or null when it has none.</summary>
