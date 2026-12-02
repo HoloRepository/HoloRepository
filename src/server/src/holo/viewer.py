@@ -82,6 +82,8 @@ VIEWER_HTML = """<!doctype html>
   main { position: relative; min-width: 0; }
   canvas { width: 100%; height: 100%; display: block; }
   #hover { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px; pointer-events: none; }
+  #meshHover { position: absolute; right: 12px; top: 10px; padding: 4px 8px; border-radius: 6px;
+    background: var(--panel); border: 1px solid var(--line); font-size: 12px; pointer-events: none; }
   @media (max-width: 700px) {
     body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; }
     aside { border-right: 0; border-bottom: 1px solid var(--line); }
@@ -138,6 +140,7 @@ VIEWER_HTML = """<!doctype html>
 <main>
   <canvas id="gl"></canvas>
   <div id="hover"></div>
+  <div id="meshHover" hidden></div>
 </main>
 
 <script type="module">
@@ -165,6 +168,158 @@ const hasFile = (record, kind) => record.files.some((f) => f.id === `${record.id
 // NiiVue 0.69 ray-casts every loaded volume in the 3D view even at opacity 0: ~90 ms a frame for a 768×768×90 CT,
 // against ~4 ms for a 3.9 M-triangle mesh alone. 3D mode hides the volumes, so skip that pass.
 nv.drawImage3D = () => {};
+
+// Use NiiVue's mesh VAO (position at attribute 0) and camera matrix. Every face's vertices
+// belong to the same organ, so a flat vertex ID identifies the part even if indices are filtered.
+function createMeshPicker(gl) {
+  const program = gl.createProgram();
+  const sources = [
+    [gl.VERTEX_SHADER, `#version 300 es
+      layout(location = 0) in vec3 position;
+      uniform mat4 mvp;
+      flat out highp uint vertex;
+      out highp vec3 mm;
+      void main() {
+        vertex = uint(gl_VertexID) + 1u;
+        mm = position;
+        gl_Position = mvp * vec4(position, 1.0);
+      }`],
+    [gl.FRAGMENT_SHADER, `#version 300 es
+      flat in highp uint vertex;
+      in highp vec3 mm;
+      out highp uvec4 hit;
+      void main() { hit = uvec4(vertex, floatBitsToUint(mm)); }`],
+  ];
+  for (const [type, source] of sources) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    console.warn("Mesh picking shader could not link:", gl.getProgramInfoLog(program));
+    gl.deleteProgram(program);
+    return null;
+  }
+
+  const framebuffer = gl.createFramebuffer();
+  const previousDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+  const previousBuffer = gl.getParameter(gl.RENDERBUFFER_BINDING);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
+  const buffers = [
+    [gl.COLOR_ATTACHMENT0, gl.RGBA32UI],
+    [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24],
+  ].map(([attachment, format]) => {
+    const buffer = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+    gl.renderbufferStorage(gl.RENDERBUFFER, format, 1, 1);
+    gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
+    return buffer;
+  });
+  const complete = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, previousDraw);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, previousBuffer);
+  if (!complete) {
+    buffers.forEach((buffer) => gl.deleteRenderbuffer(buffer));
+    gl.deleteFramebuffer(framebuffer);
+    gl.deleteProgram(program);
+    return null;
+  }
+  return { program, framebuffer, mvp: gl.getUniformLocation(program, "mvp") };
+}
+
+const meshPicker = createMeshPicker(nv.gl);
+const pickPixel = new Uint32Array(4);
+const pickMM = new Float32Array(pickPixel.buffer, 4, 3);
+const emptyPick = new Uint32Array(4);
+
+function pickOrgan(mesh, x, y) {
+  const gl = nv.gl;
+  const { width, height } = gl.canvas;
+  const [mvp] = nv.calculateMvpMatrix(null, [0, 0, width, height], nv.scene.renderAzimuth, nv.scene.renderElevation);
+  const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+  const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+  const viewport = gl.getParameter(gl.VIEWPORT);
+  const program = gl.getParameter(gl.CURRENT_PROGRAM);
+  const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+  const depthFunc = gl.getParameter(gl.DEPTH_FUNC);
+  const depthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
+  const capabilities = [gl.BLEND, gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.CULL_FACE];
+  const enabled = capabilities.map((capability) => gl.isEnabled(capability));
+
+  // Shift the scene viewport so the cursor pixel lands on the 1×1 framebuffer.
+  // The depth test resolves overlapping organs without drawing to the visible canvas.
+  gl.bindFramebuffer(gl.FRAMEBUFFER, meshPicker.framebuffer);
+  gl.viewport(-x, -y, width, height);
+  gl.disable(gl.BLEND);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.CULL_FACE);
+  gl.depthMask(true);
+  gl.depthFunc(gl.LEQUAL);
+  gl.clearBufferuiv(gl.COLOR, 0, emptyPick);
+  gl.clearBufferfv(gl.DEPTH, 0, [1]);
+  gl.useProgram(meshPicker.program);
+  gl.uniformMatrix4fv(meshPicker.mvp, false, mvp);
+  gl.bindVertexArray(mesh.vao);
+  gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pickPixel);
+
+  gl.bindVertexArray(vao);
+  gl.useProgram(program);
+  gl.depthFunc(depthFunc);
+  gl.depthMask(depthMask);
+  capabilities.forEach((capability, i) => (enabled[i] ? gl.enable(capability) : gl.disable(capability)));
+  gl.viewport(...viewport);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+
+  if (!pickPixel[0]) return 0;
+  if (parts.length) {
+    const vertex = pickPixel[0] - 1;
+    return parts.find(({ first_vertex, vertex_count }) =>
+      vertex >= first_vertex && vertex < first_vertex + vertex_count)?.label ?? 0;
+  }
+  const labels = nv.volumes[1];
+  if (!labels) return 0;
+  const voxel = labels.mm2vox(pickMM);
+  if (!voxel.every((v, axis) => v >= 0 && v < labels.dimsRAS[axis + 1])) return 0;
+  return Math.round(labels.getValue(...voxel));
+}
+
+const meshHover = $("meshHover");
+let hoverFrame = 0;
+let pointer;
+function clearMeshHover() {
+  cancelAnimationFrame(hoverFrame);
+  hoverFrame = 0;
+  meshHover.hidden = true;
+}
+
+$("gl").addEventListener("pointerleave", clearMeshHover);
+$("gl").addEventListener("pointerdown", clearMeshHover);
+$("gl").addEventListener("pointermove", (event) => {
+  if (mode !== "3d" || event.pointerType === "touch" || event.buttons) return;
+  pointer = event;
+  if (hoverFrame) return;
+  hoverFrame = requestAnimationFrame(() => {
+    hoverFrame = 0;
+    const mesh = nv.meshes[0];
+    if (!meshPicker || !mesh?.visible || mesh.opacity <= 0 || mesh.indexCount < 3) {
+      meshHover.hidden = true;
+      return;
+    }
+    const { left, top, width, height } = $("gl").getBoundingClientRect();
+    const x = Math.floor((pointer.clientX - left) * nv.gl.canvas.width / width);
+    const y = nv.gl.canvas.height - 1 - Math.floor((pointer.clientY - top) * nv.gl.canvas.height / height);
+    const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
+    const label = inside ? pickOrgan(mesh, x, y) : 0;
+    meshHover.hidden = !label || hiddenLabels.has(label);
+    if (!meshHover.hidden) meshHover.textContent = names[label]?.name ?? `label ${label}`;
+  });
+});
 
 // Mesh shading, softer than NiiVue's default Phong (one hard light, a broad plastic highlight). View space: the camera
 // looks along z, front faces have n.z < 0. Both styles share a key light from above and in front, a weak cool fill from
@@ -384,6 +539,7 @@ $("hide-organs").onclick = () => setAllOrgans(false);
 
 // 3D: only the mesh (a CT volume rendering would hide it). Slices: CT with the label overlay.
 function applyMode() {
+  clearMeshHover();
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
   if (!nv.volumes.length) return;
   const slices = mode === "slices";
@@ -398,6 +554,7 @@ function applyMode() {
 // partway through, stops, so its late files don't land on top of the result now selected.
 let loading = Promise.resolve();
 function show(record) {
+  clearMeshHover();
   current = record.id;
   renderRecords(lastRecords);
   // a failed load was already reported by its caller; the next one still runs
@@ -432,7 +589,7 @@ async function load(record) {
     .then((r) => (r.ok ? r.json() : []))
     .catch(() => []);
   if (stale()) return;
-  parts = foundParts;
+  parts = Array.isArray(foundParts) ? foundParts : [];
   const meshed = await loadMesh(record, stale);
   if (stale()) return;
   renderOrgans();
@@ -545,7 +702,10 @@ $("style").onclick = (event) => {
   loading.catch((e) => setStatus(String(e), "error"));
 };
 $("labelOpacity").oninput = () => { if (mode === "slices" && nv.volumes[1]) nv.setOpacity(1, Number($("labelOpacity").value)); };
-$("meshOpacity").oninput = () => { if (mode === "3d" && nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", Number($("meshOpacity").value)); };
+$("meshOpacity").oninput = () => {
+  clearMeshHover();
+  if (mode === "3d" && nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", Number($("meshOpacity").value));
+};
 
 const records = await loadRecords();
 if (records.length) show(records[0]).catch((e) => setStatus(String(e), "error"));
