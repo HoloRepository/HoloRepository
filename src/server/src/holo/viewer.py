@@ -1,13 +1,16 @@
 """Standalone viewer for local iteration."""
 
 import json
+import zlib
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import FileResponse, HTMLResponse
+from nibabel.filebasedimages import ImageFileError
 
 from holo.jobs import store
-from holo.processing.texturing import TISSUES, Tissue
+from holo.processing.legacy_mesh_parts import recover_mesh_parts
+from holo.processing.texturing import LABELS, TISSUES, Tissue
 
 router = APIRouter(include_in_schema=False)
 TEXTURES = Path(__file__).parent / "viewer_textures"
@@ -35,11 +38,23 @@ async def viewer_labels(job_id: str) -> dict[str, dict[str, str | int | None]]:
 
 
 @router.get("/viewer/mesh-parts/{job_id}")
-async def viewer_mesh_parts(job_id: str) -> list[dict[str, int]]:
-    """The job's mesh-parts.json, with per-label vertex and face ranges for both mesh styles."""
-    if (folder := store.folder(job_id)) is None or not (path := folder / store.MESH_PARTS).is_file():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No mesh parts for job {job_id}.")
-    return json.loads(path.read_text(encoding="utf-8"))
+def viewer_mesh_parts(job_id: str) -> list[dict[str, int]]:
+    """Per-label vertex and face ranges, recovered from older meshes when possible."""
+    if (folder := store.folder(job_id)) is not None:
+        path = folder / store.MESH_PARTS
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+        mesh = store.file_path(f"{job_id}-mesh-coloured")
+        labels = store.file_path(f"{job_id}-labels")
+        table = folder / store.LABEL_TABLE
+        if mesh and labels and table.is_file():
+            try:
+                expected = sorted(map(int, json.loads(table.read_text(encoding="utf-8"))))
+                if parts := recover_mesh_parts(mesh, labels, expected):
+                    return parts
+            except OSError, EOFError, ValueError, ImageFileError, zlib.error:
+                pass
+    raise HTTPException(status.HTTP_404_NOT_FOUND, f"No mesh parts for job {job_id}.")
 
 
 VIEWER_HTML = """<!doctype html>
@@ -56,7 +71,7 @@ VIEWER_HTML = """<!doctype html>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
     font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  body { display: grid; grid-template-columns: 300px 1fr; }
+  body { display: grid; grid-template-columns: 300px minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); }
   aside { background: var(--panel); border-right: 1px solid var(--line); padding: 16px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 20px; }
   h1 { font-size: 16px; margin: 0; }
@@ -77,16 +92,42 @@ VIEWER_HTML = """<!doctype html>
   #records button { width: 100%; text-align: left; background: transparent; color: var(--text);
     border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12px; }
   #records button.on { border-color: var(--accent); }
-  #organ-list { max-height: 240px; overflow-y: auto; }
+  #organ-sidebar { width: 260px; min-height: 0; overflow: auto; background: var(--panel);
+    border-left: 1px solid var(--line); }
+  #organ-sidebar > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center;
+    justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line);
+    background: var(--panel); }
+  #organ-title { margin: 0; color: var(--text); font-size: 14px; letter-spacing: normal; text-transform: none; }
+  #open-organs, #close-organs { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+  #open-organs:hover, #close-organs:hover { background: var(--line); }
+  #close-organs { padding: 5px 8px; }
+  #organ-panel { padding: 12px; }
+  #organ-list { margin-top: 12px; }
+  .organ-group { position: relative; }
+  .organ-group + .organ-group { border-top: 1px solid var(--line); }
+  .organ-group .organ-group { margin-left: 14px; }
+  .organ-group summary { padding: 9px 32px 9px 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .organ-group-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center end;
+    width: 30px; height: 35px; padding-right: 4px; margin: 0; cursor: pointer; }
+  .organ-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 9px;
+    margin: 0; padding: 6px 4px; border-radius: 4px; cursor: pointer; }
+  .organ-row:hover, .organ-row:focus-within { background: var(--line); }
+  .organ-row input, .organ-group-toggle input { margin: 0; accent-color: var(--accent); }
+  .organ-swatch { width: 20px; height: 20px; border: 1px solid #ffffff30; border-radius: 4px;
+    background-position: center; background-size: cover; }
   .empty { color: var(--muted); }
-  main { position: relative; min-width: 0; }
-  canvas { width: 100%; height: 100%; display: block; }
+  main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
   #hover { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px; pointer-events: none; }
-  #meshHover { position: absolute; right: 12px; top: 10px; padding: 4px 8px; border-radius: 6px;
-    background: var(--panel); border: 1px solid var(--line); font-size: 12px; pointer-events: none; }
-  @media (max-width: 700px) {
-    body { grid-template-columns: 1fr; grid-template-rows: auto 60vh; }
+  #viewport-controls { position: absolute; right: 12px; top: 10px; display: grid; justify-items: end;
+    gap: 8px; pointer-events: none; }
+  #open-organs { pointer-events: auto; }
+  #meshHover { padding: 4px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line);
+    font-size: 12px; }
+  @media (max-width: 860px) {
+    body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 60vh auto; }
     aside { border-right: 0; border-bottom: 1px solid var(--line); }
+    #organ-sidebar { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
   }
 </style>
 </head>
@@ -123,9 +164,23 @@ VIEWER_HTML = """<!doctype html>
     <h2>Results</h2>
     <ul id="records"><li class="empty">Loading…</li></ul>
   </section>
+</aside>
 
-  <section>
-    <h2>Organs</h2>
+<main>
+  <canvas id="gl"></canvas>
+  <div id="hover"></div>
+  <div id="viewport-controls">
+    <button id="open-organs" type="button" aria-controls="organ-sidebar" aria-expanded="false">Organs</button>
+    <div id="meshHover" hidden></div>
+  </div>
+</main>
+
+<section id="organ-sidebar" aria-labelledby="organ-title" hidden>
+  <header>
+    <h2 id="organ-title">Organs</h2>
+    <button id="close-organs" type="button" aria-label="Close organs sidebar">Close</button>
+  </header>
+  <div id="organ-panel">
     <div id="organ-controls" hidden>
       <div class="seg">
         <button id="show-organs">Show all</button>
@@ -134,19 +189,23 @@ VIEWER_HTML = """<!doctype html>
       <div id="organ-list"></div>
     </div>
     <div id="organ-note" class="empty">Select a result to see its organs.</div>
-  </section>
-</aside>
-
-<main>
-  <canvas id="gl"></canvas>
-  <div id="hover"></div>
-  <div id="meshHover" hidden></div>
-</main>
+  </div>
+</section>
 
 <script type="module">
 import { Niivue, NVMesh, SLICE_TYPE, SHOW_RENDER } from "https://cdn.jsdelivr.net/npm/@niivue/niivue@0.69.0/dist/index.js";
 
 const $ = (id) => document.getElementById(id);
+function setOrganSidebar(open) {
+  $("organ-sidebar").hidden = !open;
+  const button = $("open-organs");
+  button.hidden = open;
+  button.setAttribute("aria-expanded", String(open));
+  (open ? $("close-organs") : button).focus();
+}
+$("open-organs").onclick = () => setOrganSidebar(true);
+$("close-organs").onclick = () => setOrganSidebar(false);
+
 const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: false, isColorbar: false,
                         multiplanarShowRender: SHOW_RENDER.NEVER });
 await nv.attachTo("gl");
@@ -155,9 +214,11 @@ let names = {}; // label id → {name, parent}, from the job's labels.json
 let parts = [];
 const hiddenLabels = new Set();
 let fullTriangles = null;
+const organName = (id) => (names[id]?.name ?? `Label ${id}`)
+  .replace(/(^|[ -])[a-z]/g, (letter) => letter.toUpperCase());
 nv.onLocationChange = (data) => {
   const id = Math.round(data.values?.[1]?.value ?? 0);
-  $("hover").textContent = `${data.string}${id ? ` · ${names[id]?.name ?? `label ${id}`}` : ""}`;
+  $("hover").textContent = `${data.string}${id ? ` · ${organName(id)}` : ""}`;
 };
 
 let mode = "3d";
@@ -214,7 +275,7 @@ function createMeshPicker(gl) {
   ].map(([attachment, format]) => {
     const buffer = gl.createRenderbuffer();
     gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
-    gl.renderbufferStorage(gl.RENDERBUFFER, format, 1, 1);
+    gl.renderbufferStorage(gl.RENDERBUFFER, format, 3, 3);
     gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
     return buffer;
   });
@@ -231,9 +292,10 @@ function createMeshPicker(gl) {
 }
 
 const meshPicker = createMeshPicker(nv.gl);
-const pickPixel = new Uint32Array(4);
-const pickMM = new Float32Array(pickPixel.buffer, 4, 3);
+const pickPixels = new Uint32Array(3 * 3 * 4);
+const pickMM = new Float32Array(pickPixels.buffer);
 const emptyPick = new Uint32Array(4);
+const pickOrder = [4, 1, 3, 5, 7, 0, 2, 6, 8]; // centre, then nearest pixels for antialiased edges
 
 function pickOrgan(mesh, x, y) {
   const gl = nv.gl;
@@ -249,10 +311,10 @@ function pickOrgan(mesh, x, y) {
   const capabilities = [gl.BLEND, gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.CULL_FACE];
   const enabled = capabilities.map((capability) => gl.isEnabled(capability));
 
-  // Shift the scene viewport so the cursor pixel lands on the 1×1 framebuffer.
+  // Shift the viewport so the cursor lands at the centre of the picking framebuffer.
   // The depth test resolves overlapping organs without drawing to the visible canvas.
   gl.bindFramebuffer(gl.FRAMEBUFFER, meshPicker.framebuffer);
-  gl.viewport(-x, -y, width, height);
+  gl.viewport(1 - x, 1 - y, width, height);
   gl.disable(gl.BLEND);
   gl.disable(gl.SCISSOR_TEST);
   gl.enable(gl.DEPTH_TEST);
@@ -265,7 +327,7 @@ function pickOrgan(mesh, x, y) {
   gl.uniformMatrix4fv(meshPicker.mvp, false, mvp);
   gl.bindVertexArray(mesh.vao);
   gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
-  gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pickPixel);
+  gl.readPixels(0, 0, 3, 3, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pickPixels);
 
   gl.bindVertexArray(vao);
   gl.useProgram(program);
@@ -276,15 +338,24 @@ function pickOrgan(mesh, x, y) {
   gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
 
-  if (!pickPixel[0]) return 0;
+  for (const pixel of pickOrder) {
+    const offset = pixel * 4;
+    if (!pickPixels[offset]) continue;
+    const label = labelAtPick(offset);
+    if (label) return label;
+  }
+  return 0;
+}
+
+function labelAtPick(offset) {
   if (parts.length) {
-    const vertex = pickPixel[0] - 1;
+    const vertex = pickPixels[offset] - 1;
     return parts.find(({ first_vertex, vertex_count }) =>
       vertex >= first_vertex && vertex < first_vertex + vertex_count)?.label ?? 0;
   }
   const labels = nv.volumes[1];
   if (!labels) return 0;
-  const voxel = labels.mm2vox(pickMM);
+  const voxel = labels.mm2vox(pickMM.subarray(offset + 1, offset + 4));
   if (!voxel.every((v, axis) => v >= 0 && v < labels.dimsRAS[axis + 1])) return 0;
   return Math.round(labels.getValue(...voxel));
 }
@@ -317,7 +388,7 @@ $("gl").addEventListener("pointermove", (event) => {
     const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
     const label = inside ? pickOrgan(mesh, x, y) : 0;
     meshHover.hidden = !label || hiddenLabels.has(label);
-    if (!meshHover.hidden) meshHover.textContent = names[label]?.name ?? `label ${label}`;
+    if (!meshHover.hidden) meshHover.textContent = organName(label);
   });
 });
 
@@ -432,6 +503,8 @@ void main() {
 // its drawing tools' graph cut). Until they load, textured meshes draw in each tissue's flat tint.
 const COLOUR_UNIT = 13, NORMAL_UNIT = 14, SURFACE_UNIT = 15;
 const TISSUES = __TISSUES__;
+const LABEL_TISSUES = __LABEL_TISSUES__;
+const TISSUE_COLOURS = __TISSUE_COLOURS__;
 {
   const gl = nv.gl;
   const program = nv.meshShaders[SOFT_SHADER].shader.program;
@@ -499,8 +572,48 @@ function applyOrganVisibility(mesh) {
     }
   }
   if (mesh.tris === tris) return;
+  clearMeshHover();
   mesh.tris = tris;
   mesh.updateMesh(nv.gl);
+}
+
+const organGroups = ["Internal Organs", "Blood Vessels", "Bones", "Muscles", "Nervous System", "Other Structures"];
+const tissueGroups = {
+  artery: "Blood Vessels", vein: "Blood Vessels", bone: "Bones", muscle: "Muscles",
+  nerve: "Nervous System", brain: "Nervous System", other: "Other Structures",
+};
+const organOrder = new Intl.Collator(undefined, { numeric: true });
+const organSubgroups = {
+  "Bones": [
+    { name: "Vertebrae", pattern: /^vertebrae [ctls][0-9]+$/i, compare: compareVertebrae },
+    { name: "Ribs", pattern: /^(left|right) rib [0-9]+$/i },
+  ],
+  "Internal Organs": [
+    { name: "Lung Lobes", pattern: /^(left|right) lung .+ lobe$/i },
+  ],
+};
+
+function compareVertebrae(a, b) {
+  const level = ({ label }) => organName(label).split(" ").at(-1);
+  const left = level(a);
+  const right = level(b);
+  const regions = "CTLS"; // cervical, thoracic, lumbar, sacral
+  return regions.indexOf(left[0]) - regions.indexOf(right[0]) || organOrder.compare(left, right);
+}
+
+function updateOrganSwatches() {
+  const list = $("organ-list");
+  const textured = list.dataset.style === "textured";
+  const rgba = nv.meshes[0]?.rgba255;
+  for (const swatch of list.querySelectorAll(".organ-swatch")) {
+    const offset = Number(swatch.dataset.vertex) * 4;
+    const bakedTissue = textured ? TISSUES[rgba?.[offset + 1]] : null;
+    const tissue = bakedTissue ?? LABEL_TISSUES[swatch.dataset.label] ?? "other";
+    const colour = !textured && rgba?.length >= offset + 4
+      ? rgba.subarray(offset, offset + 3) : TISSUE_COLOURS[tissue];
+    swatch.style.backgroundColor = `rgb(${colour.join(", ")})`;
+    swatch.style.backgroundImage = textured ? `url("/viewer/textures/${tissue}.jpg")` : "";
+  }
 }
 
 function renderOrgans(note = "Organ visibility is unavailable for this result.") {
@@ -509,33 +622,94 @@ function renderOrgans(note = "Organ visibility is unavailable for this result.")
   $("organ-controls").hidden = !parts.length;
   $("organ-note").hidden = !!parts.length;
   $("organ-note").textContent = note;
-  const name = (label) => names[label]?.name ?? `label ${label}`;
-  for (const { label } of [...parts].sort((a, b) => name(a.label).localeCompare(name(b.label)))) {
-    const row = document.createElement("label");
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.checked = !hiddenLabels.has(label);
-    box.onchange = () => {
-      if (box.checked) hiddenLabels.delete(label);
-      else hiddenLabels.add(label);
-      applyOrganVisibility(nv.meshes[0]);
-      nv.drawScene();
-    };
-    row.append(box, name(label));
-    list.append(row);
+  const groups = new Map(organGroups.map((name) => [name, []]));
+  for (const part of [...parts].sort((a, b) => organOrder.compare(organName(a.label), organName(b.label)))) {
+    const tissue = LABEL_TISSUES[part.label] ?? "other";
+    groups.get(tissueGroups[tissue] ?? "Internal Organs").push(part);
+  }
+  for (const [name, members] of groups) {
+    if (!members.length) continue;
+    list.append(organGroup(name, members, organGroupRows(name, members), !list.firstElementChild));
+  }
+  syncOrganCheckboxes();
+  updateOrganSwatches();
+}
+
+function organGroupRows(name, members) {
+  const remaining = new Set(members);
+  const rows = [];
+  for (const rule of organSubgroups[name] ?? []) {
+    const matching = Array.from(remaining).filter(({ label }) => rule.pattern.test(organName(label)));
+    if (!matching.length) continue;
+    if (rule.compare) matching.sort(rule.compare);
+    for (const part of matching) remaining.delete(part);
+    rows.push(organGroup(rule.name, matching, matching.map(organRow)));
+  }
+  return [...rows, ...Array.from(remaining, organRow)];
+}
+
+function organGroup(name, members, rows, open = false) {
+  const section = document.createElement("div");
+  section.className = "organ-group";
+  const toggle = document.createElement("label");
+  toggle.className = "organ-group-toggle";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.setAttribute("aria-label", `${name} visibility`);
+  box.onchange = () => setOrgansVisible(members, box.checked);
+  toggle.append(box);
+  const group = document.createElement("details");
+  group.open = open;
+  const heading = document.createElement("summary");
+  heading.textContent = name;
+  group.append(heading, ...rows);
+  section.append(toggle, group);
+  return section;
+}
+
+function organRow(part) {
+  const { label, first_vertex } = part;
+  const row = document.createElement("label");
+  row.className = "organ-row";
+  const swatch = document.createElement("span");
+  swatch.className = "organ-swatch";
+  swatch.dataset.label = label;
+  swatch.dataset.vertex = first_vertex;
+  swatch.setAttribute("aria-hidden", "true");
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.value = label;
+  box.onchange = () => setOrgansVisible([part], box.checked);
+  row.append(swatch, organName(label), box);
+  return row;
+}
+
+function syncOrganCheckboxes() {
+  for (const group of $("organ-list").querySelectorAll(".organ-group")) {
+    const members = group.querySelectorAll(".organ-row input");
+    let visibleCount = 0;
+    for (const box of members) {
+      box.checked = !hiddenLabels.has(Number(box.value));
+      if (box.checked) visibleCount++;
+    }
+    const toggle = group.querySelector(":scope > .organ-group-toggle input");
+    toggle.checked = visibleCount === members.length;
+    toggle.indeterminate = visibleCount > 0 && !toggle.checked;
   }
 }
 
-function setAllOrgans(visible) {
-  hiddenLabels.clear();
-  if (!visible) for (const { label } of parts) hiddenLabels.add(label);
-  for (const box of $("organ-list").querySelectorAll("input")) box.checked = visible;
+function setOrgansVisible(members, visible) {
+  for (const { label } of members) {
+    if (visible) hiddenLabels.delete(label);
+    else hiddenLabels.add(label);
+  }
+  syncOrganCheckboxes();
   applyOrganVisibility(nv.meshes[0]);
   nv.drawScene();
 }
 
-$("show-organs").onclick = () => setAllOrgans(true);
-$("hide-organs").onclick = () => setAllOrgans(false);
+$("show-organs").onclick = () => setOrgansVisible(parts, true);
+$("hide-organs").onclick = () => setOrgansVisible(parts, false);
 
 // 3D: only the mesh (a CT volume rendering would hide it). Slices: CT with the label overlay.
 function applyMode() {
@@ -610,7 +784,9 @@ async function loadMesh(record, stale) {
   for (const m of [...nv.meshes]) nv.removeMesh(m);
   const program = nv.meshShaders[SOFT_SHADER].shader.program;
   nv.gl.useProgram(program);
-  nv.gl.uniform1f(nv.gl.getUniformLocation(program, "textured"), kind === "mesh-textured" ? 1 : 0);
+  const textured = kind === "mesh-textured";
+  nv.gl.uniform1f(nv.gl.getUniformLocation(program, "textured"), textured ? 1 : 0);
+  $("organ-list").dataset.style = textured ? "textured" : "coloured";
   nv.addMesh(mesh);
   nv.setMeshShader(mesh.id, SOFT_SHADER);
   return true;
@@ -696,6 +872,7 @@ $("style").onclick = (event) => {
     if (current !== record.id) return;
     setStatus("Loading mesh…", "busy");
     await loadMesh(record, () => current !== record.id);
+    updateOrganSwatches();
     applyMode();
     setStatus("");
   });
@@ -734,7 +911,10 @@ def _tissue_glsl() -> str:
     ])  # fmt: skip
 
 
-# The texture layers the mesh shader indexes, and its per-tissue constants, from the one Tissue list the meshes use
-VIEWER_HTML = VIEWER_HTML.replace("__TISSUES__", json.dumps([str(t) for t in Tissue])).replace(
-    "__TISSUE_GLSL__", _tissue_glsl()
+# Use the same tissue assignments, colours and textures for the mesh and the organ sidebar.
+VIEWER_HTML = (
+    VIEWER_HTML.replace("__TISSUES__", json.dumps([str(t) for t in Tissue]))
+    .replace("__TISSUE_GLSL__", _tissue_glsl())
+    .replace("__LABEL_TISSUES__", json.dumps(LABELS))
+    .replace("__TISSUE_COLOURS__", json.dumps({tissue: look.colour for tissue, look in TISSUES.items()}))
 )
