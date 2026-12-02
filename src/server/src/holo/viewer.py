@@ -77,6 +77,7 @@ VIEWER_HTML = """<!doctype html>
   #records button { width: 100%; text-align: left; background: transparent; color: var(--text);
     border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12px; }
   #records button.on { border-color: var(--accent); }
+  #organ-list { max-height: 240px; overflow-y: auto; }
   .empty { color: var(--muted); }
   main { position: relative; min-width: 0; }
   canvas { width: 100%; height: 100%; display: block; }
@@ -120,6 +121,18 @@ VIEWER_HTML = """<!doctype html>
     <h2>Results</h2>
     <ul id="records"><li class="empty">Loading…</li></ul>
   </section>
+
+  <section>
+    <h2>Organs</h2>
+    <div id="organ-controls" hidden>
+      <div class="seg">
+        <button id="show-organs">Show all</button>
+        <button id="hide-organs">Hide all</button>
+      </div>
+      <div id="organ-list"></div>
+    </div>
+    <div id="organ-note" class="empty">Select a result to see its organs.</div>
+  </section>
 </aside>
 
 <main>
@@ -136,6 +149,9 @@ const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: fa
 await nv.attachTo("gl");
 window.nv = nv; // for poking at the scene from the browser console
 let names = {}; // label id → {name, parent}, from the job's labels.json
+let parts = [];
+const hiddenLabels = new Set();
+let fullTriangles = null;
 nv.onLocationChange = (data) => {
   const id = Math.round(data.values?.[1]?.value ?? 0);
   $("hover").textContent = `${data.string}${id ? ` · ${names[id]?.name ?? `label ${id}`}` : ""}`;
@@ -313,6 +329,59 @@ function setStatus(text, kind = "") {
   $("status").className = kind;
 }
 
+function applyOrganVisibility(mesh) {
+  if (!mesh || !fullTriangles) return;
+  let tris = fullTriangles;
+  if (hiddenLabels.size) {
+    const visible = parts.filter(({ label }) => !hiddenLabels.has(label));
+    const count = visible.reduce((sum, part) => sum + part.face_count * 3, 0);
+    tris = new Uint32Array(count);
+    let offset = 0;
+    for (const { first_face, face_count } of visible) {
+      const indices = fullTriangles.subarray(first_face * 3, (first_face + face_count) * 3);
+      tris.set(indices, offset);
+      offset += indices.length;
+    }
+  }
+  if (mesh.tris === tris) return;
+  mesh.tris = tris;
+  mesh.updateMesh(nv.gl);
+}
+
+function renderOrgans(note = "Organ visibility is unavailable for this result.") {
+  const list = $("organ-list");
+  list.replaceChildren();
+  $("organ-controls").hidden = !parts.length;
+  $("organ-note").hidden = !!parts.length;
+  $("organ-note").textContent = note;
+  const name = (label) => names[label]?.name ?? `label ${label}`;
+  for (const { label } of [...parts].sort((a, b) => name(a.label).localeCompare(name(b.label)))) {
+    const row = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !hiddenLabels.has(label);
+    box.onchange = () => {
+      if (box.checked) hiddenLabels.delete(label);
+      else hiddenLabels.add(label);
+      applyOrganVisibility(nv.meshes[0]);
+      nv.drawScene();
+    };
+    row.append(box, name(label));
+    list.append(row);
+  }
+}
+
+function setAllOrgans(visible) {
+  hiddenLabels.clear();
+  if (!visible) for (const { label } of parts) hiddenLabels.add(label);
+  for (const box of $("organ-list").querySelectorAll("input")) box.checked = visible;
+  applyOrganVisibility(nv.meshes[0]);
+  nv.drawScene();
+}
+
+$("show-organs").onclick = () => setAllOrgans(true);
+$("hide-organs").onclick = () => setAllOrgans(false);
+
 // 3D: only the mesh (a CT volume rendering would hide it). Slices: CT with the label overlay.
 function applyMode() {
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
@@ -338,6 +407,10 @@ function show(record) {
 
 async function load(record) {
   const stale = () => current !== record.id;
+  parts = [];
+  hiddenLabels.clear();
+  fullTriangles = null;
+  renderOrgans("Loading organs…");
   setStatus("Loading result…", "busy");
   const has = (kind) => hasFile(record, kind);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
@@ -355,8 +428,14 @@ async function load(record) {
     if (stale()) return;
     names = found;
   }
+  const foundParts = await fetch(`/viewer/mesh-parts/${record.id}`)
+    .then((r) => (r.ok ? r.json() : []))
+    .catch(() => []);
+  if (stale()) return;
+  parts = foundParts;
   const meshed = await loadMesh(record, stale);
   if (stale()) return;
+  renderOrgans();
   if (!meshed && mode === "3d") mode = "slices";
   applyMode();
   setStatus(meshed ? "" : "No mesh for this result: showing slices.");
@@ -369,6 +448,8 @@ async function loadMesh(record, stale) {
   if (!kind) return false;
   const mesh = await NVMesh.loadFromUrl({ url: `/files/${record.id}-${kind}`, name: `${kind}.mz3`, gl: nv.gl });
   if (stale()) return false;
+  fullTriangles = mesh.tris;
+  applyOrganVisibility(mesh);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
   const program = nv.meshShaders[SOFT_SHADER].shader.program;
   nv.gl.useProgram(program);
