@@ -15,6 +15,7 @@ from holo.settings import data_dir
 JOB_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex
 RUN = "run.json"
 LABEL_TABLE = "labels.json"
+MESH_PARTS = "mesh-parts.json"
 MSG_CHARS = 200
 
 # A file's id is "<job id>-<kind>"; each kind is one downloadable file.

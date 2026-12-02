@@ -34,6 +34,14 @@ async def viewer_labels(job_id: str) -> dict[str, dict[str, str | int | None]]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@router.get("/viewer/mesh-parts/{job_id}")
+async def viewer_mesh_parts(job_id: str) -> list[dict[str, int]]:
+    """The job's mesh-parts.json, with per-label vertex and face ranges for both mesh styles."""
+    if (folder := store.folder(job_id)) is None or not (path := folder / store.MESH_PARTS).is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No mesh parts for job {job_id}.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 VIEWER_HTML = """<!doctype html>
 <html lang="en">
 <head>
