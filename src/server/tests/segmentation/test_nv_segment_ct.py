@@ -184,14 +184,16 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
 def test_stream_reports_progress_after_each_batch(small, monkeypatch):
     monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 2)
     padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
-    rows = plan_rows(tuple(padded.shape[2:]))
-    reported: list[float] = []
-    list(stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer(), reported.append))
+    x, y, z = padded.shape[2:]
+    rows = plan_rows((x, y, z))
+    reported: list[tuple[int, int]] = []
+    slabs = stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer(), lambda *a: reported.append(a))
+    list(slabs)
 
     total = sum(len(row.windows) for row in rows)
     batches = [min(2, len(row.windows) - first) for row in rows for first in range(0, len(row.windows), 2)]
-    assert reported == [0.0] + [done / total for done in np.cumsum(batches)]
-    assert reported[-1] == 1.0
+    assert reported == [(0, total)] + [(int(done), total) for done in np.cumsum(batches)]
+    assert reported[-1] == (total, total)
 
 
 @pytest.mark.parametrize(

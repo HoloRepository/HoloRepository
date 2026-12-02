@@ -85,13 +85,13 @@ def stream(
     device: Device,
     window_gb: float | None,
     timer: StageTimer,
-    progress: Callable[[float], None] | None = None,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Iterator[Slab]:
     """Run the rows in Z order on the padded image, yielding each slab as soon as it is final, padding stripped.
 
     Keeps one row's depth of scores and window counts on the device, or in system RAM when they don't fit there
-    (same sums, slower). Each row's work is timed as "inference". `progress` gets 0 before the first window, then the
-    fraction of windows done after each batch.
+    (same sums, slower). Each row's work is timed as "inference". `progress` gets (0, windows) before the first window,
+    then the windows done after each batch.
     """
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
@@ -107,8 +107,8 @@ def stream(
 
     xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)
     total, done = sum(len(row.windows) for row in rows), 0
-    report = progress or (lambda fraction: None)
-    report(0.0)
+    report = progress or (lambda done, total: None)
+    report(0, total)
     for i, row in enumerate(rows):
         with timer("inference"):
             for first in range(0, len(row.windows), n):
@@ -122,7 +122,7 @@ def stream(
                     count_buffer[x, y, in_buffer] += 1
                 del crops, scores
                 done += len(batch)
-                report(done / total)
+                report(done, total)
             device.sync()
 
         # Slices before the next row's start are final: hand them out a few at a time, so no copy of the whole

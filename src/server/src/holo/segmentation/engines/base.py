@@ -28,14 +28,15 @@ class Engine(ABC):
 
     @abstractmethod
     def work(self, ct: sitk.Image) -> int:
-        """How much work segmenting `ct` is, in the engine's own units, from its size alone: the ETA's scale."""
+        """How much work segmenting `ct` is, in the engine's own units, from its size alone: an upper bound for the
+        `total` that `segment` reports, which the ETA scales its rates by until then."""
 
     @abstractmethod
     def segment(
-        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[float], None] | None = None
+        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[int, int], None] | None = None
     ) -> Segmentation:
-        """Standard CT (Int16 HU) → its labels. `progress`: called with 0 when inference starts, then the fraction
-        of it done."""
+        """Standard CT (Int16 HU) → its labels. `progress(done, total)`: called with done 0 when inference starts,
+        then after each step; `total` is the real amount of work, in `work`'s units."""
 
     @abstractmethod
     def describe(self) -> dict[str, Any]:

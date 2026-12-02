@@ -49,19 +49,19 @@ class Engine:
         return WORK
 
     def segment(self, ct, timer, progress=None):
-        report = progress or (lambda fraction: None)
+        report = progress or (lambda done, total: None)
         self.running += 1
         self.most_at_once = max(self.most_at_once, self.running)
         try:
             with timer("inference"):
-                report(0.0)
+                report(0, WORK)
                 time.sleep(0.05)
-                report(0.5)
+                report(WORK // 2, WORK)
                 self.halfway.set()
                 self.release.wait(5)
                 if self.error:
                     raise self.error
-                report(1.0)
+                report(WORK, WORK)
             array = np.zeros(sitk.GetArrayViewFromImage(ct).shape, np.uint16)
             array[:3, :2, :2] = LIVER  # fits the smallest test CT (6 x 4 x 5)
             array[:2, 2:4, 3:5] = SPLEEN
@@ -429,27 +429,76 @@ def test_failed_load_fails_waiting_jobs_then_next_job_retries(start_server, tmp_
     assert server.loads == 2
 
 
-def test_status_estimates_the_running_job_and_the_ones_waiting(start_server, tmp_path):
+def test_status_estimates_the_running_job_and_the_ones_waiting(start_server, tmp_path, monkeypatch):
     engine = Engine(hold=True)
     server = start_server(engine=engine)
     running = server.post(nifti(tmp_path)).json()["id"]
     assert engine.halfway.wait(5)
     waiting = server.post(nifti(tmp_path), addons="liver").json()["id"]
+    now = eta.clock()
+    monkeypatch.setattr(eta, "clock", lambda: now)  # both answers from the same moment
 
     first, second = (server.client.get("/job-status", params={"job_id": i}).json() for i in (running, waiting))
     rates = eta.DEFAULTS["cpu"]
     after_inference = rates.finishing * WORK
     assert first["status"] == "in_progress" and first["queue_position"] == 0
     # Halfway in ~0.05 s: this job's own pace says the rest of inference is as quick, whatever the rate.
-    assert after_inference <= first["eta_seconds"] <= after_inference + 2
-    whole = eta.full(WORK, ["liver"], rates)
+    assert after_inference - 1 <= first["eta_seconds"] <= after_inference + 1
     assert second["status"] == "in_queue" and second["queue_position"] == 1
-    assert second["eta_seconds"] - first["eta_seconds"] in (whole - 1, whole)  # after the running one
+    assert second["eta_seconds"] - first["eta_seconds"] == eta.full(WORK, ["liver"], rates)  # after the running one
 
+    monkeypatch.setattr(eta, "clock", time.monotonic)
     engine.release.set()
     for job_id in (running, waiting):
         found = wait(server, job_id, "done")
         assert (found.queue_position, found.eta_seconds) == (None, None)
+
+
+class Unsized(Engine):
+    def work(self, ct):
+        raise ValueError("odd CT")
+
+
+def test_jobs_still_run_when_their_size_cannot_be_worked_out(start_server, tmp_path):
+    """The estimate is left out (null), never the job."""
+    engine = Unsized(hold=True)
+    server = start_server(engine=engine)
+    running = server.post(nifti(tmp_path)).json()["id"]
+    assert engine.halfway.wait(5)
+    waiting = server.post(nifti(tmp_path)).json()["id"]
+
+    first, second = (server.client.get("/job-status", params={"job_id": i}).json() for i in (running, waiting))
+    assert (first["status"], first["queue_position"], first["eta_seconds"]) == ("in_progress", 0, None)
+    assert (second["status"], second["queue_position"], second["eta_seconds"]) == ("in_queue", 1, None)
+    engine.release.set()
+    for job_id in (running, waiting):
+        wait(server, job_id, "done")
+
+
+def test_jobs_keep_their_place_while_a_failed_load_is_retried(start_server, tmp_path):
+    retrying = threading.Event()
+
+    def hook(n):
+        if n == 1:
+            raise RuntimeError("no internet")
+        retrying.wait(5)
+
+    server = start_server(load_hook=hook)
+    end = time.monotonic() + 5
+    while server.loads < 1 and time.monotonic() < end:
+        time.sleep(0.01)
+    first, second = (server.post(nifti(tmp_path)).json()["id"] for _ in range(2))
+    while server.loads < 2 and time.monotonic() < end:  # the first job makes it load again
+        time.sleep(0.01)
+
+    statuses = [server.client.get("/job-status", params={"job_id": i}).json() for i in (first, second)]
+    assert [(s["status"], s["queue_position"], s["eta_seconds"]) for s in statuses] == [
+        ("in_queue", 0, None),  # no estimate before a load has worked
+        ("in_queue", 1, None),
+    ]
+    retrying.set()
+    for job_id in (first, second):
+        wait(server, job_id, "done")
 
 
 def test_each_add_on_is_reported_to_the_estimate_whatever_its_outcome(start_server, tmp_path, monkeypatch):

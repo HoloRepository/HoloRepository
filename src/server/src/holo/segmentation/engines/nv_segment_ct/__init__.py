@@ -50,7 +50,7 @@ class NVSegmentCT(Engine):
         return sum(len(row.windows) for row in plan_rows(shape))  # type: ignore[arg-type]
 
     def segment(
-        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[float], None] | None = None
+        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[int, int], None] | None = None
     ) -> Segmentation:
         if self.device is None or self.model is None:
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
