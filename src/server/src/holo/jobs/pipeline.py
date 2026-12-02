@@ -20,7 +20,7 @@ import torch
 from holo import devices
 from holo.ct_input import ras_affine, write_ct
 from holo.devices import Device
-from holo.jobs import store
+from holo.jobs import eta, store
 from holo.models import SegmentationModel, Status
 from holo.processing.export import export_mesh_variants
 from holo.processing.meshing import mesh_labels
@@ -75,8 +75,9 @@ def load() -> Loaded:
     return Loaded(device, engines, addons)
 
 
-def run(job: Job, loaded: Loaded) -> None:
-    """Segment one job and write its files to job.folder; raises on failure (run.json is written either way)."""
+def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
+    """Segment one job and write its files to job.folder; raises on failure (run.json is written either way).
+    `progress` is told how inference and the add-ons go, for the job's time estimate."""
     timer = StageTimer(loaded.device)
     outcome = store.AddonOutcome(requested=list(job.addons))
     record = store.RunRecord(
@@ -95,8 +96,8 @@ def run(job: Job, loaded: Loaded) -> None:
             write_ct(job.ct, job.folder / store.FILES["ct"][0])
         engine = loaded.engines[job.model]
         record.engine = engine.describe()
-        segmentation = engine.segment(job.ct, timer)
-        label_map = _run_addons(job, loaded, segmentation.labels, timer, outcome)
+        segmentation = engine.segment(job.ct, timer, progress.inference if progress else None)
+        label_map = _run_addons(job, loaded, segmentation.labels, timer, outcome, progress)
         model_grid = _finer(segmentation.model_grid, label_map)
         with timer("post-processing"):
             from_addons = _written_by_addons(segmentation.labels, label_map)
@@ -123,7 +124,12 @@ def run(job: Job, loaded: Loaded) -> None:
 
 
 def _run_addons(
-    job: Job, loaded: Loaded, label_map: sitk.Image, timer: StageTimer, outcome: store.AddonOutcome
+    job: Job,
+    loaded: Loaded,
+    label_map: sitk.Image,
+    timer: StageTimer,
+    outcome: store.AddonOutcome,
+    progress: eta.Progress | None = None,
 ) -> sitk.Image:
     """Record the outcome of each requested add-on in ADDONS order and continue even if one fails."""
     for name in ADDONS:
@@ -133,6 +139,8 @@ def _run_addons(
         if addon is None:
             outcome.unavailable.append(name)
             continue
+        if progress:
+            progress.addon_started(name)
         try:
             with timer(f"add-on {name}"):
                 merged = addon.run(job.ct, label_map)
@@ -140,6 +148,9 @@ def _run_addons(
             log.exception("%s add-on failed on job %s", name, job.id)
             outcome.failed[name] = str(error)
             continue
+        finally:
+            if progress:
+                progress.addon_finished(name)
         if merged is None:
             outcome.skipped.append(name)
         else:

@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import SimpleITK as sitk
@@ -12,7 +13,8 @@ from holo.segmentation.engines.base import Engine, Segmentation
 from holo.segmentation.engines.nv_segment_ct import model
 from holo.segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows, stream
 from holo.segmentation.engines.nv_segment_ct.mapping import Choice, LabelMap
-from holo.segmentation.engines.nv_segment_ct.preprocess import preprocess
+from holo.segmentation.engines.nv_segment_ct.model import WINDOW
+from holo.segmentation.engines.nv_segment_ct.preprocess import SPACING, preprocess
 from holo.segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from holo.timing import StageTimer
 
@@ -41,7 +43,15 @@ class NVSegmentCT(Engine):
             device.device, loaded - start, time.perf_counter() - loaded, self.window_gb,
         )  # fmt: skip
 
-    def segment(self, ct: sitk.Image, timer: StageTimer) -> Segmentation:
+    def work(self, ct: sitk.Image) -> int:
+        """Windows for the CT at the model's spacing, padded as `pad` does; before the crop to the body (unknown until
+        preprocessing), so at most what inference runs."""
+        shape = tuple(max(WINDOW, round(n * mm / out)) for n, mm, out in zip(ct.GetSize(), ct.GetSpacing(), SPACING))
+        return sum(len(row.windows) for row in plan_rows(shape))  # type: ignore[arg-type]
+
+    def segment(
+        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[float], None] | None = None
+    ) -> Segmentation:
         if self.device is None or self.model is None:
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
@@ -50,7 +60,8 @@ class NVSegmentCT(Engine):
         x, y, z = padded.shape[2:]
         rows = plan_rows((x, y, z))
         label_map = LabelMap(ct, prepared, self.device, LABEL_CHOICE)
-        for slab in stream(self.model, padded, padding, rows, self.device, self.window_gb, timer):  # times "inference"
+        slabs = stream(self.model, padded, padding, rows, self.device, self.window_gb, timer, progress)
+        for slab in slabs:  # times "inference"
             with timer("mapping back"):
                 label_map.add(slab)
         with timer("mapping back"):

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,8 +27,15 @@ class Engine(ABC):
         """Load the weights onto the device and warm up."""
 
     @abstractmethod
-    def segment(self, ct: sitk.Image, timer: StageTimer) -> Segmentation:
-        """Standard CT (Int16 HU) → its labels."""
+    def work(self, ct: sitk.Image) -> int:
+        """How much work segmenting `ct` is, in the engine's own units, from its size alone: the ETA's scale."""
+
+    @abstractmethod
+    def segment(
+        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[float], None] | None = None
+    ) -> Segmentation:
+        """Standard CT (Int16 HU) → its labels. `progress`: called with 0 when inference starts, then the fraction
+        of it done."""
 
     @abstractmethod
     def describe(self) -> dict[str, Any]:

@@ -2,7 +2,7 @@
 
 import logging
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 import psutil
@@ -85,11 +85,13 @@ def stream(
     device: Device,
     window_gb: float | None,
     timer: StageTimer,
+    progress: Callable[[float], None] | None = None,
 ) -> Iterator[Slab]:
     """Run the rows in Z order on the padded image, yielding each slab as soon as it is final, padding stripped.
 
     Keeps one row's depth of scores and window counts on the device, or in system RAM when they don't fit there
-    (same sums, slower). Each row's work is timed as "inference".
+    (same sums, slower). Each row's work is timed as "inference". `progress` gets 0 before the first window, then the
+    fraction of windows done after each batch.
     """
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
@@ -104,6 +106,9 @@ def stream(
     n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
 
     xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)
+    total, done = sum(len(row.windows) for row in rows), 0
+    report = progress or (lambda fraction: None)
+    report(0.0)
     for i, row in enumerate(rows):
         with timer("inference"):
             for first in range(0, len(row.windows), n):
@@ -116,6 +121,8 @@ def stream(
                     score_buffer[:, x, y, in_buffer] += window_scores.to(where)  # fp16 on CUDA: added as float32
                     count_buffer[x, y, in_buffer] += 1
                 del crops, scores
+                done += len(batch)
+                report(done / total)
             device.sync()
 
         # Slices before the next row's start are final: hand them out a few at a time, so no copy of the whole

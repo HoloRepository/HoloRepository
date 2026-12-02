@@ -71,6 +71,16 @@ class JobStatus(BaseModel):
 
     status: Status
     msg: str | None = Field(default=None, description="Set when `status` is `error`: a short reason to show the user.")
+    queue_position: int | None = Field(
+        default=None,
+        description="While `in_queue`: how many jobs run before this one (the one running included); 0 while "
+        "`in_progress`; null otherwise.",
+    )
+    eta_seconds: int | None = Field(
+        default=None,
+        description="While `in_queue` or `in_progress`: estimated seconds until this job is done, the jobs before it "
+        "included. Refined while the job runs, from its own pace. Null otherwise, and while the engine is loading.",
+    )
 
 
 class Job(BaseModel):

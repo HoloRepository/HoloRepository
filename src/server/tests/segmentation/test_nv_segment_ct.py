@@ -21,7 +21,7 @@ from monai.transforms.io.array import LoadImage
 
 from holo import devices
 from holo.models import SegmentationModel
-from holo.segmentation.engines.nv_segment_ct import inference, mapping
+from holo.segmentation.engines.nv_segment_ct import NVSegmentCT, inference, mapping
 from holo.segmentation.engines.nv_segment_ct.inference import (
     Slab,
     buffer_device,
@@ -179,6 +179,38 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     )[0]  # fmt: skip
     assert torch.allclose(ours, whole, atol=1e-5)
     assert torch.equal(choose(ours), choose(whole))
+
+
+def test_stream_reports_progress_after_each_batch(small, monkeypatch):
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 2)
+    padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
+    rows = plan_rows(tuple(padded.shape[2:]))
+    reported: list[float] = []
+    list(stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer(), reported.append))
+
+    total = sum(len(row.windows) for row in rows)
+    batches = [min(2, len(row.windows) - first) for row in rows for first in range(0, len(row.windows), 2)]
+    assert reported == [0.0] + [done / total for done in np.cumsum(batches)]
+    assert reported[-1] == 1.0
+
+
+@pytest.mark.parametrize(
+    ("size", "spacing", "fills"), [((200, 200, 100), (1.0, 1.0, 3.0), True), ((100, 90, 60), (0.8, 0.8, 2.5), False)]
+)
+def test_work_is_the_windows_inference_runs_before_the_crop(size, spacing, fills):
+    """Equal when the body fills the scan (nothing cropped); otherwise an upper bound."""
+    ct = make_ct(AXIAL, size=size, spacing=spacing)
+    if fills:
+        ct = sitk.Image(*size, sitk.sitkInt16) + 40
+        ct.SetSpacing(spacing)
+    padded, _ = pad(preprocess(ct, CPU).image)
+    x, y, z = padded.shape[2:]
+    planned = sum(len(row.windows) for row in plan_rows((x, y, z)))
+    work = NVSegmentCT().work(ct)
+    if fills:
+        assert work == planned > 1  # several windows: the rounding and padding are checked
+    else:
+        assert work >= planned
 
 
 def test_cache_emptied_before_planning(small, monkeypatch):

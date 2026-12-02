@@ -29,7 +29,8 @@ selected model, and returns downloadable results, including an `.mz3` mesh.
 
 1. Upload a file and pick a model (and any add-ons) with `POST /new-job`. A file that isn't a
    readable CT gets `400`, a scan too large for this server `413`, each with a `detail` message.
-2. Poll `GET /job-status?job_id=...` until `status` is `done`.
+2. Poll `GET /job-status?job_id=...` until `status` is `done`. While it waits or runs, `eta_seconds`
+   estimates when it will be done.
 3. Find the record's files with `GET /records`, then download each with
    `GET /files/{file_id}`.
 
@@ -105,9 +106,12 @@ def create_job(
 
 @app.get("/job-status", tags=["jobs"])
 def get_job_status(job_id: str) -> JobStatus:
-    """Get a processing job's status."""
+    """Get a processing job's status and, while it waits or runs, an estimate of when it will be done."""
     if (folder := store.folder(job_id)) and (saved := store.read_run(folder)):
-        return JobStatus(status=saved.status, msg=saved.status_message())
+        found = JobStatus(status=saved.status, msg=saved.status_message())
+        if saved.status in (Status.in_queue, Status.in_progress) and (where := runner.estimate(job_id)):
+            found.queue_position, found.eta_seconds = where
+        return found
     raise HTTPException(status.HTTP_404_NOT_FOUND, f"No job {job_id}.")
 
 
