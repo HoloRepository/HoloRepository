@@ -81,6 +81,18 @@ public static class DicomSeriesLoader
     private static LoadedSeries BuildVolume(string sourceDirectory, List<SliceFile> slices, List<string> warnings, IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
+        // Every slice must have the same size: keep the most common one (a reconstruction or localizer of another
+        // size sharing the series UID would otherwise be read with the wrong row length).
+        var bySize = slices.GroupBy(s => (Rows: s.Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Rows, 0),
+                                          Cols: s.Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Columns, 0)))
+                           .OrderByDescending(g => g.Count()).ToList();
+        if (bySize.Count > 1)
+        {
+            int dropped = slices.Count - bySize[0].Count();
+            warnings.Add($"Left out {dropped} image(s) of a different size from the rest of the series.");
+            slices = bySize[0].ToList();
+        }
+
         var first = slices[0].Dataset;
         int rows = first.GetSingleValue<ushort>(DicomTag.Rows);
         int cols = first.GetSingleValue<ushort>(DicomTag.Columns);
@@ -96,9 +108,13 @@ public static class DicomSeriesLoader
             warnings.Add("PixelSpacing missing; assuming 1 mm pixels.");
         }
 
-        // Multi-frame objects store each slice as a frame of one file.
-        bool multiFrame = slices.Count == 1 && slices[0].Frames > 1;
-        int depth = multiFrame ? slices[0].Frames : slices.Count;
+        // Multi-frame objects store slices as frames. Every frame of every file is read: a series split over several
+        // multi-frame files keeps its files in order and their frames in order within each file.
+        bool multiFrame = slices.Any(s => s.Frames > 1);
+        var frames = slices.SelectMany(s => Enumerable.Range(0, Math.Max(1, s.Frames)).Select(f => (s.Dataset, Frame: f))).ToList();
+        if (multiFrame && slices.Count > 1)
+            warnings.Add($"The series is split over {slices.Count} multi-frame files; their frames were stacked in file order.");
+        int depth = frames.Count;
         double sliceSpacing = EstimateSliceSpacing(slices, first, multiFrame);
 
         var volume = new Volume(cols, rows, depth, new VoxelSpacing(colSpacing, rowSpacing, sliceSpacing))
@@ -107,13 +123,15 @@ public static class DicomSeriesLoader
         };
         int perSlice = rows * cols;
 
+        // Compressed files are decompressed once, not once per frame.
+        var decoded = new Dictionary<DicomDataset, DicomDataset>(ReferenceEqualityComparer.Instance);
         for (int z = 0; z < depth; z++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(0.6 + 0.4 * z / depth);
 
-            var ds = multiFrame ? slices[0].Dataset : slices[z].Dataset;
-            int frame = multiFrame ? z : 0;
+            var (source, frame) = frames[z];
+            if (!decoded.TryGetValue(source, out var ds)) decoded[source] = ds = Decode(source);
             var pixels = ReadFrame(ds, frame, perSlice);
             Array.Copy(pixels, 0, volume.Voxels, (long)z * perSlice, perSlice);
         }
@@ -134,21 +152,23 @@ public static class DicomSeriesLoader
         return new LoadedSeries(metadata, volume);
     }
 
+    /// <summary>The dataset with uncompressed pixel data (itself when it is not compressed).</summary>
+    private static DicomDataset Decode(DicomDataset ds)
+    {
+        if (!ds.InternalTransferSyntax.IsEncapsulated) return ds;
+        try
+        {
+            return ds.Clone(DicomTransferSyntax.ExplicitVRLittleEndian);
+        }
+        catch (Exception ex)
+        {
+            throw new NotSupportedException(
+                $"Compressed transfer syntax '{ds.InternalTransferSyntax.UID.Name}' is not supported by this prototype.", ex);
+        }
+    }
+
     private static short[] ReadFrame(DicomDataset ds, int frame, int expected)
     {
-        if (ds.InternalTransferSyntax.IsEncapsulated)
-        {
-            try
-            {
-                ds = ds.Clone(DicomTransferSyntax.ExplicitVRLittleEndian);
-            }
-            catch (Exception ex)
-            {
-                throw new NotSupportedException(
-                    $"Compressed transfer syntax '{ds.InternalTransferSyntax.UID.Name}' is not supported by this prototype.", ex);
-            }
-        }
-
         var pixelData = DicomPixelData.Create(ds);
         byte[] bytes = pixelData.GetFrame(frame).Data;
         double slope = ds.GetSingleValueOrDefault(DicomTag.RescaleSlope, 1.0);
