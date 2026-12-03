@@ -61,20 +61,22 @@ public sealed class SegmentationResult
     public static IReadOnlyList<SegmentedStructure> DescribeLabels(Volume volume, byte[] labels,
         Func<byte, string>? nameOf = null, Func<byte, string, Rgba>? colourOf = null, int meshStep = 2)
     {
-        var counts = new int[256];
-        foreach (byte l in labels) counts[l]++;
+        // One pass finds every label's voxel count and bounding box; each label is then meshed inside its own box, and
+        // labels are meshed in parallel, so a whole-body result does not scan the full volume once per label.
+        var bounds = LabelBounds.All(volume, labels);
         double voxelMl = volume.Spacing.X * volume.Spacing.Y * volume.Spacing.Z / 1000.0;
-        var structures = new List<SegmentedStructure>();
-        for (int l = 1; l < 256; l++)
+        var present = Enumerable.Range(1, 255).Where(l => bounds[l] is not null).Select(l => (byte)l).ToList();
+        var structures = new SegmentedStructure[present.Count];
+        Parallel.For(0, present.Count, i =>
         {
-            if (counts[l] == 0) continue;
-            byte label = (byte)l;
-            string name = nameOf?.Invoke(label) ?? $"Structure {l}";
+            byte label = present[i];
+            var box = bounds[label]!.Value;
+            string name = nameOf?.Invoke(label) ?? $"Structure {label}";
             var colour = colourOf?.Invoke(label, name) ?? LabelPalette.ColourFor(label, name);
             // Small structures (e.g. lesions) get full-resolution surfaces; large organs are meshed at half resolution.
-            var mesh = SurfaceExtractor.Extract(volume, labels, label, counts[l] < 20000 ? 1 : meshStep);
-            structures.Add(new SegmentedStructure(label, name, colour, counts[l], counts[l] * voxelMl, mesh));
-        }
+            var mesh = SurfaceExtractor.Extract(volume, labels, label, box, box.Count < 20000 ? 1 : meshStep);
+            structures[i] = new SegmentedStructure(label, name, colour, box.Count, box.Count * voxelMl, mesh);
+        });
         return structures;
     }
 }
