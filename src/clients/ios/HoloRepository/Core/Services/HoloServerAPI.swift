@@ -1,0 +1,182 @@
+//
+//  HoloServerAPI.swift
+//
+//
+//  Created by Ng Xin Ning on 03/12/2026.
+//
+
+import Foundation
+
+// Types copy the HoloRepository server's API contract (src/server/API contract.md, v0.1.0): same names and values.
+// They stay separate from the app's own models. The server has no accounts, so requests carry no token.
+
+/// Kind of file stored on the server. Values the app doesn't know yet decode as `unknown`, so a newer server
+/// doesn't break the record list.
+enum APIFileType: String, Decodable, Hashable, Sendable {
+    case nifti
+    case niftiSegmented = "nifti_segmented"
+    case mz3
+    case unknown
+
+    init(from decoder: any Decoder) throws {
+        self = APIFileType(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// How a mesh is coloured. Both styles of one record share the same geometry.
+enum APIMeshStyle: String, Decodable, Hashable, Sendable {
+    case coloured
+    case textured
+    case unknown
+
+    init(from decoder: any Decoder) throws {
+        self = APIMeshStyle(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// A single file. Download it with `GET /files/{file_id}`.
+struct APIFileRecord: Decodable, Hashable, Sendable {
+    let id: String
+    let fileType: APIFileType
+    /// Set for `mz3` files only.
+    let meshStyle: APIMeshStyle?
+}
+
+/// A record, linking all the files that belong to one upload. The server lists finished records only, newest first.
+struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
+    let id: String
+    let files: [APIFileRecord]
+
+    /// The mesh the viewer shows: the `coloured` style (the `textured` one needs the server viewer's tissue shader).
+    var colouredMesh: APIFileRecord? {
+        files.first { $0.fileType == .mz3 && $0.meshStyle == .coloured }
+    }
+
+    /// Short form of the id (the server's job id) for lists, e.g. "1a2b3c4d".
+    var shortID: String { String(id.prefix(8)) }
+}
+
+/// Why a server request failed, in plain words for the screen.
+enum HoloServerError: LocalizedError, Equatable {
+    case invalidAddress
+    case unreachable
+    case notAHoloRepositoryServer
+    case fileNotFound
+    case unexpectedStatus(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAddress:
+            "The server address isn't valid. It should look like http://192.168.1.20:8000."
+        case .unreachable:
+            "Can't reach the HoloRepository server. Check it's running and that this phone is on the same network."
+        case .notAHoloRepositoryServer:
+            "That address answered, but it isn't a HoloRepository server."
+        case .fileNotFound:
+            "The server no longer has this file. Refresh the list and try again."
+        case .unexpectedStatus(let code):
+            "The server couldn't answer (error \(code)). Try again in a moment."
+        }
+    }
+}
+
+/// Reads records and downloads files from the HoloRepository server. Viewing only: it never uploads.
+struct HoloServerClient: Sendable {
+    let baseURL: URL
+    var session: URLSession = .shared
+
+    /// `GET /records`.
+    func records() async throws -> [APIRecord] {
+        let data = try await get("records", timeout: 15)
+        do {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode([APIRecord].self, from: data)
+        } catch {
+            throw HoloServerError.notAHoloRepositoryServer
+        }
+    }
+
+    /// `GET /files/{file_id}`: the file's raw bytes.
+    func file(id: String) async throws -> Data {
+        try await get("files/\(id)", timeout: 120)
+    }
+
+    private func get(_ path: String, timeout: TimeInterval) async throws -> Data {
+        var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw HoloServerError.unreachable
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw HoloServerError.unreachable }
+        switch status {
+        case 200..<300: return data
+        case 404: throw path.hasPrefix("files/") ? HoloServerError.fileNotFound : HoloServerError.notAHoloRepositoryServer
+        default: throw HoloServerError.unexpectedStatus(status)
+        }
+    }
+}
+
+/// Where the server is. Saved on the device; the default suits the iOS Simulator with the server on the same Mac.
+enum HoloServerSettings {
+    static let addressKey = "holoServerAddress"
+    static let defaultAddress = "http://127.0.0.1:8000"
+
+    static var address: String {
+        get { UserDefaults.standard.string(forKey: addressKey) ?? defaultAddress }
+        set { UserDefaults.standard.set(newValue, forKey: addressKey) }
+    }
+
+    /// An http(s) URL with a host, or nil. A missing scheme is taken as http.
+    static func url(from text: String) -> URL? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.contains("://") { trimmed = "http://" + trimmed }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty else { return nil }
+        return url
+    }
+
+    static var client: HoloServerClient? {
+        url(from: address).map { HoloServerClient(baseURL: $0) }
+    }
+}
+
+/// Server files downloaded for the viewer, kept in the app's caches folder (iOS may clear it when space is low).
+/// The viewer page reads them as `server/<name>` through `ViewerSchemeHandler`.
+enum ServerFileCache {
+    static var directory: URL {
+        URL.cachesDirectory.appending(path: "ServerFiles", directoryHint: .isDirectory)
+    }
+
+    /// File name for a server file id, e.g. "1a2b…-mesh-coloured" -> "1a2b…-mesh-coloured.mz3". Nil for ids that
+    /// aren't plain letters, digits, '-' and '_', so an id can never point outside the folder.
+    static func fileName(forFileID id: String, extension ext: String) -> String? {
+        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return "\(id).\(ext)"
+    }
+
+    /// A cached file by name, or nil if it isn't there (or the name could reach outside the folder).
+    static func url(forName name: String) -> URL? {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { return nil }
+        let url = directory.appending(path: name)
+        return FileManager.default.fileExists(atPath: url.path()) ? url : nil
+    }
+
+    /// Downloads a record's coloured mesh once and returns its name in the cache.
+    static func mesh(for record: APIRecord, using client: HoloServerClient) async throws -> String {
+        guard let mesh = record.colouredMesh,
+              let name = fileName(forFileID: mesh.id, extension: "mz3") else {
+            throw HoloServerError.fileNotFound
+        }
+        if url(forName: name) != nil { return name }
+        let data = try await client.file(id: mesh.id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtection])
+        return name
+    }
+}
