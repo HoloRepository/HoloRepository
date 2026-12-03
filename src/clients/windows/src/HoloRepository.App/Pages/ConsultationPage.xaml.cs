@@ -110,7 +110,16 @@ public sealed partial class ConsultationPage : Page
     private async void Join_Click(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
+        if (!_services.Hub.IsConnected && string.IsNullOrWhiteSpace(SessionBox.Text))
+        {
+            UpdateCallState();
+            CallStatus.Text = "Enter a consultation ID to start.";
+            SessionBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
         _busy = true;
+        string? error = null;
         try
         {
             if (_services.Hub.IsConnected)
@@ -129,12 +138,14 @@ public sealed partial class ConsultationPage : Page
         }
         catch (Exception ex)
         {
-            CallStatus.Text = ex.Message;
+            error = ex.Message;
         }
         finally
         {
             _busy = false;
             UpdateCallState();
+            // After the refresh, which would otherwise replace the reason with "Not connected".
+            if (error is not null) CallStatus.Text = $"Could not start the consultation: {error}";
         }
     }
 

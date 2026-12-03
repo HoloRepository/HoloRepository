@@ -38,7 +38,8 @@
 
   <ItemGroup>
     <Content Include="Assets\*.png" />
-    <Content Include="Assets\AppIcon.ico" />
+    <!-- Copied explicitly: the window and taskbar icon is read from the output folder in unpackaged runs too. -->
+    <Content Include="Assets\AppIcon.ico" CopyToOutputDirectory="PreserveNewest" />
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 

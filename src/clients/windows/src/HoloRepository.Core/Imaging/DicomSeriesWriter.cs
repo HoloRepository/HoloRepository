@@ -20,8 +20,10 @@ public static class DicomSeriesWriter
         Directory.CreateDirectory(directory);
         var v = series.Volume;
         var m = series.Metadata;
+        // A written series is a new, derived series: it stays in the source study but always gets its own Series
+        // Instance UID, so it can never be merged with (or conflict with) the series it was made from.
         string studyUid = string.IsNullOrEmpty(m.StudyInstanceUid) ? DicomUIDGenerator.GenerateDerivedFromUUID().UID : m.StudyInstanceUid;
-        string seriesUid = string.IsNullOrEmpty(m.SeriesInstanceUid) ? DicomUIDGenerator.GenerateDerivedFromUUID().UID : m.SeriesInstanceUid;
+        string seriesUid = DicomUIDGenerator.GenerateDerivedFromUUID().UID;
         var paths = new List<string>();
         int perSlice = v.Width * v.Height;
 

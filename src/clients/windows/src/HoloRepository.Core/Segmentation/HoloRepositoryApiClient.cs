@@ -93,8 +93,17 @@ public sealed class HoloRepositoryApiClient : IDisposable
         });
         using var response = await _http.PostAsync("token", content, cancellationToken).ConfigureAwait(false);
         var token = await ReadAsync<ApiToken>(response, cancellationToken).ConfigureAwait(false);
+        // Signed in only once the account has been read: if /me fails, the token is dropped again.
         AccessToken = token.AccessToken;
-        return await GetMeAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await GetMeAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            AccessToken = null;
+            throw;
+        }
     }
 
     public void SignOut() => AccessToken = null;
@@ -174,14 +183,17 @@ public sealed class HoloRepositoryApiClient : IDisposable
     {
         try
         {
+            // Any JSON can come back (a proxy's "Bad Gateway" string, an array, a non-string msg): read only what has
+            // the expected shape.
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("detail", out var detail))
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("detail", out var detail))
             {
                 if (detail.ValueKind == JsonValueKind.String) return detail.GetString()!;
                 if (detail.ValueKind == JsonValueKind.Array)
                 {
                     var messages = detail.EnumerateArray()
-                        .Select(e => e.TryGetProperty("msg", out var m) ? m.GetString() : null)
+                        .Select(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("msg", out var m) &&
+                                     m.ValueKind == JsonValueKind.String ? m.GetString() : null)
                         .Where(m => !string.IsNullOrEmpty(m));
                     string joined = string.Join("; ", messages);
                     if (joined.Length > 0) return joined;

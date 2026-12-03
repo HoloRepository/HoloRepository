@@ -35,11 +35,14 @@ public sealed record DicomSeriesSummary(
     }
 }
 
+/// <summary>An image object found by a scan and the file it was read from.</summary>
+internal sealed record ScannedImage(DicomDataset Dataset, string Path);
+
 /// <summary>Result of scanning for DICOM data. Pass it to <see cref="DicomSeriesLoader.Load"/> with the chosen series.</summary>
 public sealed class DicomScanResult
 {
     internal DicomScanResult(IReadOnlyList<DicomSeriesSummary> series, IReadOnlyList<string> warnings,
-        Dictionary<string, List<DicomDataset>> instances, string? sourcePath)
+        Dictionary<string, List<ScannedImage>> instances, string? sourcePath)
     {
         Series = series;
         Warnings = warnings;
@@ -53,7 +56,7 @@ public sealed class DicomScanResult
     /// <summary>The single folder that was scanned, if any (used when re-uploading the original files).</summary>
     public string? SourcePath { get; }
 
-    internal Dictionary<string, List<DicomDataset>> Instances { get; }
+    internal Dictionary<string, List<ScannedImage>> Instances { get; }
 
     /// <summary>The supported series with the most images, which is the sensible default to open.</summary>
     public DicomSeriesSummary? Largest =>
@@ -94,7 +97,7 @@ public static class DicomSeriesLoader
             ? Directory.EnumerateFiles(p, "*", SearchOption.AllDirectories)
             : [p]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        var bySeries = new Dictionary<string, List<DicomDataset>>();
+        var bySeries = new Dictionary<string, List<ScannedImage>>();
         int notDicom = 0, noImage = 0;
 
         for (int i = 0; i < files.Count; i++)
@@ -105,7 +108,7 @@ public static class DicomSeriesLoader
 
             if (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
             {
-                foreach (var ds in ReadZip(path, ref notDicom, cancellationToken)) Add(ds);
+                foreach (var (ds, file) in ReadZip(path, ref notDicom, cancellationToken)) Add(ds, file);
                 continue;
             }
             if (NotDicomExtensions.Contains(Path.GetExtension(path)) || Path.GetFileName(path).StartsWith('.'))
@@ -116,10 +119,10 @@ public static class DicomSeriesLoader
 
             var dataset = TryOpen(path);
             if (dataset is null) notDicom++;
-            else Add(dataset);
+            else Add(dataset, path);
         }
 
-        void Add(DicomDataset ds)
+        void Add(DicomDataset ds, string file)
         {
             if (!ds.Contains(DicomTag.PixelData))
             {
@@ -127,8 +130,8 @@ public static class DicomSeriesLoader
                 return;
             }
             string uid = ds.GetSingleValueOrDefault(DicomTag.SeriesInstanceUID, "unknown-series");
-            if (!bySeries.TryGetValue(uid, out var list)) bySeries[uid] = list = new List<DicomDataset>();
-            list.Add(ds);
+            if (!bySeries.TryGetValue(uid, out var list)) bySeries[uid] = list = new List<ScannedImage>();
+            list.Add(new ScannedImage(ds, file));
         }
 
         var warnings = new List<string>();
@@ -136,7 +139,7 @@ public static class DicomSeriesLoader
         if (noImage > 0) warnings.Add($"Skipped {noImage} DICOM object(s) without images (e.g. DICOMDIR or reports).");
         if (bySeries.Count == 0) throw new InvalidDataException("No DICOM images were found.");
 
-        var summaries = bySeries.Select(kv => Summarise(kv.Key, kv.Value))
+        var summaries = bySeries.Select(kv => Summarise(kv.Key, kv.Value.Select(i => i.Dataset).ToList()))
             .OrderBy(s => s.StudyDate ?? DateTime.MaxValue).ThenBy(s => s.SeriesNumber).ToList();
         progress?.Report(1);
         string? source = inputs.Count == 1 && Directory.Exists(inputs[0]) ? inputs[0] : null;
@@ -155,10 +158,20 @@ public static class DicomSeriesLoader
         }
     }
 
-    private static IEnumerable<DicomDataset> ReadZip(string zipPath, ref int notDicom, CancellationToken cancellationToken)
+    /// <summary>Folder that ZIP archives are extracted to while the app runs.</summary>
+    public static string ExtractRoot { get; set; } = Path.Combine(Path.GetTempPath(), "HoloRepository", "zip");
+
+    /// <summary>
+    /// Extracts an archive to a temporary folder and opens its files like any others: headers are read now and pixel
+    /// data only when a series is loaded, so a large archive is not held in memory.
+    /// </summary>
+    private static List<(DicomDataset Dataset, string Path)> ReadZip(string zipPath, ref int notDicom, CancellationToken cancellationToken)
     {
-        var found = new List<DicomDataset>();
+        var found = new List<(DicomDataset, string)>();
+        string folder = Path.Combine(ExtractRoot, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
         using var archive = ZipFile.OpenRead(zipPath);
+        int n = 0;
         foreach (var entry in archive.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -168,13 +181,12 @@ public static class DicomSeriesLoader
                 notDicom++;
                 continue;
             }
+            string file = Path.Combine(folder, $"{++n:000000}.dcm");
             try
             {
-                using var s = entry.Open();
-                var ms = new MemoryStream();
-                s.CopyTo(ms);
-                ms.Position = 0;
-                found.Add(DicomFile.Open(ms, FileReadOption.ReadAll).Dataset);
+                entry.ExtractToFile(file);
+                if (TryOpen(file) is { } ds) found.Add((ds, file));
+                else notDicom++;
             }
             catch (Exception)
             {
@@ -240,61 +252,98 @@ public static class DicomSeriesLoader
         if (!summary.IsSupported) throw new NotSupportedException($"This series cannot be opened: {summary.UnsupportedReason}.");
 
         var warnings = scan.Warnings.ToList();
-        var slices = items.Count == 1 && items[0].GetSingleValueOrDefault(DicomTag.NumberOfFrames, 1) > 1
-            ? MultiFrameSlices(items[0], warnings)
-            : SingleFrameSlices(items, warnings);
+        // Every frame of every object: single-frame images, and each multi-frame object expanded into its frames.
+        var all = items.SelectMany(i => i.Dataset.GetSingleValueOrDefault(DicomTag.NumberOfFrames, 1) > 1
+            ? MultiFrameSlices(i, warnings)
+            : [SingleFrameSlice(i, warnings)]).ToList();
+        var slices = Filter(all, warnings, out bool complete);
 
-        var series = BuildVolume(slices, items[0], scan.SourcePath, warnings, progress, cancellationToken);
+        // Sent on unchanged only when the volume is exactly these files: single-frame images, none left out.
+        // Otherwise (images left out, multi-frame objects) the loaded volume itself is exported for upload.
+        IReadOnlyList<string>? sourceFiles = complete && slices.All(s => s.Frames == 1)
+            ? slices.Select(s => s.Path).ToList()
+            : null;
+        var series = BuildVolume(slices, items[0].Dataset, scan.SourcePath, sourceFiles, warnings, progress, cancellationToken);
         progress?.Report(1);
         return new DicomLoadResult(series, warnings);
     }
 
     /// <summary>One image plane: which dataset/frame it comes from and where it sits in the patient.</summary>
-    private sealed record Slice(DicomDataset Dataset, int Frame, Point3? Position, Point3 Row, Point3 Column,
+    private sealed record Slice(DicomDataset Dataset, string Path, int Frames, int Frame, Point3? Position, Point3 Row, Point3 Column,
         double RowSpacing, double ColumnSpacing, double Slope, double Intercept, int InstanceNumber)
     {
+        public (int Rows, int Columns) Size =>
+            (Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Rows, 0), Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Columns, 0));
+
         public Point3 Normal => Cross(Row, Column);
 
         public double Distance => Position is Point3 p ? Dot(p, Normal) : InstanceNumber;
     }
 
-    private static List<Slice> SingleFrameSlices(List<DicomDataset> items, List<string> warnings)
+    private static Slice SingleFrameSlice(ScannedImage image, List<string> warnings)
     {
-        var all = items.Select(ds =>
-        {
-            var (row, col) = Orientation(ds) ?? (new Point3(1, 0, 0), new Point3(0, 1, 0));
-            var (rs, cs) = PixelSpacing(ds, warnings);
-            return new Slice(ds, 0, Position(ds), row, col, rs, cs,
-                ds.GetSingleValueOrDefault(DicomTag.RescaleSlope, 1.0), ds.GetSingleValueOrDefault(DicomTag.RescaleIntercept, 0.0),
-                ds.GetSingleValueOrDefault(DicomTag.InstanceNumber, 0));
-        }).ToList();
+        var ds = image.Dataset;
+        var (row, col) = Orientation(ds) ?? (new Point3(1, 0, 0), new Point3(0, 1, 0));
+        var (rs, cs) = PixelSpacing(ds, warnings);
+        return new Slice(ds, image.Path, 1, 0, Position(ds), row, col, rs, cs,
+            ds.GetSingleValueOrDefault(DicomTag.RescaleSlope, 1.0), ds.GetSingleValueOrDefault(DicomTag.RescaleIntercept, 0.0),
+            ds.GetSingleValueOrDefault(DicomTag.InstanceNumber, 0));
+    }
 
-        // Keep the largest group with the same size and orientation; drops scouts and localisers.
-        var groups = all.GroupBy(s => (
-                Rows: s.Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Rows, 0),
-                Cols: s.Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Columns, 0),
-                Orientation: $"{s.Row.X:0.00},{s.Row.Y:0.00},{s.Row.Z:0.00},{s.Column.X:0.00},{s.Column.Y:0.00},{s.Column.Z:0.00}"))
-            .OrderByDescending(g => g.Count()).ToList();
-        var kept = groups[0].ToList();
+    /// <summary>Directions closer than this (dot product of unit vectors) count as the same orientation.</summary>
+    private const double SameDirection = 0.999;
+
+    /// <summary>
+    /// Keeps one stack: the largest group of images with the same size and orientation (dropping scouts, localisers
+    /// and other stacks), ordered along the normal, with one image per position (dropping other phases, echoes or
+    /// time points). Orientations are compared with a tolerance, so rounding noise never splits a stack.
+    /// </summary>
+    private static List<Slice> Filter(List<Slice> all, List<string> warnings, out bool complete)
+    {
+        var groups = new List<List<Slice>>();
+        foreach (var s in all)
+        {
+            var group = groups.FirstOrDefault(g => g[0].Size == s.Size &&
+                                                   Dot(Unit(g[0].Row), Unit(s.Row)) > SameDirection &&
+                                                   Dot(Unit(g[0].Column), Unit(s.Column)) > SameDirection);
+            if (group is null) groups.Add([s]);
+            else group.Add(s);
+        }
+        var kept = groups.OrderByDescending(g => g.Count).First();
         int dropped = all.Count - kept.Count;
         if (dropped > 0)
             warnings.Add($"Ignored {dropped} image(s) with a different size or orientation (for example scout images).");
 
-        var ordered = kept.OrderBy(s => s.Distance).ThenBy(s => s.InstanceNumber).ToList();
+        // Images in file and frame order where positions are missing; along the normal otherwise.
+        var ordered = kept.All(s => s.Position is not null)
+            ? kept.OrderBy(s => s.Distance).ThenBy(s => s.InstanceNumber).ThenBy(s => s.Frame).ToList()
+            : kept;
 
         // Several images at one position (e.g. multiple phases or echoes): keep the first of each.
         var unique = new List<Slice>();
         foreach (var s in ordered)
-            if (unique.Count == 0 || Math.Abs(unique[^1].Distance - s.Distance) > 1e-3 || s.Position is null)
+            if (unique.Count == 0 || s.Position is null || unique[^1].Position is null || Math.Abs(unique[^1].Distance - s.Distance) > 1e-3)
                 unique.Add(s);
         if (unique.Count < ordered.Count)
-            warnings.Add($"The series has {ordered.Count - unique.Count} extra image(s) at positions already used (for example other phases); showing the first at each position.");
+            warnings.Add($"The series has {ordered.Count - unique.Count} extra image(s) at positions already used (for example other phases or echoes); showing the first at each position.");
+        complete = unique.Count == all.Count;
         return unique;
     }
 
-    /// <summary>Enhanced (and legacy) multi-frame objects: one file, many frames.</summary>
-    private static List<Slice> MultiFrameSlices(DicomDataset ds, List<string> warnings)
+    private static Point3 Unit(Point3 v)
     {
+        double length = Math.Sqrt(Dot(v, v));
+        return length > 0 ? new Point3(v.X / length, v.Y / length, v.Z / length) : v;
+    }
+
+    /// <summary>
+    /// Enhanced (and legacy) multi-frame objects: one file, many frames. Position and orientation come from the
+    /// functional groups; a legacy object without them uses its own position for the first frame and steps along the
+    /// normal by the slice spacing for the others.
+    /// </summary>
+    private static List<Slice> MultiFrameSlices(ScannedImage image, List<string> warnings)
+    {
+        var ds = image.Dataset;
         int frames = ds.GetSingleValueOrDefault(DicomTag.NumberOfFrames, 1);
         var shared = FirstItem(ds, DicomTag.SharedFunctionalGroupsSequence);
         ds.TryGetSequence(DicomTag.PerFrameFunctionalGroupsSequence, out var perFrame);
@@ -310,29 +359,55 @@ public static class DicomSeriesLoader
             var position = Group(DicomTag.PlanePositionSequence) is { } pp ? Position(pp) : null;
             var (rs, cs) = PixelSpacing(Group(DicomTag.PixelMeasuresSequence) ?? ds, f == 0 ? warnings : null);
             var transform = Group(DicomTag.PixelValueTransformationSequence) ?? ds;
-            slices.Add(new Slice(ds, f, position, row, col, rs, cs,
-                transform.GetSingleValueOrDefault(DicomTag.RescaleSlope, 1.0), transform.GetSingleValueOrDefault(DicomTag.RescaleIntercept, 0.0), f));
+            slices.Add(new Slice(ds, image.Path, frames, f, position, row, col, rs, cs,
+                transform.GetSingleValueOrDefault(DicomTag.RescaleSlope, 1.0), transform.GetSingleValueOrDefault(DicomTag.RescaleIntercept, 0.0),
+                ds.GetSingleValueOrDefault(DicomTag.InstanceNumber, 0)));
         }
 
-        if (slices.All(s => s.Position is not null)) slices = slices.OrderBy(s => s.Distance).ToList();
+        if (slices.All(s => s.Position is null) && Position(ds) is Point3 first)
+        {
+            var measures = FirstItem(ds, DicomTag.SharedFunctionalGroupsSequence) is { } sh ? FirstItem(sh, DicomTag.PixelMeasuresSequence) : null;
+            double step = Spacing(measures) ?? Spacing(ds) ?? 1.0;
+            var normal = Unit(slices[0].Normal);
+            for (int f = 0; f < slices.Count; f++)
+                slices[f] = slices[f] with { Position = new Point3(first.X + normal.X * step * f, first.Y + normal.Y * step * f, first.Z + normal.Z * step * f) };
+        }
         return slices;
     }
 
-    private static LoadedSeries BuildVolume(List<Slice> slices, DicomDataset first, string? sourcePath, List<string> warnings,
-        IProgress<double>? progress, CancellationToken cancellationToken)
+    private static double? Spacing(DicomDataset? ds)
+    {
+        if (ds is null) return null;
+        double spacing = ds.GetSingleValueOrDefault(DicomTag.SpacingBetweenSlices, 0.0);
+        if (spacing <= 0) spacing = ds.GetSingleValueOrDefault(DicomTag.SliceThickness, 0.0);
+        return spacing > 0 ? spacing : null;
+    }
+
+    private static LoadedSeries BuildVolume(List<Slice> slices, DicomDataset first, string? sourcePath, IReadOnlyList<string>? sourceFiles,
+        List<string> warnings, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         var head = slices[0];
         int rows = head.Dataset.GetSingleValue<ushort>(DicomTag.Rows);
         int cols = head.Dataset.GetSingleValue<ushort>(DicomTag.Columns);
         double sliceSpacing = EstimateSliceSpacing(slices, head.Dataset);
 
-        var frame = head.Position is Point3 origin
-            ? new PatientFrame(origin, head.Row, head.Column, head.Normal)
-            : PatientFrame.Identity;
+        PatientFrame frame;
+        if (head.Position is Point3 origin)
+        {
+            frame = new PatientFrame(origin, head.Row, head.Column, head.Normal);
+        }
+        else
+        {
+            frame = PatientFrame.Identity;
+            warnings.Add("The scan has no patient position, so it is placed at the origin; organs found on a server may not line up.");
+        }
         var volume = new Volume(cols, rows, slices.Count, new VoxelSpacing(head.ColumnSpacing, head.RowSpacing, sliceSpacing)) { Frame = frame };
 
         int perSlice = rows * cols;
+        // Each object is decoded once and kept until its last frame has been read.
         var decoded = new Dictionary<DicomDataset, DicomPixelData>(ReferenceEqualityComparer.Instance);
+        var lastUse = new Dictionary<DicomDataset, int>(ReferenceEqualityComparer.Instance);
+        for (int z = 0; z < slices.Count; z++) lastUse[slices[z].Dataset] = z;
         bool monochrome1 = first.GetSingleValueOrDefault(DicomTag.PhotometricInterpretation, "MONOCHROME2").Trim() == "MONOCHROME1";
 
         for (int z = 0; z < slices.Count; z++)
@@ -346,7 +421,7 @@ public static class DicomSeriesLoader
                 decoded[s.Dataset] = pixelData;
             }
             ReadFrame(pixelData, s.Frame, volume.Voxels.AsSpan(z * perSlice, perSlice), s.Slope, s.Intercept, monochrome1);
-            if (!ReferenceEquals(s.Dataset, slices[Math.Min(z + 1, slices.Count - 1)].Dataset)) decoded.Remove(s.Dataset);
+            if (lastUse[s.Dataset] == z) decoded.Remove(s.Dataset);
         }
 
         var metadata = new StudyMetadata
@@ -361,6 +436,7 @@ public static class DicomSeriesLoader
             StudyDate = first.TryGetSingleValue(DicomTag.StudyDate, out DateTime date) ? date : null,
             Source = "DICOM",
             SourcePath = sourcePath,
+            SourceFiles = sourceFiles,
             DefaultWindow = DefaultWindow(first, volume, monochrome1),
         };
         return new LoadedSeries(metadata, volume);

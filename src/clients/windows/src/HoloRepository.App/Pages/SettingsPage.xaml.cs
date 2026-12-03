@@ -78,6 +78,14 @@ public sealed partial class SettingsPage : Page
         {
             ShowAccountError(ex.Message);
         }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or NotSupportedException)
+        {
+            ShowAccountError("The server's reply was not understood. Check that the address points to a HoloRepository server.");
+        }
+        catch (Exception ex)
+        {
+            ShowAccountError(ex.Message);
+        }
         finally
         {
             SignInButton.IsEnabled = CreateAccountButton.IsEnabled = true;
@@ -141,8 +149,19 @@ public sealed partial class SettingsPage : Page
     private void Server_LostFocus(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(ServerBox.Text)) return;
-        _services.Settings.ServerAddress = ServerBox.Text.Trim();
+        string address = ServerBox.Text.Trim();
+        if (address == _services.Settings.ServerAddress) return;
+        _services.Settings.ServerAddress = address;
         _services.Settings.Save();
+        // The sign-in belongs to the old server: sign out, so no scan goes to it after the address has changed.
+        if (_services.IsSignedIn)
+        {
+            _services.SignOut();
+            UpdateAccount();
+            AccountStatus.Severity = InfoBarSeverity.Informational;
+            AccountStatus.Title = "Server changed";
+            AccountStatus.Message = "Sign in to the new server to use it for Find organs.";
+        }
     }
 
     private void DisplayName_LostFocus(object sender, RoutedEventArgs e)
