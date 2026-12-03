@@ -2,12 +2,23 @@
 
 Native iOS client for HoloRepository 2027 (UCL IXN). Clinicians review 3D medical scans and AI-drafted reports; patients view their own approved scans and reports. The full feature plan is in `docs/APP_PLAN.md`: read it before building a feature.
 
-## Current goal: December prototype
-Build the full app flow and UI with **mock data only**. No real backend, network calls or authentication yet.
+## Current goal: December viewer
+The team plan (confirmed 24 Nov 2026) sets mobile's December target to **viewing only**: the 3D viewer. Later mobile reporting and collaboration are undecided, not committed. Work comes from these issues:
+- **MOB-01 / SYS-5:** agree what viewing covers, the supported devices and iOS versions, and sample versus live data.
+- **MOB-02 / SYS-13:** the viewer itself, working from sample meshes.
+- **MOB-03 / SYS-14:** showing the server's real mesh output (`.mz3`), only if MOB-01 says December needs it.
+- **MOB-04 / SYS-15:** testing on the agreed devices and packaging the demo.
 
-**Do not build yet (March or later):**
+The role screens (sign-in, doctor and patient tabs, reports, tasks, MDT sessions, notes, appointments) are a **mock-data prototype waiting on scope**. Keep them building and working, but don't extend them; put new work into the viewer. Don't delete them or the mock data either: they're evidence for the later scope decision, and the shared mock data is also used by Android.
+
+The shared AI/reporting (ClinicAVT, Granite 4.1, SNOMED-CT, NICE) and Webex/collaboration work runs on the on-premise server for every client, in January–February. It isn't built inside this app.
+
+Everything stays on **mock data**: no real backend, network calls or authentication, until MOB-01 agrees a live viewer (MOB-03).
+
+**Do not build yet (later, or not committed):**
 - Real authentication, MFA, biometric login, lockout, invitations by SMS or email
-- Network calls to the daemon (keep everything behind `MockDataService`)
+- Network calls to the server (keep everything behind `MockDataService`), except the viewer's mesh download once MOB-03 is agreed
+- New reporting, task, MDT, notes or appointment features
 - Live marker sync, Webex, AI transcription, SNOMED-CT or NICE lookups
 - Notifications, family/caregiver access
 - Sharing or exporting reports outside the app
@@ -62,6 +73,13 @@ The 3D model is the team's shared web viewer inside a `WKWebView`. Never rebuild
 - On a phone the model fills the screen; structures, markers and notes open in a bottom sheet (`.presentationDetents([.medium, .large])`).
 - Doctor viewer has a "Patient view" button that switches to the simple patient view on the same phone.
 - Markers ("tap model → marker → comment") are saved on the device in December, with a "Share with patient" toggle.
+
+### The team's server and other clients
+- The HoloRepository server is in `src/server`. Its API is `src/server/API contract.md` (generated from the code, so don't edit it). You upload a CT, poll the job, then download the record's files, including one `.mz3` mesh holding every organ, in a `coloured` or `textured` style. The server has no accounts, and nothing for patients, users, reports or MDT sessions.
+- Organ names come from the server's `src/server/src/holo/segmentation/labels.json`.
+- Windows (`src/clients/windows`), the server's own test viewer and the macOS branches all show those meshes with NiiVue in a web view. Whether iOS moves to NiiVue for MOB-02/03 is still to be decided; either way, Swift talks to the page only through `ViewerBridge`.
+- If the app talks to the server, its Swift types copy the API contract's names and values exactly, with a comment naming the contract version, and stay separate from the app's own models.
+- Mesh files from public test scans need the team's agreement on licence and size before they go in the repo.
 
 ## Design
 - Minimal native iOS: standard SwiftUI components, white space, no gradients or heavy shadows.

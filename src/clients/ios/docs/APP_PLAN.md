@@ -4,11 +4,28 @@
 
 - **Purpose:** check that the planned app matches the project vision before prompting Claude to build the foundation.
 - **Platforms:** native iOS (Swift / SwiftUI) and Android (Kotlin / Jetpack Compose).
-- **Two deadlines:**
-  - **December:** the full app flow and UI components in place for the prototype demo (mock data).
-  - **March:** the finished app with advanced features connected to the real backend.
+- **Scope (team plan, confirmed 24 Nov 2026):**
+  - **December 2026: viewing only.** The committed mobile deliverable is the 3D viewer (see "December scope" below).
+  - **January 2027:** the remaining basic mobile work; its exact scope is still to be agreed.
+  - **Later reporting and collaboration on mobile: undecided.** They aren't committed March deliverables. The brief still lists cross-platform reporting (FR-07) as a Must, so this gap is recorded for the client to agree rather than dropped.
+- **This plan, sections 1–3**, describes the full app, which is built as a **mock-data prototype**. It shows what mobile reporting, tasks and MDT sessions could look like, as input to the later scope decision. It isn't extended until that scope is agreed.
 - **Two roles:** doctor / clinician and patient. Each has its own dashboard and bottom navigation.
 - **Imaging scope: CT only.** The daemon segments CT scans (DICOM) with NVIDIA NV-Segment-CT, so every study in the app is a CT with a 3D model. The brief only requires DICOM in general; other modalities can be added later (the `Modality` type is kept for that).
+
+---
+
+## December scope: the viewer
+
+| Issue | Outcome | Status |
+| --- | --- | --- |
+| MOB-01 / SYS-5 | Written viewing acceptance: what is viewed, supported devices and iOS versions, sample or live data | To write and agree |
+| MOB-02 / SYS-13 | Basic mobile viewer, working from sample meshes | Started: WebView viewer with mock structures |
+| MOB-03 / SYS-14 | Viewer shows the server's real mesh output (`.mz3`) | Only if MOB-01 says December needs it |
+| MOB-04 / SYS-15 | Tested on the agreed devices and packaged for the demo | Mid to late December |
+
+**What the server gives the viewer** (`src/server/API contract.md`): upload a CT, poll the job, then download the record's files, including one `.mz3` mesh with every organ, in a `coloured` or `textured` style. Windows, the server's test viewer and the macOS branches show it with NiiVue in a web view.
+
+**Shared work owned by the mobile lead** (January–February, on the on-premise server for every client, not inside this app): COL-01 Webex and viewport sharing, AI-01 ClinicAVT transcription, AI-02 Granite 4.1 professional and age-9 patient reports, AI-03 SNOMED-CT and NICE checks, AI-04 multilingual summaries. The Windows client's stand-ins (`INoteGenerator`, `ReadabilityScorer`, `ClinicalTerminology`, `LoopbackCollaborationHub`) are the starting point.
 
 ---
 
@@ -42,8 +59,8 @@
 - Numbers (volumes, dates) use monospaced digits.
 
 ### Components and layout
-- **Bottom tabs:** icons with text labels, 4 tabs per role.
-- **Doctor Home:** summary cards (pending tasks, MDT sessions, recent activity), each with a count and 2–3 items.
+- **Bottom tabs:** icons with text labels, 5 tabs per role (sections 2 and 3).
+- **Doctor Home:** Active MDT session, Pending tasks and Upcoming meetings (section 2.1).
 - **3D viewer (phone):** the model fills the screen; structures, markers and notes open in a bottom sheet.
 - **Patient view button:** on the doctor's 3D viewer, switches the same phone to the simple patient view to show a patient their scan in clinic.
 - **Lists:** inset grouped lists. **Cards:** radius 16, thin border. **Buttons:** radius 12, one main button per screen.
@@ -207,6 +224,19 @@ In this order, in one scrolling page:
 
 ## 4. Open questions
 
+**For the December viewer:**
+- Which devices and iOS versions does December support? "All current devices" can't be tested.
+- Does December need the live server's meshes (MOB-03), or are bundled sample meshes enough?
+- Does iOS move to NiiVue, like the other clients, to show the server's `.mz3` meshes?
+- Which public sample meshes can go in the repo (licence, size)?
+- Who builds Android viewing?
+
+**For the later scope decision:**
+- Which parts of this plan (roles, invitations, reporting, collaboration) are committed? The server's API has no accounts and nothing for patients, permissions or reports, so each needs backend work first.
+- Can rendered viewports and consultation audio go through Webex's servers, given the no-cloud rule for imaging?
+- How does reporting behave offline, when NICE checks need the internet?
+
+**Earlier questions, still open:**
 - Who builds the authentication backend: invitations, MFA, lockout and audit logs?
 - How are SMS and email invitations sent, given the on-premise, no-cloud design?
 - Is sharing reports by PDF through WhatsApp or email allowed? It moves patient data outside hospital systems, so check with Dr Rafiq.
