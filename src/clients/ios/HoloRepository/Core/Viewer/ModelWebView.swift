@@ -15,16 +15,12 @@ struct ModelWebView: UIViewRepresentable {
     /// Read by VoiceOver, e.g. "3D model of Alex Patel's CT abdomen".
     let accessibilityText: String
 
-    /// The bundled viewer page (synced from shared/viewer by scripts/sync-shared.sh).
-    static var viewerURL: URL? {
-        Bundle.main.url(forResource: "holo_viewer", withExtension: "html")
-            ?? Bundle.main.url(forResource: "holo_viewer", withExtension: "html", subdirectory: "Viewer")
-    }
-
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.userContentController.add(ViewerMessageHandler(bridge: bridge),
                                                 name: ViewerBridge.messageHandlerName)
+        // The page and its files (NiiVue, meshes) come from the app bundle through this scheme.
+        configuration.setURLSchemeHandler(ViewerSchemeHandler(), forURLScheme: ViewerSchemeHandler.scheme)
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.isOpaque = false
@@ -44,8 +40,8 @@ struct ModelWebView: UIViewRepresentable {
         webView.accessibilityTraits = .allowsDirectInteraction
 
         bridge.attach(webView)
-        if let url = Self.viewerURL {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        if ViewerSchemeHandler.bundleURL(forPath: ViewerSchemeHandler.pageURL.path) != nil {
+            webView.load(URLRequest(url: ViewerSchemeHandler.pageURL))
         } else {
             assertionFailure("holo_viewer.html is missing from the app bundle. Run scripts/sync-shared.sh.")
         }

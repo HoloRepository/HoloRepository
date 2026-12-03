@@ -9,10 +9,11 @@ import Foundation
 import Observation
 import WebKit
 
-/// The only way the app talks to the shared web viewer (holo_viewer.html).
+/// The only way the app talks to the shared web viewer (holo_viewer.html; NiiVue draws structures with meshes).
 ///
 /// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`.
-/// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space).
+/// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space),
+/// `{type: "loaded", id, renderer}` ("meshes" or "placeholder") and `{type: "error", message}`.
 /// Calls made before the page reports "ready" are queued and sent in order once it does.
 @Observable
 final class ViewerBridge {
@@ -22,6 +23,10 @@ final class ViewerBridge {
     private(set) var isReady = false
     /// The structure last tapped in the 3D view, or nil after tapping empty space.
     private(set) var tappedStructureID: String?
+    /// The id of the case the page last finished loading (from its "loaded" message).
+    private(set) var loadedCaseID: String?
+    /// Why the page couldn't show the last case's mesh, if it couldn't.
+    private(set) var loadError: String?
 
     @ObservationIgnored private weak var webView: WKWebView?
     @ObservationIgnored private var pendingScripts: [String] = []
@@ -31,9 +36,24 @@ final class ViewerBridge {
     /// `region` is the study's body part, e.g. "abdomen" (the placeholder viewer uses it to lay out structures).
     func loadCase(_ model: StudyModel, region: String, visibleIDs: [String]) {
         let payload = ViewerCasePayload(id: model.studyId, region: region, structures: model.structures,
-                                        visible: visibleIDs)
-        tappedStructureID = nil
+                                        visible: visibleIDs, mesh: nil)
+        startLoading()
         send("HoloViewer.loadCase(\(json(payload)))")
+    }
+
+    /// Shows one whole mesh, e.g. a server record's coloured mesh. `meshName` is its name in `ServerFileCache`.
+    /// The server's mesh has every organ in one piece, so there are no structures to show, hide or tap.
+    func loadServerMesh(caseID: String, meshName: String) {
+        let payload = ViewerCasePayload(id: caseID, region: "", structures: [], visible: [],
+                                        mesh: ViewerSchemeHandler.serverPrefix + meshName)
+        startLoading()
+        send("HoloViewer.loadCase(\(json(payload)))")
+    }
+
+    private func startLoading() {
+        tappedStructureID = nil
+        loadedCaseID = nil
+        loadError = nil
     }
 
     func setVisible(_ ids: [String]) {
@@ -68,6 +88,13 @@ final class ViewerBridge {
             scripts.forEach(evaluate)
         case "tap":
             tappedStructureID = message["id"] as? String
+        case "loaded":
+            loadedCaseID = message["id"] as? String
+        case "error":
+            // For a study the page falls back to the placeholder by itself; a server mesh has no fallback.
+            let text = message["message"] as? String ?? "viewer error"
+            loadError = text
+            print("ViewerBridge: \(text)")
         default:
             break
         }
@@ -103,6 +130,8 @@ private struct ViewerCasePayload: Encodable {
     let region: String
     let structures: [Structure]
     let visible: [String]
+    /// A whole mesh to show instead of structures, as a path relative to the page (e.g. "server/<name>.mz3").
+    let mesh: String?
 }
 
 /// Forwards page messages to the bridge. Separate object with a weak reference, because

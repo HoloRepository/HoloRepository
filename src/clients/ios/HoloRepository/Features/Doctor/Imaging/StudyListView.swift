@@ -10,6 +10,10 @@ import SwiftUI
 /// Screens pushed inside the Scans (Imaging) tab.
 enum ImagingRoute: Hashable {
     case viewer(studyId: String)
+    /// Scans processed by the HoloRepository server.
+    case serverScans
+    /// One server record in the 3D viewer.
+    case serverScan(APIRecord)
 }
 
 /// The doctor's CT scans (authorised patients only): count, search, quick filters, Filter sheet, Sort menu and
@@ -49,6 +53,10 @@ struct StudyListView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Spacing.m) {
                     ListCountHeader(title: "Scans", count: allItems.count, noun: "scan")
+                    NavigationLink(value: ImagingRoute.serverScans) {
+                        ServerScansCard()
+                    }
+                    .buttonStyle(.plain)
                     ListSearchField(text: $searchText, prompt: "Search patient, scan type or scan ID",
                                     accessibilityLabel: "Search scans")
                     FilterChipBar(options: ScanQuickFilter.allCases, selection: $quickFilter, title: \.title) { filter in
@@ -85,6 +93,10 @@ struct StudyListView: View {
                 switch route {
                 case .viewer(let studyId):
                     StudyViewerView(studyId: studyId, records: model)
+                case .serverScans:
+                    ServerScansView()
+                case .serverScan(let record):
+                    ServerScanViewerView(record: record)
                 }
             }
         }
@@ -115,7 +127,36 @@ struct StudyListView: View {
     }
 }
 
-// MARK: - Card
+// MARK: - Cards
+
+/// Opens the scans processed by the HoloRepository server.
+private struct ServerScansCard: View {
+    var body: some View {
+        HStack(spacing: Theme.Spacing.m) {
+            Image(systemName: "server.rack")
+                .font(.title3)
+                .foregroundStyle(Theme.doctorAccent)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+                Text("Scans from the server")
+                    .font(.headline)
+                Text("3D models made by the HoloRepository server")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardStyle()
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
 
 /// Thumbnail on the left; study name, patient and ID, date, review and report status, "Open scan" on the right.
 private struct ScanCard: View {
