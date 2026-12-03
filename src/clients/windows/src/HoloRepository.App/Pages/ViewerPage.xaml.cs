@@ -193,6 +193,8 @@ public sealed partial class ViewerPage : Page
         _services.TechnicalDetailsChanged -= Services_TechnicalDetailsChanged;
         _services.SegmentationChanged -= Services_SegmentationChanged;
         _segmentCts?.Cancel();
+        NiiVueHost.ReleaseScene(_niivueFolder);
+        _niivueFolder = null;
     }
 
     private void Services_CurrentSeriesChanged(object? sender, EventArgs e) =>
@@ -537,6 +539,8 @@ public sealed partial class ViewerPage : Page
 
     private bool _niivueBusy, _niivueAgain;
     private string? _niivueKey;
+    // The scene folder this window's NiiVue view is showing; deleted when a newer scene replaces it.
+    private string? _niivueFolder;
 
     /// <summary>
     /// Shows the series, its organ overlay and surfaces in NiiVue (on the GPU). The scene is exported once per series
@@ -579,12 +583,37 @@ public sealed partial class ViewerPage : Page
                 var sliceWindow = _window;
                 var (folder, prefix) = NiiVueHost.NewScene();
                 var geometry = _geometry;
-                var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden, sliceWindow: sliceWindow));
-                string? error = await VolumeView.ShowNiiVueAsync(scene, prefix, Technical);
+                string? error;
+                try
+                {
+                    var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden, sliceWindow: sliceWindow));
+                    // The style may have changed while the scene was written: then it is not shown at all.
+                    if (_renderMode != NiiVueMode)
+                    {
+                        NiiVueHost.ReleaseScene(folder);
+                        break;
+                    }
+                    error = await VolumeView.ShowNiiVueAsync(scene, prefix, Technical);
+                }
+                catch
+                {
+                    NiiVueHost.ReleaseScene(folder);
+                    throw;
+                }
+
+                if (_renderMode != NiiVueMode)
+                {
+                    // Changed while NiiVue was loading: the CPU render already started, so put it back on top.
+                    VolumeView.HideNiiVue();
+                    _niivueKey = null;
+                    NiiVueHost.ReleaseScene(folder);
+                    break;
+                }
                 if (error is null)
                 {
                     _niivueKey = key;
-                    NiiVueHost.DeleteScenes(keep: folder);
+                    NiiVueHost.ReleaseScene(_niivueFolder);
+                    _niivueFolder = folder;
                     // Settings chosen before the page was ready.
                     await VolumeView.SetNiiVueTexturedAsync(TexturesButton.IsChecked == true);
                     await VolumeView.SetNiiVueLabelOpacityAsync(LabelOpacitySlider.Value);
@@ -595,25 +624,22 @@ public sealed partial class ViewerPage : Page
                 {
                     // The page crashed while loading: OnNiiVueCrashed asked for the scene again on a fresh page.
                     _niivueKey = null;
+                    NiiVueHost.ReleaseScene(folder);
                     continue;
                 }
                 else
                 {
-                    _niivueKey = null;
-                    NiiVueHost.DeleteScenes(keep: null);
-                    SyncText.Text = Technical
-                        ? $"NiiVue could not show the scan, so the built-in 3D view is used: {error}"
-                        : "The detailed 3D view could not be shown on this computer, so a simpler one is used.";
+                    NiiVueHost.ReleaseScene(folder);
+                    ShowNiiVueFailure(error);
                     _niivueAgain = false;
-                    RenderBox.SelectedIndex = 0; // the built-in renderer; RenderBox_SelectionChanged redraws
-                    return;
+                    break;
                 }
             }
             while (_niivueAgain);
         }
         catch (Exception ex)
         {
-            SyncText.Text = Technical ? $"NiiVue could not show the scan: {ex.Message}" : "The detailed 3D view could not be shown on this computer.";
+            ShowNiiVueFailure(ex.Message);
         }
         finally
         {
@@ -652,6 +678,17 @@ public sealed partial class ViewerPage : Page
         if (_renderMode == NiiVueMode) Request3D();
     }
 
+    /// <summary>Reports a NiiVue failure and falls back to the CPU 3D style, so the panel still shows the scan.</summary>
+    private void ShowNiiVueFailure(string error)
+    {
+        _niivueKey = null;
+        VolumeView.HideNiiVue();
+        SyncText.Text = Technical
+            ? $"NiiVue could not show the scan, so the built-in 3D view is used: {error}"
+            : "The detailed 3D view could not be shown on this computer, so a simpler one is used.";
+        if (_renderMode == NiiVueMode) RenderBox.SelectedIndex = 0; // the built-in renderer; RenderBox_SelectionChanged redraws
+    }
+
     private async void Request3D()
     {
         if (_seriesId is null || _geometry is null) return;
@@ -677,6 +714,8 @@ public sealed partial class ViewerPage : Page
             do
             {
                 _renderAgain = false;
+                // The NiiVue style was picked while this render ran: NiiVue takes over the panel.
+                if (_renderMode == NiiVueMode) break;
                 var (name, window, mode) = RenderModes[_renderMode];
                 if (!_isCt && _defaultWindow is WindowLevel own) window = own;
                 double scale = XamlRoot?.RasterizationScale ?? 1;
@@ -708,6 +747,7 @@ public sealed partial class ViewerPage : Page
                     markers.Add(new VolumeMarker(x, y, a.DisplayLabel, a.IsRemote));
                 }
 
+                if (_renderMode == NiiVueMode || VolumeView.IsNiiVueShown) break;
                 string info = Technical ? $"{name} · {image.Elapsed.TotalMilliseconds:0} ms · {size}px · CPU" : string.Empty;
                 VolumeView.Show(image, info, markers);
             }
@@ -728,6 +768,14 @@ public sealed partial class ViewerPage : Page
     private async void FindOrgans_Click(object sender, RoutedEventArgs e)
     {
         if (_seriesId is null || _segmentCts is not null) return;
+        // The server is still working on this scan from an earlier request: wait for that job instead of sending it again.
+        if (_services.PendingJobFor(_seriesId) is { } pending)
+        {
+            var (resumeService, resumeLease) = _services.BeginSegmentation();
+            using (resumeLease)
+                await RunSegmentationAsync(pending.Model, pending.Addons, resumeService, pending.JobId);
+            return;
+        }
         var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
         bool connected = _services.IsConnected;
 
@@ -801,40 +849,68 @@ public sealed partial class ViewerPage : Page
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedIndex < 0) return;
         var addons = addonBoxes.Where(a => a.Box.IsChecked == true).Select(a => a.Addon).ToList();
-        await RunSegmentationAsync(models[choices.SelectedIndex], addons, _services.Segmentation);
+        var (service, lease) = _services.BeginSegmentation();
+        using (lease)
+            await RunSegmentationAsync(models[choices.SelectedIndex], addons, service);
     }
 
-    private async Task RunSegmentationAsync(SegmentationModelInfo model, IReadOnlyList<SegmentationAddonInfo> addons, ISegmentationService service)
+    private async Task RunSegmentationAsync(SegmentationModelInfo model, IReadOnlyList<SegmentationAddonInfo> addons,
+        ISegmentationService service, string? resumeJobId = null)
     {
         if (_seriesId is null) return;
         string seriesId = _seriesId;
         var series = _services.GetLoadedSeries(seriesId);
+        var server = _services.ConnectedServer;
         _segmentCts = new CancellationTokenSource();
         FindOrgansButton.IsEnabled = false;
         OrgansPanel.Visibility = Visibility.Visible;
         SegmentProgressPanel.Visibility = Visibility.Visible;
         SegmentProgressText.Text = "Starting…";
         SegmentNoteText.Text = string.Empty;
-        var progress = new Progress<SegmentationProgress>(p => SegmentProgressText.Text = p.Message);
+        // Before the server has the scan, Cancel stops everything. Once it has accepted the job, the job runs on there
+        // whatever this app does, so the action only stops waiting; the job id is kept so Find organs resumes it.
+        CancelSegmentButton.Content = resumeJobId is null ? "Cancel" : "Stop waiting";
+        string? jobId = resumeJobId;
+        var progress = new Progress<SegmentationProgress>(p =>
+        {
+            SegmentProgressText.Text = p.Message;
+            if (p.JobId is null || p.JobId == jobId || server is null) return;
+            jobId = p.JobId;
+            _services.SetPendingJob(seriesId, new AppServices.PendingJob(jobId, server, model, addons));
+            CancelSegmentButton.Content = "Stop waiting";
+        });
+        if (resumeJobId is not null && server is not null)
+            _services.SetPendingJob(seriesId, new AppServices.PendingJob(resumeJobId, server, model, addons));
 
         try
         {
-            var request = new SegmentationRequest(seriesId, series, model, addons);
+            var request = new SegmentationRequest(seriesId, series, model, addons) { ResumeJobId = resumeJobId };
             var result = await service.SegmentAsync(request, progress, _segmentCts.Token);
+            _services.SetPendingJob(seriesId, null);
             _services.SetSegmentation(result);
         }
         catch (OperationCanceledException) when (_segmentCts.IsCancellationRequested)
         {
-            SegmentNoteText.Text = "Cancelled.";
+            SegmentNoteText.Text = jobId is null
+                ? "Cancelled."
+                : "Stopped waiting. The server is still working on this scan; press Find organs to pick up the result.";
+        }
+        catch (OperationCanceledException)
+        {
+            // Not the user: the request timed out.
+            SegmentNoteText.Text = "Could not find organs. The server did not respond in time.";
         }
         catch (Exception ex)
         {
+            // The job failed or is unknown to the server: the next Find organs starts a new one.
+            _services.SetPendingJob(seriesId, null);
             SegmentNoteText.Text = $"Could not find organs. {RemoteSegmentationService.DescribeFailure(ex)}";
         }
         finally
         {
             _segmentCts.Dispose();
             _segmentCts = null;
+            CancelSegmentButton.Content = "Cancel";
             SegmentProgressPanel.Visibility = Visibility.Collapsed;
             FindOrgansButton.IsEnabled = _seriesId is not null;
         }

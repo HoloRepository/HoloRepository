@@ -92,14 +92,14 @@ public sealed partial class StudiesPage : Page
 
     private void Page_DragOver(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (_opening || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.DragUIOverride.Caption = "Open scan";
     }
 
     private async void Page_Drop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (_opening || !e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         var items = await e.DataView.GetStorageItemsAsync();
         var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToList();
         if (paths.Count > 0) await OpenPathsAsync(paths, paths.Count == 1 ? Path.GetFileName(paths[0]) : $"{paths.Count} items");
@@ -109,15 +109,36 @@ public sealed partial class StudiesPage : Page
     public Task OpenFromCommandLineAsync(IReadOnlyList<string> paths) =>
         OpenPathsAsync(paths, paths.Count == 1 ? Path.GetFileName(paths[0].TrimEnd('\\', '/')) : $"{paths.Count} items");
 
+    // True from the start of an open (scan, series choice, load) to its end. A second open while one is running is
+    // refused (drag and drop, the command line and the buttons alike), so two scans never race or show two dialogs.
+    private bool _opening;
+
     /// <summary>Scans files, folders or ZIP archives; asks which series to open when there is more than one.</summary>
     private async Task OpenPathsAsync(IReadOnlyList<string> paths, string name)
+    {
+        if (_opening)
+        {
+            ShowStatus(InfoBarSeverity.Informational, "Already opening a scan", "Wait for the current scan to open, then try again.");
+            return;
+        }
+        _opening = true;
+        try
+        {
+            await OpenPathsCoreAsync(paths, name);
+        }
+        finally
+        {
+            _opening = false;
+            UpdateOpenButtons();
+        }
+    }
+
+    private async Task OpenPathsCoreAsync(IReadOnlyList<string> paths, string name)
     {
         DicomScanResult? scan = null;
         await RunBusyAsync($"Looking for scans in {name}…", async () =>
         {
-            Progress.IsIndeterminate = false;
-            var progress = new Progress<double>(p => Progress.Value = p);
-            scan = await _services.Daemon.ScanDicomAsync(paths, progress);
+            scan = await _services.Daemon.ScanDicomAsync(paths, NewProgress());
         });
         if (scan is null) return;
 
@@ -129,7 +150,16 @@ public sealed partial class StudiesPage : Page
             return;
         }
 
-        var chosen = scan.Series.Count == 1 ? supported[0] : await ChooseSeriesAsync(scan);
+        DicomSeriesSummary? chosen;
+        try
+        {
+            chosen = scan.Series.Count == 1 ? supported[0] : await ChooseSeriesAsync(scan);
+        }
+        catch (Exception ex)
+        {
+            ShowStatus(InfoBarSeverity.Error, "Could not open the scan", ex.Message);
+            return;
+        }
         if (chosen is null)
         {
             Status.IsOpen = false;
@@ -138,9 +168,7 @@ public sealed partial class StudiesPage : Page
 
         await RunBusyAsync($"Opening {chosen.Title}…", async () =>
         {
-            Progress.IsIndeterminate = false;
-            var progress = new Progress<double>(p => Progress.Value = p);
-            var info = await _services.Daemon.LoadDicomSeriesAsync(scan, chosen.SeriesInstanceUid, progress);
+            var info = await _services.Daemon.LoadDicomSeriesAsync(scan, chosen.SeriesInstanceUid, NewProgress());
             Select(info);
             string warnings = info.Warnings.Count > 0 ? " " + string.Join(" ", info.Warnings) : string.Empty;
             string detail = _services.ShowTechnicalDetails
@@ -149,6 +177,17 @@ public sealed partial class StudiesPage : Page
             ShowStatus(info.Warnings.Count > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, "Scan opened", detail + warnings);
         });
     }
+
+    /// <summary>Progress that switches the bar from spinning to filling when the first report arrives.</summary>
+    private Progress<double> NewProgress() => new(p =>
+    {
+        Progress.IsIndeterminate = false;
+        Progress.Value = p;
+    });
+
+    /// <summary>The open buttons are off while anything runs, including the series choice between scan and load.</summary>
+    private void UpdateOpenButtons() =>
+        LoadSampleButton.IsEnabled = OpenFolderButton.IsEnabled = OpenFilesButton.IsEnabled = !_opening && Progress.Visibility != Visibility.Visible;
 
     private async Task<DicomSeriesSummary?> ChooseSeriesAsync(DicomScanResult scan)
     {
@@ -214,8 +253,10 @@ public sealed partial class StudiesPage : Page
     private async Task RunBusyAsync(string message, Func<Task> work)
     {
         LoadSampleButton.IsEnabled = OpenFolderButton.IsEnabled = OpenFilesButton.IsEnabled = false;
-        Progress.Visibility = Visibility.Visible;
+        // Each run starts empty and spinning, until (if ever) it reports progress.
+        Progress.Value = 0;
         Progress.IsIndeterminate = true;
+        Progress.Visibility = Visibility.Visible;
         ShowStatus(InfoBarSeverity.Informational, "Working", message);
         try
         {
@@ -227,14 +268,14 @@ public sealed partial class StudiesPage : Page
         }
         finally
         {
-            LoadSampleButton.IsEnabled = OpenFolderButton.IsEnabled = OpenFilesButton.IsEnabled = true;
             Progress.Visibility = Visibility.Collapsed;
+            UpdateOpenButtons();
+            Progress.Value = 0;
         }
     }
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)
     {
-        Progress.IsIndeterminate = severity == InfoBarSeverity.Informational && Progress.Value == 0;
         Status.Severity = severity;
         Status.Title = title;
         Status.Message = message;

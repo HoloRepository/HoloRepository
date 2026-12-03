@@ -12,6 +12,12 @@ namespace HoloRepository.Core.Segmentation;
 /// and the labels are chosen in increasing order along the blocks, which settles close calls such as a cyst inside
 /// its kidney.
 /// </para>
+/// <para>
+/// The order can force a block under a label that is not its own (for example when a label's mesh is missing or out of
+/// order): then a label ends up with no block while another label's block looks largely like it. Such labels are left
+/// out of the result, so their surfaces are built from the label map instead of being shown and hidden with another
+/// organ.
+/// </para>
 /// </summary>
 public static class ServerMeshSplitter
 {
@@ -19,7 +25,8 @@ public static class ServerMeshSplitter
 
     /// <summary>
     /// One mesh per label found in <paramref name="labels"/>. <paramref name="mesh"/> must be in the volume's
-    /// millimetre space (as the label map). Labels the mesh has no block for are missing from the result.
+    /// millimetre space (as the label map). Labels the mesh has no block for, and labels whose blocks could not be
+    /// matched with confidence, are missing from the result.
     /// </summary>
     public static Dictionary<byte, SurfaceMesh> SplitByLabel(SurfaceMesh mesh, Volume volume, byte[] labels)
     {
@@ -29,11 +36,12 @@ public static class ServerMeshSplitter
 
         var votes = blocks.Select(b => Vote(mesh, b, volume, labels, present)).ToList();
         var assigned = AssignInOrder(votes, present.Length);
+        var unsure = UnsureLabels(votes, assigned, present.Length);
 
         var byLabel = new Dictionary<byte, List<Block>>();
         for (int i = 0; i < blocks.Count; i++)
         {
-            if (assigned[i] < 0) continue;
+            if (assigned[i] < 0 || unsure.Contains(assigned[i])) continue;
             byte label = present[assigned[i]];
             if (!byLabel.TryGetValue(label, out var list)) byLabel[label] = list = new List<Block>();
             list.Add(blocks[i]);
@@ -155,6 +163,29 @@ public static class ServerMeshSplitter
     }
 
     private static bool HasNoVotes(int[] votes) => Array.TrueForAll(votes, v => v == 0);
+
+    /// <summary>
+    /// Label indices whose blocks cannot be trusted: a label that received no block although some block given another
+    /// label has at least a quarter as many votes for it. Both labels are returned (the block may be either of them).
+    /// </summary>
+    internal static HashSet<int> UnsureLabels(IReadOnlyList<int[]> votes, int[] assigned, int labelCount)
+    {
+        var hasBlock = new bool[labelCount];
+        foreach (int a in assigned) if (a >= 0) hasBlock[a] = true;
+        var unsure = new HashSet<int>();
+        for (int i = 0; i < assigned.Length; i++)
+        {
+            int a = assigned[i];
+            if (a < 0) continue;
+            for (int l = 0; l < labelCount; l++)
+            {
+                if (hasBlock[l] || votes[i][l] == 0 || votes[i][l] * 4L < votes[i][a]) continue;
+                unsure.Add(a);
+                unsure.Add(l);
+            }
+        }
+        return unsure;
+    }
 
     private static SurfaceMesh Build(SurfaceMesh mesh, List<Block> blocks)
     {

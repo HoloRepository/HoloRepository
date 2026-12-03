@@ -184,6 +184,68 @@ public class NoteGeneratorTests
     }
 
     [Fact]
+    public async Task Negated_mentions_are_marked_and_kept_out_of_the_patient_summary()
+    {
+        var notes = await new TemplateNoteGenerator().GenerateAsync(SampleRequest());
+        // "No pleural effusion." and "we need to exclude lung cancer" are listed for the clinician, marked as negated.
+        Assert.True(notes.Concepts.Single(c => c.ConceptId == "60046008").Negated);
+        Assert.True(notes.Concepts.Single(c => c.ConceptId == "363358000").Negated);
+        Assert.False(notes.Concepts.Single(c => c.ConceptId == "427359005").Negated);
+        Assert.Contains("Pleural effusion — SCTID 60046008 (negated or ruled out)", notes.MdtText);
+        Assert.Contains("| 363358000 | Malignant tumour of lung | Disorder | Negated or ruled out |", NoteFormatter.ToMarkdown(notes));
+
+        // An explicit negation followed by an unrelated mention of a side and a size says nothing to the patient.
+        var t = new ConsultationTranscript();
+        t.Add("Radiologist", "No nodule seen. No history of hypertension.");
+        t.Add("Physician", "Right, BP today was 150/90 mmHg and the previous scan was 12 mm thick.");
+        var negative = await new TemplateNoteGenerator().GenerateAsync(new NoteRequest(t, [], null));
+        Assert.DoesNotContain("spot", negative.PatientSummary);
+        Assert.DoesNotContain("blood pressure", negative.PatientSummary);
+        Assert.DoesNotContain("mm", negative.PatientSummary);
+        Assert.All(negative.Concepts.Where(c => c.ConceptId is "427359005" or "38341003"), c => Assert.True(c.Negated));
+    }
+
+    [Fact]
+    public void Negation_applies_only_within_its_clause()
+    {
+        Assert.True(ClinicalTerminology.Ground("No obvious mediastinal lymph node enlargement.").Single().Negated);
+        Assert.False(ClinicalTerminology.Ground("No effusion, but there is lymph node enlargement.").Single().Negated);
+        // A later affirmed mention wins over an earlier negated one.
+        Assert.False(ClinicalTerminology.Ground("Pneumonia was ruled out last year. Now there is pneumonia.").Single().Negated);
+    }
+
+    [Fact]
+    public async Task Side_and_size_come_from_the_nodule_sentence()
+    {
+        var t = new ConsultationTranscript();
+        t.Add("Physician", "BP 150/90 mmHg. There is a 12 mm lymph node.");
+        t.Add("Radiologist", "There is a nodule in the left lower lobe measuring 18 mm.");
+        t.Add("Physician", "Right, let's move on. The right lung is clear.");
+        var notes = await new TemplateNoteGenerator().GenerateAsync(new NoteRequest(t, [], null));
+        Assert.Contains("spot on your left lung", notes.PatientSummary);
+        Assert.Contains("about 18 mm wide", notes.PatientSummary);
+
+        // Both sides named with the nodule: the side is left out rather than guessed.
+        var both = new ConsultationTranscript();
+        both.Add("Radiologist", "There is a nodule between the right and left hilum.");
+        var ambiguous = await new TemplateNoteGenerator().GenerateAsync(new NoteRequest(both, [], null));
+        Assert.Contains("spot on your lung", ambiguous.PatientSummary);
+    }
+
+    [Fact]
+    public async Task Section_cues_match_whole_words()
+    {
+        var t = new ConsultationTranscript();
+        t.Add("Radiologist", "The spiculated nodule is best explained by malignancy.");
+        t.Add("Surgeon", "Our preferred reference is the 2019 scan.");
+        t.Add("Oncologist", "We will arrange a PET-CT.");
+        var mdt = (await new TemplateNoteGenerator().GenerateAsync(new NoteRequest(t, [], null))).Mdt;
+        Assert.Contains(mdt.Findings, f => f.Contains("explained by malignancy"));
+        Assert.Contains(mdt.Discussion, d => d.Contains("preferred reference"));
+        Assert.Single(mdt.Plan);
+    }
+
+    [Fact]
     public async Task Rejects_null_and_honours_cancellation()
     {
         var gen = new TemplateNoteGenerator();

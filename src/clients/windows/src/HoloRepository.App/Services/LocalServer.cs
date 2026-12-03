@@ -1,12 +1,12 @@
 using System.Diagnostics;
-using System.Net.Http;
+using HoloRepository.Core.Segmentation;
 
 namespace HoloRepository.App.Services;
 
 /// <summary>
 /// Starts and stops the HoloRepository server on this computer from the Settings page (Start server / Stop server), so
-/// nobody has to start it from a terminal. Only for a server address on this computer (localhost) and a server folder
-/// set under Settings › Advanced. The server runs hidden; its output goes to logs\server-console.log. A server the
+/// nobody has to start it from a terminal. Only for a plain http address on this computer with no path
+/// (http://127.0.0.1:8000/), which is what the started server listens on, and a server folder set under Settings › Advanced. The server runs hidden; its output goes to logs\server-console.log. A server the
 /// app started is stopped when the app closes (it holds a lot of GPU memory); one started elsewhere is left alone.
 /// </summary>
 public sealed class LocalServer
@@ -19,6 +19,7 @@ public sealed class LocalServer
     private readonly AppSettings _settings;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private Process? _process;
+    private Uri? _processAddress;
 
     public LocalServer(AppSettings settings) => _settings = settings;
 
@@ -28,7 +29,8 @@ public sealed class LocalServer
     /// <summary>Why the app cannot start the server itself, in words for the user; null when it can.</summary>
     public string? WhyNotStartable =>
         Address is not { } address ? "the server address is not valid"
-        : !IsLocal(address) ? "the server address is not on this computer"
+        : !ServerAddress.IsLoopback(address) ? "the server address is not on this computer"
+        : !ServerAddress.IsLocalHttpOrigin(address) ? "the address must be a plain http:// address with no path, such as http://127.0.0.1:8000/"
         : string.IsNullOrWhiteSpace(_settings.ServerFolder) ? "no server folder is chosen above"
         : !IsServerFolder(_settings.ServerFolder) ? $"{_settings.ServerFolder} does not hold the HoloRepository server"
         : null;
@@ -36,7 +38,10 @@ public sealed class LocalServer
     /// <summary>True while a server the app started is running.</summary>
     public bool IsStartedByApp => _process is { HasExited: false };
 
-    private Uri? Address => Uri.TryCreate(_settings.ServerAddress.Trim().TrimEnd('/') + "/", UriKind.Absolute, out var uri) ? uri : null;
+    /// <summary>The address the server the app started listens on (it stays the same if the setting is edited).</summary>
+    public Uri? StartedAddress => IsStartedByApp ? _processAddress : null;
+
+    private Uri? Address => ServerAddress.Parse(_settings.ServerAddress);
 
     /// <summary>Whether a server answers at the configured address now.</summary>
     public async Task<bool> IsRunningAsync(CancellationToken cancellationToken = default) =>
@@ -57,6 +62,8 @@ public sealed class LocalServer
         try
         {
             if (await AnswersAsync(address, cancellationToken)) return;
+            // One started earlier for another address: stop it first, so two servers never hold the GPU at once.
+            if (IsStartedByApp && _processAddress != address) await StopCoreAsync();
             if (!IsStartedByApp)
             {
                 Log($"Starting the server in {_settings.ServerFolder} for {address}");
@@ -80,12 +87,54 @@ public sealed class LocalServer
         }
     }
 
-    /// <summary>Stops the server if the app started it.</summary>
+    /// <summary>Stops the server if the app started it, and waits (briefly) until it has exited.</summary>
+    public async Task StopAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            await StopCoreAsync();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>Stops the server at once without waiting, when the app closes.</summary>
     public void Stop()
     {
         var process = _process;
-        _process = null;
         if (process is null) return;
+        Kill(process);
+        _process = null;
+        _processAddress = null;
+        process.Dispose();
+    }
+
+    private async Task StopCoreAsync()
+    {
+        var process = _process;
+        if (process is null) return;
+        Kill(process);
+        try
+        {
+            // Ownership is only given up once the process (and its GPU memory) is gone.
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        catch (TimeoutException)
+        {
+            Log("The server did not exit within 15 s of being stopped.");
+            return;
+        }
+        Log($"Stopped the server at {_processAddress}");
+        _process = null;
+        _processAddress = null;
+        process.Dispose();
+    }
+
+    private static void Kill(Process process)
+    {
         try
         {
             if (!process.HasExited) process.Kill(entireProcessTree: true); // uv and the Python server under it
@@ -96,7 +145,6 @@ public sealed class LocalServer
         catch (System.ComponentModel.Win32Exception)
         {
         }
-        process.Dispose();
     }
 
     private void Start(Uri address)
@@ -139,25 +187,15 @@ public sealed class LocalServer
         process.BeginOutputReadLine();
         process.BeginErrorReadLine();
         _process = process;
+        _processAddress = address;
     }
 
-    private static async Task<bool> AnswersAsync(Uri address, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var http = new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(2) };
-            using var response = await http.GetAsync("openapi.json", cancellationToken);
-            return response.IsSuccessStatusCode;
-        }
-        catch (HttpRequestException)
-        {
-            return false;
-        }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            return false;
-        }
-    }
+    /// <summary>
+    /// Whether a HoloRepository server answers: the same check as Connect (its job and result routes), bounded to a few
+    /// seconds, so "running" here always means Connect will succeed.
+    /// </summary>
+    private static Task<bool> AnswersAsync(Uri address, CancellationToken cancellationToken) =>
+        HoloRepositoryApiClient.AnswersAsync(address, TimeSpan.FromSeconds(3), cancellationToken: cancellationToken);
 
     /// <summary>Notes what the launcher decided in the app's log (logs\app.log), to explain a server that did not start.</summary>
     private static void Log(string message)
@@ -174,9 +212,6 @@ public sealed class LocalServer
         {
         }
     }
-
-    private static bool IsLocal(Uri? address) =>
-        address is not null && (address.IsLoopback || string.Equals(address.Host, "localhost", StringComparison.OrdinalIgnoreCase));
 
     private static readonly HashSet<string> SkippedFolders = new(StringComparer.OrdinalIgnoreCase)
     {

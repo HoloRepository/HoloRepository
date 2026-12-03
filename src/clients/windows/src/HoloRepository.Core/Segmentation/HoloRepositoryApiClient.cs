@@ -76,9 +76,14 @@ public sealed class HoloRepositoryApiClient : IDisposable
 
     public Uri? BaseAddress => _http.BaseAddress;
 
+    /// <summary>The routes the app uses: sending a scan, following the job, and fetching its results.</summary>
+    internal static readonly string[] RequiredRoutes = ["/new-job", "/job-status", "/records", "/files/{file_id}"];
+
     /// <summary>
     /// Checks that a HoloRepository server answers at <see cref="BaseAddress"/>. The contract has no health route,
-    /// so this asks for the API description FastAPI always serves and checks it is the HoloRepository API.
+    /// so this asks for the API description FastAPI always serves and checks it lists every route the app uses (the
+    /// job routes and the result routes). The same check decides whether a server is running before one is started,
+    /// so "running" and "connectable" always agree.
     /// </summary>
     public async Task CheckConnectionAsync(CancellationToken cancellationToken = default)
     {
@@ -88,12 +93,38 @@ public sealed class HoloRepositoryApiClient : IDisposable
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("paths", out var paths) && paths.TryGetProperty("/new-job", out _)) return;
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("paths", out var paths)
+                && paths.ValueKind == JsonValueKind.Object && RequiredRoutes.All(r => paths.TryGetProperty(r, out _)))
+                return;
         }
         catch (JsonException)
         {
         }
         throw new HoloRepositoryApiException(response.StatusCode, "That address answered, but it is not a HoloRepository server.");
+    }
+
+    /// <summary>
+    /// One bounded check (a few seconds) that a HoloRepository server answers at <paramref name="address"/>, as
+    /// <see cref="CheckConnectionAsync"/> sees it. Never throws for an unreachable or different server.
+    /// </summary>
+    public static async Task<bool> AnswersAsync(Uri address, TimeSpan timeout, HttpMessageHandler? handler = null,
+        CancellationToken cancellationToken = default)
+    {
+        using var http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+        http.BaseAddress = address;
+        using var api = new HoloRepositoryApiClient(http);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+        try
+        {
+            await api.CheckConnectionAsync(cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or HoloRepositoryApiException
+                                   || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -170,14 +201,17 @@ public sealed class HoloRepositoryApiClient : IDisposable
     {
         try
         {
+            // Any JSON can come back (a proxy's "Bad Gateway" string, an array, a non-string msg): read only what has
+            // the expected shape.
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("detail", out var detail))
+            if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("detail", out var detail))
             {
                 if (detail.ValueKind == JsonValueKind.String) return detail.GetString()!;
                 if (detail.ValueKind == JsonValueKind.Array)
                 {
                     var messages = detail.EnumerateArray()
-                        .Select(e => e.TryGetProperty("msg", out var m) ? m.GetString() : null)
+                        .Select(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("msg", out var m) &&
+                                     m.ValueKind == JsonValueKind.String ? m.GetString() : null)
                         .Where(m => !string.IsNullOrEmpty(m));
                     string joined = string.Join("; ", messages);
                     if (joined.Length > 0) return joined;

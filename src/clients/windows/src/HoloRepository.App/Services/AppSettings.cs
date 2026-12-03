@@ -35,6 +35,12 @@ public sealed class AppSettings
     public bool UseServer { get; set; }
 
     /// <summary>
+    /// The address Connect last checked. <see cref="UseServer"/> only applies to that address: after the address is
+    /// edited, scans go nowhere until Connect has checked the new one.
+    /// </summary>
+    public string? ConnectedAddress { get; set; }
+
+    /// <summary>
     /// The server's folder on this computer (src/server in a HoloRepository checkout). When set and the address is on
     /// this computer, the app starts the server itself when it is not running. Empty: the server is started elsewhere.
     /// </summary>

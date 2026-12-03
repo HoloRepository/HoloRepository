@@ -33,20 +33,34 @@ public sealed class RemoteSegmentationService : ISegmentationService
         Directory.CreateDirectory(work);
         try
         {
-            progress?.Report(new SegmentationProgress(SegmentationStage.Preparing, "Preparing the scan for upload…"));
-            string zip = await Task.Run(() => PrepareZip(request.Series, work, cancellationToken), cancellationToken).ConfigureAwait(false);
+            string jobId;
+            if (request.ResumeJobId is { } resume)
+            {
+                // Already on the server: the scan is not sent again.
+                jobId = resume;
+                progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Checking on the scan already sent…", jobId));
+            }
+            else
+            {
+                progress?.Report(new SegmentationProgress(SegmentationStage.Preparing, "Preparing the scan for upload…"));
+                string zip = await Task.Run(() => PrepareZip(request.Series, work, cancellationToken), cancellationToken).ConfigureAwait(false);
 
-            progress?.Report(new SegmentationProgress(SegmentationStage.Uploading, "Uploading the scan securely…"));
-            ApiJob job;
-            await using (var file = File.OpenRead(zip))
-                job = await _api.CreateJobAsync(file, "series.zip", ApiFileType.Dicom, request.Model.Id,
-                    request.AddonList.Select(a => a.Id), cancellationToken).ConfigureAwait(false);
+                progress?.Report(new SegmentationProgress(SegmentationStage.Uploading,
+                    _api.BaseAddress?.Scheme == Uri.UriSchemeHttps ? "Uploading the scan securely…" : "Uploading the scan…"));
+                ApiJob job;
+                await using (var file = File.OpenRead(zip))
+                    job = await _api.CreateJobAsync(file, "series.zip", ApiFileType.Dicom, request.Model.Id,
+                        request.AddonList.Select(a => a.Id), cancellationToken).ConfigureAwait(false);
+                jobId = job.Id;
+                // From here the server works on the scan even if this app stops waiting; the id lets it pick the job up again.
+                progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Sent. Waiting for the server…", jobId));
+            }
 
-            await WaitForJobAsync(job.Id, progress, cancellationToken).ConfigureAwait(false);
+            await WaitForJobAsync(jobId, progress, cancellationToken).ConfigureAwait(false);
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the results…"));
             var records = await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false);
-            var record = FindResultRecord(records, job.Id)
+            var record = FindResultRecord(records, jobId)
                          ?? throw new InvalidOperationException("The server finished but no results were found for this scan.");
 
             byte[]? labels = null;
@@ -135,10 +149,10 @@ public sealed class RemoteSegmentationService : ISegmentationService
                         ? "The server could not process this scan."
                         : $"The server could not process this scan: {status.Msg}");
                 case ApiJobState.InQueue:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…"));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId));
                     break;
                 default:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…"));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…", jobId));
                     break;
             }
 
@@ -148,13 +162,28 @@ public sealed class RemoteSegmentationService : ISegmentationService
         }
     }
 
-    /// <summary>Zips the original DICOM folder when there is one; otherwise writes the series out as DICOM first.</summary>
+    /// <summary>
+    /// Zips exactly the series on screen: its original files when it can be sent unchanged, otherwise the loaded volume
+    /// written out as DICOM. Never the rest of the folder it came from (other series, other patients, other files), so
+    /// the server segments this scan and nothing else is sent.
+    /// </summary>
     internal static string PrepareZip(LoadedSeries series, string work, CancellationToken cancellationToken)
     {
-        string source = series.Metadata.SourcePath is { } path && Directory.Exists(path) ? path : Path.Combine(work, "dicom");
-        if (source != series.Metadata.SourcePath) DicomSeriesWriter.Write(series, source, cancellationToken);
         string zip = Path.Combine(work, "series.zip");
-        ZipFile.CreateFromDirectory(source, zip, CompressionLevel.Fastest, includeBaseDirectory: false);
+        if (series.Metadata.SourceFiles is { Count: > 0 } files && files.All(File.Exists))
+        {
+            using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
+            for (int i = 0; i < files.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                archive.CreateEntryFromFile(files[i], $"{i + 1:00000}-{Path.GetFileName(files[i])}", CompressionLevel.Fastest);
+            }
+            return zip;
+        }
+
+        string folder = Path.Combine(work, "dicom");
+        DicomSeriesWriter.Write(series, folder, cancellationToken);
+        ZipFile.CreateFromDirectory(folder, zip, CompressionLevel.Fastest, includeBaseDirectory: false);
         return zip;
     }
 

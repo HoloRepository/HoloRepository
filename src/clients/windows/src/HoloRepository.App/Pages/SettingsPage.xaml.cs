@@ -119,8 +119,12 @@ public sealed partial class SettingsPage : Page
         var server = _services.Server;
         if (server.WhyNotStartable is { } reason)
         {
-            LocalServerText.Text = $"The server cannot be started from here: {reason}.";
-            StartServerButton.IsEnabled = StopServerButton.IsEnabled = false;
+            // A server the app started keeps its Stop button whatever the address or folder now say.
+            LocalServerText.Text = server.IsStartedByApp
+                ? $"Running at {server.StartedAddress} (started here). A new one cannot be started from here: {reason}."
+                : $"The server cannot be started from here: {reason}.";
+            StartServerButton.IsEnabled = false;
+            StopServerButton.IsEnabled = server.IsStartedByApp;
             return;
         }
         bool running = await server.IsRunningAsync();
@@ -159,9 +163,18 @@ public sealed partial class SettingsPage : Page
 
     private async void StopServer_Click(object sender, RoutedEventArgs e)
     {
-        _services.Server.Stop();
-        await Task.Delay(500);
-        await UpdateLocalServerAsync();
+        StartServerButton.IsEnabled = StopServerButton.IsEnabled = false;
+        LocalServerProgress.IsActive = true;
+        LocalServerText.Text = "Stopping the server…";
+        try
+        {
+            await _services.Server.StopAsync();
+        }
+        finally
+        {
+            LocalServerProgress.IsActive = false;
+            await UpdateLocalServerAsync();
+        }
     }
 
     private void UpdateServer()
@@ -253,11 +266,21 @@ public sealed partial class SettingsPage : Page
     private void Server_LostFocus(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(ServerBox.Text)) return;
-        _services.Settings.ServerAddress = ServerBox.Text.Trim();
+        string address = ServerBox.Text.Trim();
+        if (address == _services.Settings.ServerAddress) return;
+        _services.Settings.ServerAddress = address;
         _services.Settings.Save();
+        // A connection belongs to the address that was checked: no scan goes to the new one until Connect checks it.
+        bool wasConnected = _services.IsConnected || _services.Settings.UseServer;
+        _services.ServerAddressEdited();
+        UpdateServer();
+        if (wasConnected && !_services.IsConnected)
+        {
+            ServerStatus.Title = "Server changed";
+            ServerStatus.Message = "Press Connect to check the new address before Find organs uses it.";
+        }
         _ = UpdateLocalServerAsync();
     }
-
 
     private void DisplayName_LostFocus(object sender, RoutedEventArgs e)
     {

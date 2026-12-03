@@ -152,7 +152,7 @@
                         <StackPanel x:Name="SegmentProgressPanel" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
                             <ProgressRing IsActive="True" Width="16" Height="16" />
                             <TextBlock x:Name="SegmentProgressText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" MaxWidth="200" VerticalAlignment="Center" />
-                            <HyperlinkButton Content="Cancel" Padding="4,0" Click="CancelSegmentation_Click" />
+                            <HyperlinkButton x:Name="CancelSegmentButton" Content="Cancel" Padding="4,0" Click="CancelSegmentation_Click" />
                         </StackPanel>
                         <!-- Scrolls when a result has more structures than fit (the server finds dozens). -->
                         <ScrollViewer x:Name="StructureScroll" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto" MaxHeight="320" Padding="0,0,12,0">

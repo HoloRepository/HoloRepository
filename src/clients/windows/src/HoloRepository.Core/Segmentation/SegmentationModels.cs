@@ -85,21 +85,23 @@ public sealed class SegmentationResult
         Func<byte, string>? nameOf = null, Func<byte, string, Rgba>? colourOf = null, int meshStep = 2,
         Func<byte, SurfaceMesh?>? meshOf = null)
     {
-        var counts = new int[256];
-        foreach (byte l in labels) counts[l]++;
+        // One pass finds every label's voxel count and bounding box; each label is then meshed inside its own box, and
+        // labels are meshed in parallel, so a whole-body result does not scan the full volume once per label.
+        var bounds = LabelBounds.All(volume, labels);
         double voxelMl = volume.Spacing.X * volume.Spacing.Y * volume.Spacing.Z / 1000.0;
-        var structures = new List<SegmentedStructure>();
-        for (int l = 1; l < 256; l++)
+        var present = Enumerable.Range(1, 255).Where(l => bounds[l] is not null).Select(l => (byte)l).ToList();
+        var structures = new SegmentedStructure[present.Count];
+        Parallel.For(0, present.Count, i =>
         {
-            if (counts[l] == 0) continue;
-            byte label = (byte)l;
-            string name = nameOf?.Invoke(label) ?? $"Structure {l}";
+            byte label = present[i];
+            var box = bounds[label]!.Value;
+            string name = nameOf?.Invoke(label) ?? $"Structure {label}";
             var colour = colourOf?.Invoke(label, name) ?? LabelPalette.ColourFor(label, name);
             // A ready-made surface (the server's) when there is one. Otherwise small structures (e.g. lesions) get
             // full-resolution surfaces and large organs are meshed at half resolution.
-            var mesh = meshOf?.Invoke(label) ?? SurfaceExtractor.Extract(volume, labels, label, counts[l] < 20000 ? 1 : meshStep);
-            structures.Add(new SegmentedStructure(label, name, colour, counts[l], counts[l] * voxelMl, mesh));
-        }
+            var mesh = meshOf?.Invoke(label) ?? SurfaceExtractor.Extract(volume, labels, label, box, box.Count < 20000 ? 1 : meshStep);
+            structures[i] = new SegmentedStructure(label, name, colour, box.Count, box.Count * voxelMl, mesh);
+        });
         return structures;
     }
 }
@@ -137,12 +139,19 @@ public enum SegmentationStage
     Done,
 }
 
-public sealed record SegmentationProgress(SegmentationStage Stage, string Message);
+/// <param name="JobId">The server's id for the job, once the server has accepted the scan (null before, and offline).</param>
+public sealed record SegmentationProgress(SegmentationStage Stage, string Message, string? JobId = null);
 
 public sealed record SegmentationRequest(string SeriesId, LoadedSeries Series, SegmentationModelInfo Model,
     IReadOnlyList<SegmentationAddonInfo>? Addons = null)
 {
     public IReadOnlyList<SegmentationAddonInfo> AddonList => Addons ?? Array.Empty<SegmentationAddonInfo>();
+
+    /// <summary>
+    /// A job the server already accepted for this scan (the user stopped waiting for it): wait for that job and fetch
+    /// its results instead of uploading the scan again.
+    /// </summary>
+    public string? ResumeJobId { get; init; }
 }
 
 /// <summary>Runs a segmentation model on a series. Implemented by the server client and the offline demo.</summary>

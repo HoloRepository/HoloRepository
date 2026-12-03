@@ -337,6 +337,8 @@ internal sealed class FakeServer : HttpMessageHandler
     public int StatusPolls;
     public bool FailJob;
     public bool NotHoloRepository;
+    /// <summary>Lists the job routes but not the result routes (records, files).</summary>
+    public bool NoResultRoutes;
     public byte[] Nifti = [];
     public byte[] Mesh = [];
     /// <summary>The textured-style mesh; null answers 404, as an older server would.</summary>
@@ -355,7 +357,9 @@ internal sealed class FakeServer : HttpMessageHandler
             case "openapi.json":
                 return Json(HttpStatusCode.OK, NotHoloRepository
                     ? """{"openapi":"3.1.0","paths":{"/items":{}}}"""
-                    : """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{}}}""");
+                    : NoResultRoutes
+                        ? """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{}}}"""
+                        : """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{},"/records":{},"/files/{file_id}":{}}}""");
             case "new-job":
             {
                 if (RejectUpload is { } rejected)
@@ -415,7 +419,48 @@ public class ApiClientTests
         server.NotHoloRepository = true;
         var ex = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.CheckConnectionAsync());
         Assert.Contains("not a HoloRepository server", ex.Message);
+
+        // Job routes alone are not enough: the results could never be fetched.
+        server.NotHoloRepository = false;
+        server.NoResultRoutes = true;
+        await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.CheckConnectionAsync());
     }
+
+    [Fact]
+    public async Task Running_check_matches_the_connection_check()
+    {
+        var server = new FakeServer();
+        var address = new Uri("http://server.test/");
+        Assert.True(await HoloRepositoryApiClient.AnswersAsync(address, TimeSpan.FromSeconds(5), server));
+        server.NoResultRoutes = true;
+        Assert.False(await HoloRepositoryApiClient.AnswersAsync(address, TimeSpan.FromSeconds(5), server));
+        // Nothing listening: false, not an exception.
+        Assert.False(await HoloRepositoryApiClient.AnswersAsync(new Uri("http://127.0.0.1:1/"), TimeSpan.FromSeconds(5)));
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:8000", "http://127.0.0.1:8000/", null, true)]
+    [InlineData("http://localhost:8000/", "http://localhost:8000/", null, true)]
+    [InlineData("https://holo.hospital.nhs.uk/api", "https://holo.hospital.nhs.uk/api/", null, false)]
+    [InlineData("http://holo.hospital.nhs.uk/", "http://holo.hospital.nhs.uk/", "HTTPS", false)]
+    [InlineData("https://127.0.0.1:8000/", "https://127.0.0.1:8000/", null, false)]
+    [InlineData("http://127.0.0.1:8000/holo/", "http://127.0.0.1:8000/holo/", null, false)]
+    public void Server_addresses_follow_the_upload_and_start_rules(string text, string parsed, string? refusal, bool appCanStart)
+    {
+        var uri = ServerAddress.Parse(text)!;
+        Assert.Equal(new Uri(parsed), uri);
+        if (refusal is null) Assert.Null(ServerAddress.WhyNotForScans(uri));
+        else Assert.Contains(refusal, ServerAddress.WhyNotForScans(uri));
+        Assert.Equal(appCanStart, ServerAddress.IsLocalHttpOrigin(uri));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("holo.hospital")]
+    [InlineData("ftp://holo.hospital/")]
+    [InlineData("https://user:pw@holo.hospital/")]
+    [InlineData("https://holo.hospital/?next=1")]
+    public void Rejects_addresses_scans_should_not_go_to(string text) => Assert.Null(ServerAddress.Parse(text));
 
     [Fact]
     public async Task Requests_need_no_sign_in_and_errors_use_server_detail()
@@ -434,6 +479,9 @@ public class ApiClientTests
     [InlineData("not json", HttpStatusCode.BadRequest, "The server returned an error (400).")]
     [InlineData("", HttpStatusCode.NotFound, "The server could not find that item.")]
     [InlineData("{}", HttpStatusCode.InternalServerError, "The server returned an error (500).")]
+    [InlineData("\"Bad Gateway\"", HttpStatusCode.BadGateway, "The server returned an error (502).")]
+    [InlineData("[1,2]", HttpStatusCode.BadGateway, "The server returned an error (502).")]
+    [InlineData("""{"detail":[{"msg":42},"oops",{"msg":"too short"}]}""", HttpStatusCode.UnprocessableEntity, "too short")]
     public void Describes_fastapi_errors(string body, HttpStatusCode status, string expected)
     {
         Assert.Equal(expected, HoloRepositoryApiClient.DescribeError(status, body));
@@ -514,8 +562,37 @@ public class RemoteSegmentationTests
         Assert.Equal(expected.X, p.X, 3);
         Assert.Equal(expected.Y, p.Y, 3);
         Assert.Equal(expected.Z, p.Z, 3);
-        Assert.Equal([SegmentationStage.Preparing, SegmentationStage.Uploading, SegmentationStage.Queued, SegmentationStage.Processing,
-                      SegmentationStage.Downloading, SegmentationStage.Building, SegmentationStage.Done], stages);
+        Assert.Equal([SegmentationStage.Preparing, SegmentationStage.Uploading, SegmentationStage.Queued, SegmentationStage.Queued,
+                      SegmentationStage.Processing, SegmentationStage.Downloading, SegmentationStage.Building, SegmentationStage.Done], stages);
+    }
+
+    [Fact]
+    public async Task Reports_the_job_id_once_sent_and_can_resume_that_job()
+    {
+        var (server, series) = Setup();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+        var ids = new List<string?>();
+
+        // The user stops waiting once the server has the scan.
+        using var cts = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.SegmentAsync(
+            new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt),
+            new SyncProgress<SegmentationProgress>(p =>
+            {
+                ids.Add(p.JobId);
+                if (p.JobId is not null) cts.Cancel();
+            }), cts.Token));
+        Assert.Null(ids[0]); // preparing: not on the server yet
+        Assert.Equal(FakeServer.JobId, ids[^1]);
+        Assert.Single(server.Calls, c => c == "POST new-job");
+
+        // Find organs again picks up the same job: the scan is not sent a second time.
+        var result = await service.SegmentAsync(
+            new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt) { ResumeJobId = FakeServer.JobId });
+        Assert.Single(server.Calls, c => c == "POST new-job");
+        Assert.Contains($"GET files/{FakeServer.JobId}-labels", server.Calls);
+        Assert.Single(result.Structures);
     }
 
     [Fact]
@@ -635,7 +712,7 @@ public class RemoteSegmentationTests
     }
 
     [Fact]
-    public void Zips_existing_dicom_folder_or_writes_one()
+    public void Zips_only_the_loaded_series_or_writes_it_out()
     {
         using var work = new TempDir();
         var series = PhantomGenerator.CreateChestSeries(8, 8, 3);
@@ -643,13 +720,90 @@ public class RemoteSegmentationTests
         using (var archive = System.IO.Compression.ZipFile.OpenRead(zip))
             Assert.Equal(3, archive.Entries.Count);
 
+        // A folder with the chosen 3-slice series, a larger 5-slice series and an unrelated file: only the 3 slices go.
         using var source = new TempDir();
-        File.WriteAllText(System.IO.Path.Combine(source.Path, "a.dcm"), "x");
+        DicomSeriesWriter.Write(PhantomGenerator.CreateChestSeries(8, 8, 3), System.IO.Path.Combine(source.Path, "chosen"));
+        DicomSeriesWriter.Write(PhantomGenerator.CreateChestSeries(8, 8, 5), System.IO.Path.Combine(source.Path, "other"));
+        File.WriteAllText(System.IO.Path.Combine(source.Path, "notes.txt"), "another patient");
+        var chosen = DicomSeriesLoader.LoadDirectory(System.IO.Path.Combine(source.Path, "chosen")).Series;
+        Assert.Equal(3, chosen.Metadata.SourceFiles!.Count);
         using var work2 = new TempDir();
-        string zip2 = RemoteSegmentationService.PrepareZip(series with { Metadata = series.Metadata with { SourcePath = source.Path } },
-            work2.Path, CancellationToken.None);
-        using var archive2 = System.IO.Compression.ZipFile.OpenRead(zip2);
-        Assert.Equal("a.dcm", Assert.Single(archive2.Entries).Name);
+        string zip2 = RemoteSegmentationService.PrepareZip(chosen, work2.Path, CancellationToken.None);
+        using (var archive2 = System.IO.Compression.ZipFile.OpenRead(zip2))
+        {
+            Assert.Equal(3, archive2.Entries.Count);
+            Assert.All(archive2.Entries, e => Assert.EndsWith(".dcm", e.Name));
+        }
+
+        // Opening the parent folder loads the larger series; its upload holds its 5 files and nothing else.
+        var largest = DicomSeriesLoader.LoadDirectory(source.Path).Series;
+        using var work3 = new TempDir();
+        using var archive3 = System.IO.Compression.ZipFile.OpenRead(RemoteSegmentationService.PrepareZip(largest, work3.Path, CancellationToken.None));
+        Assert.Equal(5, archive3.Entries.Count);
+    }
+}
+
+public class ReviewRegressionTests
+{
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Meshing_inside_a_labels_box_matches_meshing_the_whole_volume(int step)
+    {
+        var v = new Volume(20, 18, 16, new VoxelSpacing(0.8, 0.9, 1.5));
+        var labels = new byte[v.Voxels.Length];
+        for (int z = 3; z < 11; z++)
+        for (int y = 5; y < 14; y++)
+        for (int x = 7; x < 17; x++)
+            labels[v.IndexOf(x, y, z)] = (byte)(x < 12 ? 1 : 2);
+
+        var all = LabelBounds.All(v, labels);
+        Assert.Equal(new LabelBounds(7, 5, 3, 11, 13, 10, 5 * 9 * 8), all[1]);
+        foreach (byte label in new byte[] { 1, 2 })
+        {
+            var whole = SurfaceExtractor.Extract(v, labels, label, LabelBounds.Of(v, labels, label), step);
+            var boxed = SurfaceExtractor.Extract(v, labels, label, all[label], step);
+            Assert.Equal(whole!.Vertices, boxed!.Vertices);
+            Assert.Equal(whole.Indices, boxed.Indices);
+        }
+        Assert.Null(SurfaceExtractor.Extract(v, labels, 3, all[3], step));
+        Assert.Equal([1, 2], SegmentationResult.DescribeLabels(v, labels).Select(s => (int)s.Label));
+    }
+
+    [Fact]
+    public void Enhanced_multi_frame_position_comes_from_its_functional_groups()
+    {
+        using var dir = new TempDir();
+        var ds = new FellowOakDicom.DicomDataset(FellowOakDicom.DicomTransferSyntax.ExplicitVRLittleEndian)
+        {
+            { FellowOakDicom.DicomTag.SOPClassUID, FellowOakDicom.DicomUID.EnhancedCTImageStorage },
+            { FellowOakDicom.DicomTag.SOPInstanceUID, FellowOakDicom.DicomUIDGenerator.GenerateDerivedFromUUID() },
+            { FellowOakDicom.DicomTag.SeriesInstanceUID, "1.2.3" },
+            { FellowOakDicom.DicomTag.Rows, (ushort)2 },
+            { FellowOakDicom.DicomTag.Columns, (ushort)2 },
+            { FellowOakDicom.DicomTag.SamplesPerPixel, (ushort)1 },
+            { FellowOakDicom.DicomTag.PhotometricInterpretation, "MONOCHROME2" },
+            { FellowOakDicom.DicomTag.BitsAllocated, (ushort)16 },
+            { FellowOakDicom.DicomTag.BitsStored, (ushort)16 },
+            { FellowOakDicom.DicomTag.HighBit, (ushort)15 },
+            { FellowOakDicom.DicomTag.PixelRepresentation, (ushort)1 },
+            { FellowOakDicom.DicomTag.NumberOfFrames, 2 },
+        };
+        var position = new FellowOakDicom.DicomDataset { { FellowOakDicom.DicomTag.ImagePositionPatient, new[] { "-120", "-100", "-600" } } };
+        var orientation = new FellowOakDicom.DicomDataset { { FellowOakDicom.DicomTag.ImageOrientationPatient, new[] { "1", "0", "0", "0", "1", "0" } } };
+        ds.Add(new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.PerFrameFunctionalGroupsSequence,
+            new FellowOakDicom.DicomDataset { new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.PlanePositionSequence, position) }));
+        ds.Add(new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.SharedFunctionalGroupsSequence,
+            new FellowOakDicom.DicomDataset { new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.PlaneOrientationSequence, orientation) }));
+        var pixels = FellowOakDicom.Imaging.DicomPixelData.Create(ds, true);
+        for (int f = 0; f < 2; f++) pixels.AddFrame(new FellowOakDicom.IO.Buffer.MemoryByteBuffer(new byte[8]));
+        new FellowOakDicom.DicomFile(ds).Save(System.IO.Path.Combine(dir.Path, "enhanced.dcm"));
+
+        var result = DicomSeriesLoader.LoadDirectory(dir.Path);
+        Assert.Equal(new Point3(-120, -100, -600), result.Series.Volume.Frame.Origin);
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("no patient position"));
+        // Multi-frame objects are exported as the volume, not sent as they are.
+        Assert.Null(result.Series.Metadata.SourceFiles);
     }
 }
 
@@ -769,6 +923,70 @@ public class ServerMeshSplitterTests
         // Block 1 looks more like label 0 than label 1, but it comes after a block of label 1, so it must be 1 or 2.
         int[][] votes = [[0, 10, 0], [6, 5, 0], [0, 0, 9], [0, 0, 0]];
         Assert.Equal([1, 1, 2, -1], ServerMeshSplitter.AssignInOrder(votes, 3));
+    }
+
+    [Fact]
+    public void A_block_forced_under_another_label_is_not_trusted()
+    {
+        // As in review: the order puts both blocks under label 0, though the second looks partly like label 1.
+        int[][] votes = [[10, 0], [7, 4]];
+        var assigned = ServerMeshSplitter.AssignInOrder(votes, 2);
+        Assert.Equal([0, 0], assigned);
+        Assert.Equal([0, 1], ServerMeshSplitter.UnsureLabels(votes, assigned, 2).Order());
+        // Every label has its own block: nothing to doubt.
+        Assert.Empty(ServerMeshSplitter.UnsureLabels([[10, 2], [3, 9]], [0, 1], 2));
+    }
+
+    private static (Volume Volume, byte[] Labels) AdjacentOrgans()
+    {
+        var v = new Volume(30, 20, 20, VoxelSpacing.Isotropic(1));
+        var labels = new byte[v.Voxels.Length];
+        for (int z = 4; z < 16; z++)
+        for (int y = 4; y < 16; y++)
+        for (int x = 3; x < 27; x++)
+            labels[v.IndexOf(x, y, z)] = x < 15 ? (byte)4 : (byte)6; // two organs sharing a face at x = 15
+        return (v, labels);
+    }
+
+    private static SurfaceMesh Append(params SurfaceMesh[] meshes)
+    {
+        var vertices = new List<float>();
+        var indices = new List<int>();
+        foreach (var mesh in meshes)
+        {
+            int offset = vertices.Count / 3;
+            vertices.AddRange(mesh.Vertices);
+            indices.AddRange(mesh.Indices.Select(i => i + offset));
+        }
+        return new SurfaceMesh(vertices.ToArray(), indices.ToArray());
+    }
+
+    [Fact]
+    public void Adjacent_organs_split_at_their_shared_boundary()
+    {
+        var (v, labels) = AdjacentOrgans();
+        var four = SurfaceExtractor.Extract(v, labels, 4, step: 1)!;
+        var six = SurfaceExtractor.Extract(v, labels, 6, step: 1)!;
+
+        var split = ServerMeshSplitter.SplitByLabel(Append(four, six), v, labels);
+        Assert.Equal(four.Vertices, split[4].Vertices);
+        Assert.Equal(six.Vertices, split[6].Vertices);
+    }
+
+    [Fact]
+    public void Adjacent_organs_out_of_order_fall_back_to_the_label_map()
+    {
+        var (v, labels) = AdjacentOrgans();
+        var four = SurfaceExtractor.Extract(v, labels, 4, step: 1)!;
+        var six = SurfaceExtractor.Extract(v, labels, 6, step: 1)!;
+
+        // Not in increasing label order, so the order rule would put both organs' surfaces under one label.
+        var split = ServerMeshSplitter.SplitByLabel(Append(six, four), v, labels);
+        Assert.Empty(split);
+        // Each organ then gets its own surface from the label map.
+        var structures = SegmentationResult.DescribeLabels(v, labels, meshOf: l => split.GetValueOrDefault(l));
+        Assert.Equal(2, structures.Count);
+        Assert.All(structures, s => Assert.NotNull(s.Mesh));
     }
 
     [Fact]

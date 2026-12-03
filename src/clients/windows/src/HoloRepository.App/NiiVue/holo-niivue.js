@@ -1,8 +1,6 @@
 // Bridge between the HoloRepository Windows client and NiiVue.
-// The app calls window.holo.* through WebView2 and receives "ready" / "loaded" / "error:..." messages back.
-// The view follows the server's own viewer (src/server/src/holo/viewer.py): a "3D mesh" mode showing only the organ
-// surfaces, a "Slices" mode showing the scan with the organ labels, opacity sliders for both, the organ name under
-// the cursor, and the same soft mesh lighting.
+// The app calls window.holo.* through WebView2 and receives "ready" or "failed:<reason>" when the page starts,
+// and "loaded:<id>" or "error:<id>:<reason>" for each load, so the app can ignore answers to an earlier load.
 (async () => {
   const post = (m) => window.chrome && window.chrome.webview && window.chrome.webview.postMessage(m);
   try {
@@ -283,7 +281,7 @@ void main() {
 
     window.holo = {
       // scene: NiiVueSceneDescription serialised by the app; folder: URL prefix of the scene's files.
-      async load(newScene, folder) {
+      async load(newScene, folder, id) {
         try {
           // Meshes first, with no volume loaded: NiiVue re-uploads the whole volume to the GPU for every mesh it
           // adds, so with the scan already loaded 70 organ meshes took over a minute instead of a few seconds.
@@ -309,9 +307,9 @@ void main() {
           hidden = new Set(scene.hiddenLabels || []);
           if (mode === 'slices' && nv.volumes.length === 0) mode = '3d';
           applyView();
-          post('loaded');
+          post('loaded:' + id);
         } catch (e) {
-          post('error:' + (e && e.message ? e.message : e));
+          post('error:' + id + ':' + (e && e.message ? e.message : e));
         }
       },
       // Shows every organ except these label ids, as surfaces and on the slices.
@@ -371,6 +369,6 @@ void main() {
     };
     post('ready');
   } catch (e) {
-    post('error:' + (e && e.message ? e.message : e));
+    post('failed:' + (e && e.message ? e.message : e));
   }
 })();

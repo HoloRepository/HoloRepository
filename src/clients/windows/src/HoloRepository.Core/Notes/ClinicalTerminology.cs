@@ -10,7 +10,11 @@ public enum ConceptCategory
     History,
 }
 
-public sealed record SnomedConcept(string ConceptId, string PreferredTerm, ConceptCategory Category, string MatchedText)
+/// <param name="Negated">
+/// True when every mention is negated or ruled out ("no pleural effusion", "exclude lung cancer"). The concept is still
+/// listed for the clinician, marked as such, but is never stated as a finding to the patient.
+/// </param>
+public sealed record SnomedConcept(string ConceptId, string PreferredTerm, ConceptCategory Category, string MatchedText, bool Negated = false)
 {
     public string BrowserUrl => $"https://termbrowser.nhs.uk/?perspective=full&conceptId1={ConceptId}";
 }
@@ -60,7 +64,18 @@ public static class ClinicalTerminology
 
     public static int ConceptCount => Entries.Length;
 
-    /// <summary>Finds concepts mentioned in free text. Each concept is returned once, longest synonym wins.</summary>
+    // A negation cue up to five words before a mention, in the same clause ("no obvious mediastinal lymph node
+    // enlargement", "we need to exclude lung cancer"). Clauses end at sentence punctuation and at "but"/"however".
+    private static readonly Regex NegationBefore = new(
+        @"\b(no|not|without|denies|denied|exclude[sd]?|excluding|rule[sd]? out|ruling out|negative for|free of|absence of|absent)\b(\W+\w+){0,5}\W*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex ClauseBreak = new(@"[.;:!?\n]|\bbut\b|\bhowever\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Finds concepts mentioned in free text. Each concept is returned once, longest synonym wins. A concept whose every
+    /// mention follows a negation cue is returned with <see cref="SnomedConcept.Negated"/> set.
+    /// </summary>
     public static IReadOnlyList<SnomedConcept> Ground(string text)
     {
         var found = new List<SnomedConcept>();
@@ -68,17 +83,33 @@ public static class ClinicalTerminology
 
         foreach (var e in Entries)
         {
+            Match? first = null, affirmed = null;
             foreach (var syn in e.Synonyms.OrderByDescending(s => s.Length))
             {
-                var m = Regex.Match(text, $@"(?<![\w-]){Regex.Escape(syn)}(?![\w-])", RegexOptions.IgnoreCase);
-                if (m.Success)
+                foreach (Match m in Regex.Matches(text, $@"(?<![\w-]){Regex.Escape(syn)}(?![\w-])", RegexOptions.IgnoreCase))
                 {
-                    found.Add(new SnomedConcept(e.ConceptId, e.Term, e.Category, m.Value));
-                    break;
+                    first ??= m;
+                    if (!IsNegated(text, m.Index)) { affirmed = m; break; }
                 }
+                if (affirmed is not null) break;
             }
+            if (first is not null)
+                found.Add(new SnomedConcept(e.ConceptId, e.Term, e.Category, (affirmed ?? first).Value, Negated: affirmed is null));
         }
         return found;
+    }
+
+    /// <summary>True when the mention at <paramref name="index"/> follows a negation cue in its clause.</summary>
+    public static bool IsNegated(string text, int index)
+    {
+        string before = text[..index];
+        var breaks = ClauseBreak.Matches(before);
+        if (breaks.Count > 0)
+        {
+            var last = breaks[^1];
+            before = before[(last.Index + last.Length)..];
+        }
+        return NegationBefore.IsMatch(before);
     }
 
     public static IReadOnlyList<GuidelineReference> GuidelinesFor(IEnumerable<SnomedConcept> concepts)
