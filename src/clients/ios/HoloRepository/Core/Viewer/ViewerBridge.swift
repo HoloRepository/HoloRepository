@@ -25,6 +25,9 @@ final class ViewerBridge {
     private(set) var tappedStructureID: String?
     /// The id of the case the page last finished loading (from its "loaded" message).
     private(set) var loadedCaseID: String?
+    /// True when the page drew the last case with the placeholder shapes (no mesh, or no WebGL 2),
+    /// so screens can label it as an example rather than the patient's scan.
+    private(set) var isShowingPlaceholder = false
     /// Why the page couldn't show the last case's mesh, if it couldn't.
     private(set) var loadError: String?
 
@@ -53,6 +56,7 @@ final class ViewerBridge {
     private func startLoading() {
         tappedStructureID = nil
         loadedCaseID = nil
+        isShowingPlaceholder = false
         loadError = nil
     }
 
@@ -90,6 +94,7 @@ final class ViewerBridge {
             tappedStructureID = message["id"] as? String
         case "loaded":
             loadedCaseID = message["id"] as? String
+            isShowingPlaceholder = message["renderer"] as? String == "placeholder"
         case "error":
             // For a study the page falls back to the placeholder by itself; a server mesh has no fallback.
             let text = message["message"] as? String ?? "viewer error"

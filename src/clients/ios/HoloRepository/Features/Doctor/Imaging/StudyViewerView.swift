@@ -121,6 +121,10 @@ struct StudyViewerView: View {
                     .accessibilityLabel("Selected structure: \(name)")
                     .transition(.opacity)
             }
+
+            if viewerModel?.bridge.isShowingPlaceholder == true {
+                PlaceholderModelNote(text: "Sample shapes, not this patient's scan. Real 3D models open from Scans › Scans from the server.")
+            }
         }
         .animation(.default, value: viewerModel?.tappedStructureName)
     }
