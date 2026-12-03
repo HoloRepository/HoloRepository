@@ -57,10 +57,10 @@ class NVSegmentCT(Engine):
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
             prepared = preprocess(ct, self.device)
-        padded, padding = pad(prepared.image)
-        x, y, z = padded.shape[2:]
-        rows = plan_rows((x, y, z))
-        label_map = LabelMap(ct, prepared, self.device, LABEL_CHOICE)
+            padded, padding = pad(prepared.image)
+            x, y, z = padded.shape[2:]
+            rows = plan_rows((x, y, z))
+            label_map = LabelMap(ct, prepared, self.device, LABEL_CHOICE)
         slabs = stream(self.model, padded, padding, rows, self.device, self.window_gb, timer, progress)
         for slab in slabs:  # times "inference"
             with timer("mapping back"):

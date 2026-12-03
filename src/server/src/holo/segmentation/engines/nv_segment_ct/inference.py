@@ -97,14 +97,15 @@ def stream(
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
     real_z = Z - z_before - z_after
-    # The plan below reads the driver's free memory, which counts PyTorch's cache as used: hand back what
-    # preprocessing (or a job before) left cached, so the plan sees all the memory there is.
-    device.empty_cache()
-    where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
-    score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
-    count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
+    with timer("preprocessing"):  # setting up: timed, so the ETA learns it with the rest of the preparing
+        # The plan below reads the driver's free memory, which counts PyTorch's cache as used: hand back what
+        # preprocessing (or a job before) left cached, so the plan sees all the memory there is.
+        device.empty_cache()
+        where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
+        score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
+        count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
+        n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
     base = 0  # padded Z of the buffers' first slice
-    n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
 
     xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)
     total, done = sum(len(row.windows) for row in rows), 0

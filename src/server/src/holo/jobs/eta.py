@@ -78,56 +78,66 @@ def learn(rates: Rates, work: int, stages: dict[str, Any], ran: Collection[str])
     )
 
 
+@dataclass(frozen=True)
+class _State:
+    inference_started: float | None = None
+    fraction: float = 0.0  # of inference done
+    inference_done: float | None = None
+    addons: tuple[str, ...] = ()  # still to run (the one running included)
+    addon: tuple[str, float] | None = None  # the add-on running, and when it started
+    addon_seconds: float = 0.0  # spent in add-ons that finished
+
+
 class Progress:
-    """The running job. The runner thread writes it (through the engine and the pipeline) while status requests read
-    it from theirs: `remaining` reads each field once, so it never sees one half-updated."""
+    """The running job. The runner thread updates it (through the engine and the pipeline) while status requests read
+    it from theirs: each update swaps in a whole new state, so a reader never sees one half-made."""
 
     def __init__(self, work: int, addons: Collection[str]) -> None:
         self.work = work
-        self.addons = tuple(addons)  # still to run (the one running included)
         self.started = clock()
-        self._inference: tuple[float, float] | None = None  # when inference started, and the fraction done
-        self._inference_done: float | None = None
-        self._addon: tuple[str, float] | None = None  # the add-on running, and when it started
-        self._addon_seconds = 0.0  # spent in add-ons that finished
+        self._state = _State(addons=tuple(addons))
 
     def inference(self, done: int, total: int) -> None:
         """Called by the engine: (0, total) when inference starts, then work done, and (total, total) at its end."""
-        now = clock()
-        self._inference = (self._inference[0] if self._inference else now), done / total if total else 1.0
-        if done >= total:
-            self._inference_done = now
+        now, state = clock(), self._state
+        self._state = replace(
+            state,
+            inference_started=now if state.inference_started is None else state.inference_started,
+            fraction=done / total if total else 1.0,
+            inference_done=now if done >= total else None,
+        )
 
     def addon_started(self, name: str) -> None:
-        self._addon = name, clock()
+        self._state = replace(self._state, addon=(name, clock()))
 
     def addon_finished(self, name: str) -> None:
         """Called by the pipeline after an add-on, whatever its outcome (one skipped for a missing organ takes no
         time, but the estimate counted it until now)."""
-        running = self._addon
-        self.addons = tuple(other for other in self.addons if other != name)
-        if running is not None:
-            self._addon_seconds += clock() - running[1]
-        self._addon = None
+        state = self._state
+        self._state = replace(
+            state,
+            addons=tuple(other for other in state.addons if other != name),
+            addon=None,
+            addon_seconds=state.addon_seconds + (clock() - state.addon[1] if state.addon else 0.0),
+        )
 
     def remaining(self, rates: Rates) -> float:
-        now = clock()
-        inference, inference_done = self._inference, self._inference_done
-        addon, addon_seconds, addons = self._addon, self._addon_seconds, self.addons
+        now, state = clock(), self._state
         finishing = rates.finishing * self.work
-        if inference is None:  # still preparing
-            left = full(self.work, addons, rates) - (now - self.started)
-        elif inference_done is None:
-            spent, fraction = now - inference[0], inference[1]
+        if state.inference_started is None:  # still preparing
+            left = full(self.work, state.addons, rates) - (now - self.started)
+        elif state.inference_done is None:
+            spent, fraction = now - state.inference_started, state.fraction
             # This job's own pace once some is done; until then, the rate.
             rest = spent * (1 - fraction) / fraction if fraction else rates.inference * self.work - spent
-            left = max(rest, 0.0) + finishing + _addons(addons, rates)
+            left = max(rest, 0.0) + finishing + _addons(state.addons, rates)
         else:
+            addon = state.addon
             running = now - addon[1] if addon else 0.0
             left = sum(
                 max(rates.addons.get(name, 0.0) - (running if addon and name == addon[0] else 0.0), 0.0)
-                for name in addons
+                for name in state.addons
             )
-            since = (now - inference_done) - addon_seconds - running  # finishing work so far
+            since = (now - state.inference_done) - state.addon_seconds - running  # finishing work so far
             left += max(finishing - since, 0.0)
         return max(left, MIN_SECONDS)

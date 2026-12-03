@@ -105,7 +105,7 @@ Status of a processing job.
 | `status` | [`Status`](#status) | yes |  |
 | `msg` | `string` \| `null` | no | Set when `status` is `error`: a short reason to show the user. |
 | `queue_position` | `integer` \| `null` | no | While `in_queue`: how many jobs run before this one (the one running included); 0 while `in_progress`; null otherwise. |
-| `eta_seconds` | `integer` \| `null` | no | While `in_queue` or `in_progress`: estimated seconds until this job is done, the jobs before it included. Refined while the job runs, from its own pace. Null otherwise, and while the engine is loading. |
+| `eta_seconds` | `integer` \| `null` | no | While `in_queue` or `in_progress`: estimated seconds until this job is done, the jobs before it included. Refined while the job runs, from its own pace. Null otherwise, while the engine is loading, and when a job's size can't be worked out (that job's and those behind it). |
 
 ### `MeshStyle`
 

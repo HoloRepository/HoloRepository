@@ -79,7 +79,8 @@ class JobStatus(BaseModel):
     eta_seconds: int | None = Field(
         default=None,
         description="While `in_queue` or `in_progress`: estimated seconds until this job is done, the jobs before it "
-        "included. Refined while the job runs, from its own pace. Null otherwise, and while the engine is loading.",
+        "included. Refined while the job runs, from its own pace. Null otherwise, while the engine is loading, and "
+        "when a job's size can't be worked out (that job's and those behind it).",
     )
 
 

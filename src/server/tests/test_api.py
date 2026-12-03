@@ -2,6 +2,7 @@ import contextlib
 import gc
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -430,24 +431,25 @@ def test_failed_load_fails_waiting_jobs_then_next_job_retries(start_server, tmp_
 
 
 def test_status_estimates_the_running_job_and_the_ones_waiting(start_server, tmp_path, monkeypatch):
+    stopped = eta.clock()
+    monkeypatch.setattr(eta, "clock", lambda: stopped)  # the estimates' clock stands still: exact answers
     engine = Engine(hold=True)
     server = start_server(engine=engine)
     running = server.post(nifti(tmp_path)).json()["id"]
     assert engine.halfway.wait(5)
     waiting = server.post(nifti(tmp_path), addons="liver").json()["id"]
-    now = eta.clock()
-    monkeypatch.setattr(eta, "clock", lambda: now)  # both answers from the same moment
 
     first, second = (server.client.get("/job-status", params={"job_id": i}).json() for i in (running, waiting))
     rates = eta.DEFAULTS["cpu"]
-    after_inference = rates.finishing * WORK
-    assert first["status"] == "in_progress" and first["queue_position"] == 0
-    # Halfway in ~0.05 s: this job's own pace says the rest of inference is as quick, whatever the rate.
-    assert after_inference - 1 <= first["eta_seconds"] <= after_inference + 1
-    assert second["status"] == "in_queue" and second["queue_position"] == 1
-    assert second["eta_seconds"] - first["eta_seconds"] == eta.full(WORK, ["liver"], rates)  # after the running one
+    after_inference = rates.finishing * WORK  # halfway in no time: this job's pace says the rest takes none either
+    assert (first["status"], first["queue_position"], first["eta_seconds"]) == (
+        "in_progress", 0, math.ceil(after_inference),
+    )  # fmt: skip
+    whole = eta.full(WORK, ["liver"], rates)  # after the running one
+    assert (second["status"], second["queue_position"], second["eta_seconds"]) == (
+        "in_queue", 1, math.ceil(after_inference + whole),
+    )  # fmt: skip
 
-    monkeypatch.setattr(eta, "clock", time.monotonic)
     engine.release.set()
     for job_id in (running, waiting):
         found = wait(server, job_id, "done")

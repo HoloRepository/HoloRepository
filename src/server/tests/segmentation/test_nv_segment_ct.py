@@ -199,6 +199,15 @@ def test_stream_reports_progress_after_each_row_but_the_last(small, monkeypatch)
     assert synced[: len(rows) - 1] == list(range(1, len(rows)))  # each report after its row's sync
 
 
+def test_setting_up_inference_is_timed_as_preprocessing(small):
+    """Emptying the cache and placing the buffers: timed, so the ETA learns that time with the rest of preparing."""
+    timer = StageTimer()
+    padded, padding = pad(torch.rand(1, 1, 10, 20, 30))
+    x, y, z = padded.shape[2:]
+    list(stream(cast(VISTA3D, Fake()), padded, padding, plan_rows((x, y, z)), CPU, None, timer))
+    assert set(timer.report()["stages"]) == {"preprocessing", "inference"}
+
+
 def test_segment_reports_the_end_after_the_last_mapping_back(small, monkeypatch):
     engine = NVSegmentCT()
     engine.device, engine.model = CPU, cast(VISTA3D, Fake())

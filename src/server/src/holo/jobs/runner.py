@@ -180,20 +180,20 @@ def _run(job: Job, loaded: Loaded) -> None:
     with _lock:  # waiting until now: a status request always finds it in one or the other
         _waiting[:] = [other for other in _waiting if other.id != job.id]
         _running = job, progress
+    done = False
     try:
         store.write_run(job.folder, store.RunRecord(job=job.id, status=Status.in_progress))
         pipeline.run(job, loaded, progress)
+        done = True
     except Exception as error:
         log.exception("Job %s failed", job.id)
         record = store.read_run(job.folder)
         if record is None or record.status != Status.error:
             _fail(job, str(error), traceback.format_exc())
-    else:
-        _finished(job)  # first: the status says done already, so the jobs behind no longer wait for it
-        if progress is not None:
-            _learn(job, progress.work)
     finally:
         _finished(job)
+    if done and progress is not None:  # after: the status says done, so the jobs behind no longer wait for it
+        _learn(job, progress.work)
     # After the handler: a failed job's traceback holds its tensors until the handler ends.
     _free_device_memory(loaded.device.device)
 
