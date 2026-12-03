@@ -63,7 +63,12 @@ public sealed partial class StudiesPage : Page
 
         await RunBusyAsync($"Reading DICOM files from {folder.Name}…", async () =>
         {
-            var progress = new Progress<double>(p => Progress.Value = p);
+            var progress = new Progress<double>(p =>
+            {
+                // A report means real progress: show it instead of the spinning bar.
+                Progress.IsIndeterminate = false;
+                Progress.Value = p;
+            });
             var info = await _services.Daemon.LoadDicomDirectoryAsync(folder.Path, progress);
             Select(info);
             string warnings = info.Warnings.Count > 0 ? " " + string.Join(" ", info.Warnings) : string.Empty;
@@ -98,8 +103,10 @@ public sealed partial class StudiesPage : Page
     private async Task RunBusyAsync(string message, Func<Task> work)
     {
         LoadSampleButton.IsEnabled = OpenFolderButton.IsEnabled = false;
-        Progress.Visibility = Visibility.Visible;
+        // Each run starts empty and spinning, until (if ever) it reports progress.
+        Progress.Value = 0;
         Progress.IsIndeterminate = true;
+        Progress.Visibility = Visibility.Visible;
         ShowStatus(InfoBarSeverity.Informational, "Working", message);
         try
         {
@@ -113,12 +120,12 @@ public sealed partial class StudiesPage : Page
         {
             LoadSampleButton.IsEnabled = OpenFolderButton.IsEnabled = true;
             Progress.Visibility = Visibility.Collapsed;
+            Progress.Value = 0;
         }
     }
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)
     {
-        Progress.IsIndeterminate = severity == InfoBarSeverity.Informational && Progress.Value == 0;
         Status.Severity = severity;
         Status.Title = title;
         Status.Message = message;
