@@ -28,8 +28,9 @@ class Engine(ABC):
 
     @abstractmethod
     def work(self, ct: sitk.Image) -> int:
-        """How much work segmenting `ct` is, in the engine's own units, from its size alone: what the ETA's rates
-        are per."""
+        """How much work segmenting `ct` is, from its size alone: what the ETA's rates are per. In model windows
+        (NV-Segment-CT's sliding-window count), whatever the engine: the server keeps one set of rates for every model,
+        so an engine counting other units would skew every job's estimate."""
 
     @abstractmethod
     def segment(

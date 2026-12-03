@@ -82,6 +82,7 @@ def learn(rates: Rates, work: int, stages: dict[str, Any], ran: Collection[str])
 class _State:
     inference_started: float | None = None
     fraction: float = 0.0  # of inference done
+    reported: float = 0.0  # when `fraction` was reported
     inference_done: float | None = None
     addons: tuple[str, ...] = ()  # still to run (the one running included)
     addon: tuple[str, float] | None = None  # the add-on running, and when it started
@@ -104,6 +105,7 @@ class Progress:
             state,
             inference_started=now if state.inference_started is None else state.inference_started,
             fraction=done / total if total else 1.0,
+            reported=now,
             inference_done=now if done >= total else None,
         )
 
@@ -128,8 +130,10 @@ class Progress:
             left = full(self.work, state.addons, rates) - (now - self.started)
         elif state.inference_done is None:
             spent, fraction = now - state.inference_started, state.fraction
-            # This job's own pace once some is done; until then, the rate.
-            rest = spent * (1 - fraction) / fraction if fraction else rates.inference * self.work - spent
+            # This job's own pace once some is done: the whole inference its last report implies, less the time spent
+            # (time since that report counts down, rather than stretching the projection). Until then, the rate.
+            paced = (state.reported - state.inference_started) / fraction if fraction else rates.inference * self.work
+            rest = paced - spent
             left = max(rest, 0.0) + finishing + _addons(state.addons, rates)
         else:
             addon = state.addon

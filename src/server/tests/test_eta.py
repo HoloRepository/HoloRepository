@@ -67,6 +67,8 @@ def test_during_inference_the_rest_comes_from_this_jobs_pace(clock):
     assert progress.remaining(RATES) == (20 - 4) + 10  # nothing done yet: the rate
     progress.inference(2, 6)  # a third in 4 s: 8 s for the rest, whatever the rate (or Engine.work) says
     assert progress.remaining(RATES) == 8 + 10
+    clock.now += 3  # before the next report: the time left goes down, not up
+    assert progress.remaining(RATES) == 5 + 10
 
 
 def test_after_inference_finishing_less_its_time_plus_the_add_ons_left(clock):

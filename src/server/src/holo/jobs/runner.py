@@ -31,6 +31,7 @@ _running: tuple[Job, eta.Progress | None] | None = None  # no Progress when its 
 _sizes: dict[str, int | None] = {}  # per job id: Engine.work, worked out once
 _loaded: Loaded | None = None  # the last successful load
 _rates: eta.Rates | None = None  # this machine's: the device type's defaults, then learned from each job done
+# One set for every model: Engine.work counts model windows for all of them.
 
 
 def start() -> None:
