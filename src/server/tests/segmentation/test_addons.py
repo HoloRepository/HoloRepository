@@ -247,6 +247,7 @@ def test_mps_free_memory_is_capped_by_the_system(monkeypatch):
     mps = dataclasses.replace(CPU, device=torch.device("mps"))
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12 * devices.GB)
     monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 1 * devices.GB)
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: None)  # the real one needs an MPS backend (CI has none)
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(available=6 * devices.GB))
     assert mps.free_gb() == 6.0
     assert buffer_device(5.0, mps, 2.0) == mps.device  # unified memory: moving the buffer to RAM saves nothing
