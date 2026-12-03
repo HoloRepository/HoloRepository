@@ -50,7 +50,8 @@ final class ViewerSchemeHandler: NSObject, WKURLSchemeHandler {
         Task {
             // Read on a background thread so big DICOM series don't freeze the UI.
             let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: fileURL) }.value
-            guard !stoppedTasks.contains(taskID) else { return } // page cancelled the request
+            // The page may have cancelled the request meanwhile; answering it then would crash.
+            guard stoppedTasks.remove(taskID) == nil else { return }
             if let data {
                 respond(urlSchemeTask, status: 200, data: data, mimeType: Self.mimeType(for: fileURL))
             } else {
@@ -77,7 +78,7 @@ final class ViewerSchemeHandler: NSObject, WKURLSchemeHandler {
         default:
             let candidate = webRoot.appending(path: parts.joined(separator: "/")).standardizedFileURL
             // Never serve anything outside the WebViewer folder (e.g. "../../").
-            guard candidate.path.hasPrefix(webRoot.standardizedFileURL.path) else { return nil }
+            guard candidate.path.hasPrefix(webRoot.standardizedFileURL.path + "/") else { return nil }
             return candidate
         }
     }

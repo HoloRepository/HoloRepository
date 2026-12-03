@@ -53,6 +53,13 @@ nonisolated struct Scan: Identifiable, Hashable, Sendable {
     }
 }
 
+extension Scan {
+    /// The scan's files as comparable paths, to tell whether two scans are the same files.
+    nonisolated static func fileSet(_ files: [URL]) -> Set<String> {
+        Set(files.map { $0.standardizedFileURL.path })
+    }
+}
+
 nonisolated extension URL {
     /// True for `.nii` and `.nii.gz` files.
     var isNIfTI: Bool {

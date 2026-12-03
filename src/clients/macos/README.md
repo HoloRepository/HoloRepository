@@ -2,7 +2,7 @@
 
 # HoloRepository for macOS
 
-The macOS app for HoloRepository 2027. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view.
+The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view.
 
 ![The app showing a liver CT](docs/screenshots/viewer.jpg)
 
@@ -29,6 +29,7 @@ The macOS app for HoloRepository 2027. It opens CT and MR scans (DICOM or NIfTI)
 - **Open a scan:** click **Open…** or drag files onto the window. If a folder has several scans, pick one from the list.
 - **Change the layout:** use the buttons above the scan (Axial, Coronal, Sagittal, All views, 3D).
 - **Choose what the mouse does:** Point, Contrast, Pan or Measure. Right-drag always changes contrast.
+- **Zoom:** pinch on the trackpad, or scroll with the Pan tool. **Reset** goes back to the normal view.
 - **Use the right-hand panel:** it shows scan details and the 3D options.
 - **Find a scan again quickly:** click **Add to Recent**. It stays in **Recent scans** after you quit. **Remove** only takes it off the list; the scan's files are not touched. If the files are moved or deleted, the scan shows "File not found".
 
