@@ -140,7 +140,10 @@ public enum SegmentationStage
 }
 
 /// <param name="JobId">The server's id for the job, once the server has accepted the scan (null before, and offline).</param>
-public sealed record SegmentationProgress(SegmentationStage Stage, string Message, string? JobId = null);
+/// <param name="Fraction">How far along the job is on the server, 0 to 1; null when that isn't known.</param>
+/// <param name="Detail">The time left and the scans ahead, in words, while the server can estimate them.</param>
+public sealed record SegmentationProgress(SegmentationStage Stage, string Message, string? JobId = null, double? Fraction = null,
+    string? Detail = null);
 
 public sealed record SegmentationRequest(string SeriesId, LoadedSeries Series, SegmentationModelInfo Model,
     IReadOnlyList<SegmentationAddonInfo>? Addons = null)

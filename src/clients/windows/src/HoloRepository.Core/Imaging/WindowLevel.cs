@@ -8,19 +8,7 @@ public readonly record struct WindowLevel(double Centre, double Width)
     public const double MinimumWidth = 1;
 
     public static WindowLevel Lung { get; } = new(-600, 1500);
-    public static WindowLevel Mediastinum { get; } = new(40, 400);
     public static WindowLevel Bone { get; } = new(400, 1800);
-    public static WindowLevel Brain { get; } = new(40, 80);
-    public static WindowLevel Abdomen { get; } = new(50, 350);
-
-    public static IReadOnlyList<(string Name, WindowLevel Value)> Presets { get; } =
-    [
-        ("Lung", Lung),
-        ("Mediastinum", Mediastinum),
-        ("Bone", Bone),
-        ("Abdomen", Abdomen),
-        ("Brain", Brain),
-    ];
 
     public double Lower => Centre - Width / 2;
     public double Upper => Centre + Width / 2;

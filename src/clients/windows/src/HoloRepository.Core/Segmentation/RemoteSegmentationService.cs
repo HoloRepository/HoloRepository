@@ -137,9 +137,12 @@ public sealed class RemoteSegmentationService : ISegmentationService
     private async Task WaitForJobAsync(string jobId, IProgress<SegmentationProgress>? progress, CancellationToken cancellationToken)
     {
         var started = DateTime.UtcNow;
+        var bar = new JobProgress();
         while (true)
         {
             var status = await _api.GetJobStatusAsync(jobId, cancellationToken).ConfigureAwait(false);
+            double? fraction = bar.Update(DateTime.UtcNow - started, status.EtaSeconds);
+            string? detail = DescribeWait(status);
             switch (status.Status)
             {
                 case ApiJobState.Done:
@@ -149,10 +152,11 @@ public sealed class RemoteSegmentationService : ISegmentationService
                         ? "The server could not process this scan."
                         : $"The server could not process this scan: {status.Msg}");
                 case ApiJobState.InQueue:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId, fraction, detail));
                     break;
                 default:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…", jobId));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…", jobId,
+                        fraction, detail));
                     break;
             }
 
@@ -160,6 +164,14 @@ public sealed class RemoteSegmentationService : ISegmentationService
                 throw new TimeoutException("The server is taking too long. Please try again later.");
             await _delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>The time left and the scans ahead, as far as the server can tell; null when it can't tell either.</summary>
+    internal static string? DescribeWait(ApiJobStatus status)
+    {
+        string? left = status.EtaSeconds is int eta ? JobProgress.DescribeTimeLeft(eta) : null;
+        string? queue = status.Status == ApiJobState.InQueue ? JobProgress.DescribeQueue(status.QueuePosition) : null;
+        return left is null && queue is null ? null : string.Join(" · ", new[] { left, queue }.OfType<string>());
     }
 
     /// <summary>

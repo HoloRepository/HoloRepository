@@ -23,8 +23,6 @@ public sealed class AppSettings
 
     public string DaemonEndpoint { get; set; } = "http://localhost:50051";
 
-    public string DisplayName { get; set; } = "Dr Local User";
-
     /// <summary>When false (the default for clinicians), engineering details are hidden throughout the app.</summary>
     public bool ShowTechnicalDetails { get; set; }
 

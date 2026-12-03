@@ -23,7 +23,6 @@ public sealed partial class SettingsPage : Page
         BackendBox.SelectedIndex = (int)s.Backend;
         EndpointBox.Text = s.DaemonEndpoint;
         ServerBox.Text = s.ServerAddress;
-        DisplayNameBox.Text = s.DisplayName;
         TechnicalToggle.IsOn = s.ShowTechnicalDetails;
         TechnicalPanel.Visibility = _services.TechnicalVisibility;
 
@@ -280,12 +279,5 @@ public sealed partial class SettingsPage : Page
             ServerStatus.Message = "Press Connect to check the new address before Find organs uses it.";
         }
         _ = UpdateLocalServerAsync();
-    }
-
-    private void DisplayName_LostFocus(object sender, RoutedEventArgs e)
-    {
-        if (string.IsNullOrWhiteSpace(DisplayNameBox.Text)) return;
-        _services.Settings.DisplayName = DisplayNameBox.Text.Trim();
-        _services.Settings.Save();
     }
 }

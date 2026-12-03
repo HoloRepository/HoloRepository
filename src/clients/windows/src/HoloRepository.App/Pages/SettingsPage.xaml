@@ -51,19 +51,12 @@
             </Border>
 
             <Border Style="{StaticResource CardStyle}">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="Consultation" Style="{StaticResource SectionHeaderStyle}" />
-                    <TextBox x:Name="DisplayNameBox" Header="Your name, as colleagues see it" MinWidth="320" HorizontalAlignment="Left" LostFocus="DisplayName_LostFocus" />
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource CardStyle}">
                 <StackPanel Spacing="12">
                     <TextBlock Text="Advanced" Style="{StaticResource SectionHeaderStyle}" />
                     <ToggleSwitch x:Name="TechnicalToggle" Header="Show technical details" OffContent="Off (recommended for clinical use)" OnContent="On"
                                   Toggled="TechnicalToggle_Toggled" />
                     <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
-                               Text="For developers and IT staff. Shows connection settings, compute status, simulation controls and diagnostic readouts." />
+                               Text="For developers and IT staff. Shows connection settings, compute status and diagnostic readouts." />
 
                     <StackPanel x:Name="TechnicalPanel" Spacing="12" Visibility="Collapsed">
                         <TextBox x:Name="ServerBox" Header="HoloRepository server address" PlaceholderText="http://127.0.0.1:8000/" MinWidth="320" MaxWidth="420"
