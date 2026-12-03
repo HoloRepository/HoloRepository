@@ -35,9 +35,6 @@ public sealed class RemoteSegmentationService : ISegmentationService
             progress?.Report(new SegmentationProgress(SegmentationStage.Preparing, "Preparing the scan for upload…"));
             string zip = await Task.Run(() => PrepareZip(request.Series, work, cancellationToken), cancellationToken).ConfigureAwait(false);
 
-            // The contract does not return a record id with the job, so note which records exist beforehand.
-            var before = (await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false)).Select(r => r.Id).ToHashSet();
-
             progress?.Report(new SegmentationProgress(SegmentationStage.Uploading, "Uploading the scan securely…"));
             ApiJob job;
             await using (var file = File.OpenRead(zip))
@@ -47,8 +44,10 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the results…"));
             var records = await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false);
-            var record = records.LastOrDefault(r => !before.Contains(r.Id))
-                         ?? throw new InvalidOperationException("The server finished but no new results were found.");
+            // The server files a job's results under the job's id. Matching on it (not on "whichever record is new")
+            // keeps another job finishing at the same time from being shown over this scan.
+            var record = records.FirstOrDefault(r => r.Id == job.Id)
+                         ?? throw new InvalidOperationException("The server finished but no results were found for this scan.");
 
             byte[]? labels = null;
             SurfaceMesh? serverMesh = null;
@@ -117,13 +116,28 @@ public sealed class RemoteSegmentationService : ISegmentationService
         }
     }
 
-    /// <summary>Zips the original DICOM folder when there is one; otherwise writes the series out as DICOM first.</summary>
+    /// <summary>
+    /// Zips exactly the series on screen: its original files when it can be sent unchanged, otherwise the loaded volume
+    /// written out as DICOM. Never the rest of the folder it came from (other series, other patients, other files), so
+    /// the server segments this scan and nothing else is sent.
+    /// </summary>
     internal static string PrepareZip(LoadedSeries series, string work, CancellationToken cancellationToken)
     {
-        string source = series.Metadata.SourcePath is { } path && Directory.Exists(path) ? path : Path.Combine(work, "dicom");
-        if (source != series.Metadata.SourcePath) DicomSeriesWriter.Write(series, source, cancellationToken);
         string zip = Path.Combine(work, "series.zip");
-        ZipFile.CreateFromDirectory(source, zip, CompressionLevel.Fastest, includeBaseDirectory: false);
+        if (series.Metadata.SourceFiles is { Count: > 0 } files && files.All(File.Exists))
+        {
+            using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
+            for (int i = 0; i < files.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                archive.CreateEntryFromFile(files[i], $"{i + 1:00000}-{Path.GetFileName(files[i])}", CompressionLevel.Fastest);
+            }
+            return zip;
+        }
+
+        string folder = Path.Combine(work, "dicom");
+        DicomSeriesWriter.Write(series, folder, cancellationToken);
+        ZipFile.CreateFromDirectory(folder, zip, CompressionLevel.Fastest, includeBaseDirectory: false);
         return zip;
     }
 

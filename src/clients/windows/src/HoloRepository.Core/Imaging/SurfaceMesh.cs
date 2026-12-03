@@ -135,12 +135,63 @@ public static class Mz3
 /// blocks, followed by Taubin smoothing (the same smoothing the server's meshing step uses).
 /// Vertices are in volume millimetres.
 /// </summary>
+/// <summary>A label's bounding box in voxels (inclusive) and its voxel count.</summary>
+public readonly record struct LabelBounds(int MinX, int MinY, int MinZ, int MaxX, int MaxY, int MaxZ, int Count)
+{
+    /// <summary>Bounds of every label present, from one pass over the label map (index = label value).</summary>
+    public static LabelBounds?[] All(Volume geometry, byte[] labels)
+    {
+        var result = new LabelBounds?[256];
+        int w = geometry.Width, h = geometry.Height;
+        int i = 0;
+        for (int z = 0; z < geometry.Depth; z++)
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++, i++)
+        {
+            byte l = labels[i];
+            if (l == 0) continue;
+            result[l] = result[l] is { } b
+                ? new LabelBounds(Math.Min(b.MinX, x), Math.Min(b.MinY, y), Math.Min(b.MinZ, z),
+                                  Math.Max(b.MaxX, x), Math.Max(b.MaxY, y), Math.Max(b.MaxZ, z), b.Count + 1)
+                : new LabelBounds(x, y, z, x, y, z, 1);
+        }
+        return result;
+    }
+
+    public static LabelBounds? Of(Volume geometry, byte[] labels, byte label)
+    {
+        LabelBounds? box = null;
+        int i = 0;
+        for (int z = 0; z < geometry.Depth; z++)
+        for (int y = 0; y < geometry.Height; y++)
+        for (int x = 0; x < geometry.Width; x++, i++)
+        {
+            if (labels[i] != label) continue;
+            box = box is { } b
+                ? new LabelBounds(Math.Min(b.MinX, x), Math.Min(b.MinY, y), Math.Min(b.MinZ, z),
+                                  Math.Max(b.MaxX, x), Math.Max(b.MaxY, y), Math.Max(b.MaxZ, z), b.Count + 1)
+                : new LabelBounds(x, y, z, x, y, z, 1);
+        }
+        return box;
+    }
+}
+
 public static class SurfaceExtractor
 {
-    public static SurfaceMesh? Extract(Volume geometry, byte[] labels, byte label, int step = 2, int smoothingIterations = 12)
+    public static SurfaceMesh? Extract(Volume geometry, byte[] labels, byte label, int step = 2, int smoothingIterations = 12) =>
+        Extract(geometry, labels, label, LabelBounds.Of(geometry, labels, label), step, smoothingIterations);
+
+    /// <summary>
+    /// As <see cref="Extract(Volume, byte[], byte, int, int)"/>, looking only inside the label's bounding box (from
+    /// <see cref="LabelBounds.All"/>), so meshing many labels does not scan the whole volume once per label.
+    /// </summary>
+    public static SurfaceMesh? Extract(Volume geometry, byte[] labels, byte label, LabelBounds? bounds, int step = 2, int smoothingIterations = 12)
     {
+        if (bounds is not { } box) return null;
         step = Math.Max(1, step);
-        int bw = (geometry.Width + step - 1) / step, bh = (geometry.Height + step - 1) / step, bd = (geometry.Depth + step - 1) / step;
+        // Blocks on the whole volume's grid (so results do not depend on the box), covering the box.
+        int bx0 = box.MinX / step, by0 = box.MinY / step, bz0 = box.MinZ / step;
+        int bw = box.MaxX / step - bx0 + 1, bh = box.MaxY / step - by0 + 1, bd = box.MaxZ / step - bz0 + 1;
         var inside = new bool[bw * bh * bd];
         bool any = false;
         for (int bz = 0; bz < bd; bz++)
@@ -148,9 +199,10 @@ public static class SurfaceExtractor
         for (int bx = 0; bx < bw; bx++)
         {
             int count = 0, total = 0;
-            for (int z = bz * step; z < Math.Min(geometry.Depth, (bz + 1) * step); z++)
-            for (int y = by * step; y < Math.Min(geometry.Height, (by + 1) * step); y++)
-            for (int x = bx * step; x < Math.Min(geometry.Width, (bx + 1) * step); x++)
+            int gx = bx + bx0, gy = by + by0, gz = bz + bz0;
+            for (int z = gz * step; z < Math.Min(geometry.Depth, (gz + 1) * step); z++)
+            for (int y = gy * step; y < Math.Min(geometry.Height, (gy + 1) * step); y++)
+            for (int x = gx * step; x < Math.Min(geometry.Width, (gx + 1) * step); x++)
             {
                 total++;
                 if (labels[geometry.IndexOf(x, y, z)] == label) count++;
@@ -175,9 +227,9 @@ public static class SurfaceExtractor
             long key = ((long)z * (bh + 1) + y) * (bw + 1) + x;
             if (vertexIndex.TryGetValue(key, out int idx)) return idx;
             idx = verts.Count / 3;
-            verts.Add((float)(x * sx));
-            verts.Add((float)(y * sy));
-            verts.Add((float)(z * sz));
+            verts.Add((float)((x + bx0) * sx));
+            verts.Add((float)((y + by0) * sy));
+            verts.Add((float)((z + bz0) * sz));
             vertexIndex[key] = idx;
             return idx;
         }

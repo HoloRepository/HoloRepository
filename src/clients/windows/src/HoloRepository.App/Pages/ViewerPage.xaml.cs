@@ -563,7 +563,9 @@ public sealed partial class ViewerPage : Page
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedIndex < 0) return;
-        await RunSegmentationAsync(models[choices.SelectedIndex], _services.Segmentation);
+        var (service, lease) = _services.BeginSegmentation();
+        using (lease)
+            await RunSegmentationAsync(models[choices.SelectedIndex], service);
     }
 
     private async Task RunSegmentationAsync(SegmentationModelInfo model, ISegmentationService service)
@@ -584,9 +586,14 @@ public sealed partial class ViewerPage : Page
             var result = await service.SegmentAsync(new SegmentationRequest(seriesId, series, model), progress, _segmentCts.Token);
             _services.SetSegmentation(result);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_segmentCts.IsCancellationRequested)
         {
             SegmentNoteText.Text = "Cancelled.";
+        }
+        catch (OperationCanceledException)
+        {
+            // Not the user: the request timed out.
+            SegmentNoteText.Text = "Could not find organs. The server did not respond in time.";
         }
         catch (Exception ex)
         {

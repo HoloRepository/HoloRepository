@@ -15,6 +15,12 @@ public sealed record StudyMetadata
 
     /// <summary>Folder or file the series was read from, when it came from disk.</summary>
     public string? SourcePath { get; init; }
+
+    /// <summary>
+    /// The files holding exactly this series, when it can be sent on unchanged; null when the volume differs from its
+    /// files (images left out, multi-frame objects) or did not come from files.
+    /// </summary>
+    public IReadOnlyList<string>? SourceFiles { get; init; }
     public bool IsSynthetic { get; init; }
 
     /// <summary>Patient name with DICOM person-name separators replaced for display.</summary>
