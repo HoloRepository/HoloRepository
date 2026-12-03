@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | MOB-01 / SYS-5 | Written viewing acceptance: what is viewed, supported devices and iOS versions, sample or live data | To write and agree |
 | MOB-02 / SYS-13 | Basic mobile viewer | NiiVue in the web view; mock studies still use the placeholder drawing |
-| MOB-03 / SYS-14 | Viewer shows the server's real mesh output (`.mz3`) | Started: "Scans from the server" lists the server's records and opens the coloured mesh as one whole model |
+| MOB-03 / SYS-14 | Viewer shows the server's real mesh output (`.mz3`) | Started: "Scans from the server" lists the server's records and opens it split into organs (show/hide, tap-to-name, volumes), or as one whole model if the organs can't be separated |
 | MOB-04 / SYS-15 | Tested on the agreed devices and packaged for the demo | Mid to late December |
 
 **What the server gives the viewer** (`src/server/API contract.md`): upload a CT, poll the job, then download the record's files, including one `.mz3` mesh with every organ, in a `coloured` or `textured` style. Windows, the server's test viewer and the macOS branches show it with NiiVue in a web view.
@@ -130,7 +130,7 @@ In this order, in one scrolling page:
 
 ### 2.3 Imaging
 - CT study list with search (patient or exam); no modality filter. Every study is 3D-ready.
-- 3D viewer (WebView, NiiVue): rotate, zoom with limits, reset; server scans open as one whole model
+- 3D viewer (WebView, NiiVue): rotate, zoom with limits, reset; server scans open split into organs, as the Windows client does
 - Structures: show/hide, isolate, volumes, opacity. Structures are NV-Segment-CT labels, grouped as lesions, organs, vessels, bones and muscles.
 - Tap the model → add a marker → add a comment (saved on the device)
 - "Share with patient" on a marker

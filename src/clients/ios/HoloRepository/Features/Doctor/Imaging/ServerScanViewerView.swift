@@ -7,26 +7,31 @@
 
 import SwiftUI
 
-/// Full-screen dark 3D viewer for one server record: downloads its coloured mesh, then shows it as one whole model.
-/// The server's mesh has every organ in one piece, so organs can't be shown, hidden or named one by one yet.
+/// Full-screen dark 3D viewer for one server record. Downloads its coloured mesh and label map, splits the mesh into
+/// organs (`ServerMeshSplitter`, as the Windows client does), then shows them with the usual Structures sheet and
+/// tap-to-name. If the organs can't be separated, it shows the mesh as one whole model instead.
 struct ServerScanViewerView: View {
     let record: APIRecord
 
     private enum Phase: Equatable {
         case downloading
-        case downloaded
+        case separating
+        case organs
+        case wholeModel
         case failed(String)
     }
 
     @State private var bridge = ViewerBridge()
     @State private var phase: Phase = .downloading
+    @State private var viewerModel: StudyViewerModel?
+    @State private var isShowingStructures = false
 
     var body: some View {
         ZStack(alignment: .top) {
             Theme.viewerBackground
                 .ignoresSafeArea()
 
-            // Created straight away, so the page and NiiVue start while the mesh downloads.
+            // Created straight away, so the page and NiiVue start while the files download.
             ModelWebView(bridge: bridge, accessibilityText: "3D model of server scan \(record.shortID)")
                 .ignoresSafeArea()
                 .overlay { status }
@@ -42,6 +47,13 @@ struct ServerScanViewerView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .bottomBar) {
+                Button {
+                    isShowingStructures = true
+                } label: {
+                    Label("Structures", systemImage: "list.bullet")
+                        .labelStyle(.titleAndIcon)
+                }
+                .disabled(viewerModel == nil || !isShowing)
                 Spacer()
                 Button {
                     bridge.resetView()
@@ -53,21 +65,36 @@ struct ServerScanViewerView: View {
             }
         }
         .toolbarColorScheme(.dark, for: .bottomBar)
-        .task { await download() }
+        .sheet(isPresented: $isShowingStructures) {
+            if let viewerModel {
+                StructuresSheet(model: viewerModel)
+                    .presentationDetents([.medium, .large])
+                    .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                    .presentationBackground(Theme.card)
+            }
+        }
+        .onChange(of: viewerModel?.tappedStructureName) { _, name in
+            if let name {
+                AccessibilityNotification.Announcement(name).post()
+            }
+        }
+        .task { await load() }
     }
 
     private var isShowing: Bool {
-        phase == .downloaded && bridge.loadedCaseID == record.id && bridge.loadError == nil
+        (phase == .organs || phase == .wholeModel) && bridge.loadedCaseID == record.id && bridge.loadError == nil
     }
 
     @ViewBuilder
     private var status: some View {
         if case .failed(let message) = phase {
             failure(message)
-        } else if let error = bridge.loadError, phase == .downloaded {
+        } else if let error = bridge.loadError, phase == .organs || phase == .wholeModel {
             failure(error)
         } else if phase == .downloading {
             ProgressView("Downloading 3D model…")
+        } else if phase == .separating {
+            ProgressView("Separating organs…")
         } else if bridge.loadedCaseID != record.id {
             ProgressView("Loading 3D model…")
         }
@@ -79,39 +106,86 @@ struct ServerScanViewerView: View {
         } description: {
             Text(message)
         } actions: {
-            Button("Try again") { Task { await download() } }
+            Button("Try again") { Task { await load() } }
                 .buttonStyle(.borderedProminent)
         }
         .background(Theme.viewerBackground)
     }
 
     private var header: some View {
-        VStack(spacing: Theme.Spacing.xs) {
-            Text("Scan \(record.shortID)")
-                .font(.headline)
-                .monospacedDigit()
-            Text("From the HoloRepository server · whole model")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        VStack(spacing: Theme.Spacing.s) {
+            VStack(spacing: Theme.Spacing.xs) {
+                Text("Scan \(record.shortID)")
+                    .font(.headline)
+                    .monospacedDigit()
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Theme.Spacing.m)
+            .accessibilityElement(children: .combine)
+
+            if let name = viewerModel?.tappedStructureName {
+                Text(name)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, Theme.Spacing.m)
+                    .padding(.vertical, Theme.Spacing.xs)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .accessibilityLabel("Selected structure: \(name)")
+                    .transition(.opacity)
+            }
         }
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, Theme.Spacing.m)
         .padding(.top, Theme.Spacing.s)
-        .accessibilityElement(children: .combine)
+        .animation(.default, value: viewerModel?.tappedStructureName)
     }
 
-    private func download() async {
+    private var subtitle: String {
+        switch phase {
+        case .organs:
+            let count = viewerModel?.studyModel.structures.count ?? 0
+            return "From the HoloRepository server · \(count) \(count == 1 ? "structure" : "structures")"
+        case .wholeModel:
+            return "From the HoloRepository server · whole model (organs couldn't be separated)"
+        default:
+            return "From the HoloRepository server"
+        }
+    }
+
+    private func load() async {
         phase = .downloading
+        viewerModel = nil
         guard let client = HoloServerSettings.client else {
             phase = .failed(HoloServerError.invalidAddress.localizedDescription)
             return
         }
+        let meshName: String
         do {
-            let meshName = try await ServerFileCache.mesh(for: record, using: client)
-            phase = .downloaded
-            bridge.loadServerMesh(caseID: record.id, meshName: meshName)
+            meshName = try await ServerFileCache.mesh(for: record, using: client)
         } catch {
             phase = .failed(error.localizedDescription)
+            return
+        }
+
+        phase = .separating
+        let organs: ServerOrgans?
+        do {
+            organs = try await ServerFileCache.organs(for: record, meshName: meshName, using: client)
+        } catch {
+            // The whole mesh is already here, so show it rather than failing.
+            print("ServerScanViewerView: couldn't separate organs: \(error)")
+            organs = nil
+        }
+
+        if let organs {
+            let model = StudyViewerModel(studyModel: organs.studyModel, region: "", bridge: bridge,
+                                         meshNames: organs.meshNames)
+            viewerModel = model
+            phase = .organs
+            model.loadInViewer()
+        } else {
+            phase = .wholeModel
+            bridge.loadServerMesh(caseID: record.id, meshName: meshName)
         }
     }
 }

@@ -37,8 +37,13 @@ final class ViewerBridge {
     // MARK: Swift → JS
 
     /// `region` is the study's body part, e.g. "abdomen" (the placeholder viewer uses it to lay out structures).
-    func loadCase(_ model: StudyModel, region: String, visibleIDs: [String]) {
-        let payload = ViewerCasePayload(id: model.studyId, region: region, structures: model.structures,
+    /// `meshNames` gives structures their own mesh (structure id → name in `ServerFileCache`), e.g. a server scan
+    /// split into organs; structures without one are drawn by the placeholder.
+    func loadCase(_ model: StudyModel, region: String, visibleIDs: [String], meshNames: [String: String] = [:]) {
+        let structures = model.structures.map {
+            ViewerStructurePayload(structure: $0, mesh: meshNames[$0.id].map { ViewerSchemeHandler.serverPrefix + $0 })
+        }
+        let payload = ViewerCasePayload(id: model.studyId, region: region, structures: structures,
                                         visible: visibleIDs, mesh: nil)
         startLoading()
         send("HoloViewer.loadCase(\(json(payload)))")
@@ -133,10 +138,24 @@ final class ViewerBridge {
 private struct ViewerCasePayload: Encodable {
     let id: String
     let region: String
-    let structures: [Structure]
+    let structures: [ViewerStructurePayload]
     let visible: [String]
     /// A whole mesh to show instead of structures, as a path relative to the page (e.g. "server/<name>.mz3").
     let mesh: String?
+}
+
+/// A structure as the page reads it: the `Structure` fields, plus its mesh path when it has one.
+private struct ViewerStructurePayload: Encodable {
+    let structure: Structure
+    let mesh: String?
+
+    private enum CodingKeys: String, CodingKey { case mesh }
+
+    func encode(to encoder: any Encoder) throws {
+        try structure.encode(to: encoder)
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(mesh, forKey: .mesh)
+    }
 }
 
 /// Forwards page messages to the bridge. Separate object with a weak reference, because

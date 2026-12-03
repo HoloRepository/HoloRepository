@@ -16,14 +16,17 @@ final class StudyViewerModel {
     /// Body region for the viewer, e.g. "abdomen".
     let region: String
     let bridge: ViewerBridge
+    /// Structure id → mesh name in `ServerFileCache`, for server scans split into organs. Empty for mock studies.
+    let meshNames: [String: String]
 
     private(set) var visibleIDs: Set<String>
     private(set) var opacity: [StructureGroup: Double]
 
     /// `showingRelevantOnly` starts with only the relevant structures visible (the patient's guided view).
     init(studyModel: StudyModel, region: String, bridge: ViewerBridge = ViewerBridge(),
-         showingRelevantOnly: Bool = false) {
+         showingRelevantOnly: Bool = false, meshNames: [String: String] = [:]) {
         self.studyModel = studyModel
+        self.meshNames = meshNames
         self.region = region
         self.bridge = bridge
         visibleIDs = Set(showingRelevantOnly ? studyModel.relevantStructureIDs : studyModel.structures.map(\.id))
@@ -54,7 +57,7 @@ final class StudyViewerModel {
 
     /// Sends the model to the viewer. Queued by the bridge until the page is ready.
     func loadInViewer() {
-        bridge.loadCase(studyModel, region: region, visibleIDs: orderedVisibleIDs)
+        bridge.loadCase(studyModel, region: region, visibleIDs: orderedVisibleIDs, meshNames: meshNames)
         for group in StructureGroup.allCases where group.hasAdjustableOpacity && opacity[group] != 1 {
             bridge.setOpacity(group, opacity[group] ?? 1)
         }
