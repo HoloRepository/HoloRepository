@@ -14,7 +14,7 @@ from holo.segmentation.engines.nv_segment_ct import model
 from holo.segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows, stream
 from holo.segmentation.engines.nv_segment_ct.mapping import Choice, LabelMap
 from holo.segmentation.engines.nv_segment_ct.model import WINDOW
-from holo.segmentation.engines.nv_segment_ct.preprocess import SPACING, preprocess
+from holo.segmentation.engines.nv_segment_ct.preprocess import ct_affine, output_grid, preprocess
 from holo.segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from holo.timing import StageTimer
 
@@ -44,10 +44,11 @@ class NVSegmentCT(Engine):
         )  # fmt: skip
 
     def work(self, ct: sitk.Image) -> int:
-        """Windows for the CT at the model's spacing, padded as `pad` does; before the crop to the body (unknown until
-        preprocessing), so at most what inference runs."""
-        shape = tuple(max(WINDOW, round(n * mm / out)) for n, mm, out in zip(ct.GetSize(), ct.GetSpacing(), SPACING))
-        return sum(len(row.windows) for row in plan_rows(shape))  # type: ignore[arg-type]
+        """Windows for the CT on the model's grid, padded as `pad` does; before the crop to the body (unknown until
+        preprocessing), so at least what inference runs. Orienting to RAS only reorders the axes: same count."""
+        shape, _ = output_grid(ct.GetSize(), ct_affine(ct).numpy())
+        x, y, z = (max(WINDOW, n) for n in shape)
+        return sum(len(row.windows) for row in plan_rows((x, y, z)))
 
     def segment(
         self, ct: sitk.Image, timer: StageTimer, progress: Callable[[int, int], None] | None = None
@@ -66,6 +67,9 @@ class NVSegmentCT(Engine):
                 label_map.add(slab)
         with timer("mapping back"):
             segmentation = Segmentation(label_map.image(), label_map.model_grid_image())
+        if progress:  # the end: after the last slabs' mapping back, which the ETA counts as inference
+            windows = sum(len(row.windows) for row in rows)
+            progress(windows, windows)
         stages = timer.report()["stages"]
         log.info(
             "NV-Segment-CT: %d x %d x %d CT, %d rows; %s",

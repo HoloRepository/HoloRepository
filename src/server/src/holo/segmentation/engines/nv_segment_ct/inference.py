@@ -91,7 +91,8 @@ def stream(
 
     Keeps one row's depth of scores and window counts on the device, or in system RAM when they don't fit there
     (same sums, slower). Each row's work is timed as "inference". `progress` gets (0, windows) before the first window,
-    then the windows done after each batch.
+    then the windows done after each row but the last, once the device has run them (it queues work ahead). The
+    caller reports the end, once it has also mapped the last slabs back.
     """
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
@@ -121,9 +122,10 @@ def stream(
                     score_buffer[:, x, y, in_buffer] += window_scores.to(where)  # fp16 on CUDA: added as float32
                     count_buffer[x, y, in_buffer] += 1
                 del crops, scores
-                done += len(batch)
-                report(done, total)
             device.sync()
+        done += len(row.windows)
+        if done < total:
+            report(done, total)
 
         # Slices before the next row's start are final: hand them out a few at a time, so no copy of the whole
         # slab is ever made (the buffer is the only large allocation).

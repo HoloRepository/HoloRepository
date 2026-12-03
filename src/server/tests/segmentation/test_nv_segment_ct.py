@@ -181,8 +181,11 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     assert torch.equal(choose(ours), choose(whole))
 
 
-def test_stream_reports_progress_after_each_batch(small, monkeypatch):
+def test_stream_reports_progress_after_each_row_but_the_last(small, monkeypatch):
+    """Once the device has run them (after each row's sync: the device queues work ahead); the caller reports the end."""
     monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 2)
+    synced = []
+    monkeypatch.setattr(devices.Device, "sync", lambda self: synced.append(len(reported)))
     padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
     x, y, z = padded.shape[2:]
     rows = plan_rows((x, y, z))
@@ -191,28 +194,42 @@ def test_stream_reports_progress_after_each_batch(small, monkeypatch):
     list(slabs)
 
     total = sum(len(row.windows) for row in rows)
-    batches = [min(2, len(row.windows) - first) for row in rows for first in range(0, len(row.windows), 2)]
-    assert reported == [(0, total)] + [(int(done), total) for done in np.cumsum(batches)]
-    assert reported[-1] == (total, total)
+    assert len(rows) > 2
+    assert reported == [(0, total)] + [(int(done), total) for done in np.cumsum([len(r.windows) for r in rows])[:-1]]
+    assert synced[: len(rows) - 1] == list(range(1, len(rows)))  # each report after its row's sync
+
+
+def test_segment_reports_the_end_after_the_last_mapping_back(small, monkeypatch):
+    engine = NVSegmentCT()
+    engine.device, engine.model = CPU, cast(VISTA3D, Fake())
+    events: list[object] = []
+    image = LabelMap.image
+    monkeypatch.setattr(LabelMap, "image", lambda self: events.append("mapped") or image(self))
+    engine.segment(make_ct(AXIAL, size=(40, 36, 30)), StageTimer(), lambda *a: events.append(a))
+
+    done, total = events[-1]  # type: ignore[misc]
+    assert done == total > 0 and events[-2] == "mapped"
+    assert events[0] == (0, total)
 
 
 @pytest.mark.parametrize(
-    ("size", "spacing", "fills"), [((200, 200, 100), (1.0, 1.0, 3.0), True), ((100, 90, 60), (0.8, 0.8, 2.5), False)]
+    ("size", "spacing", "direction"),
+    [
+        ((200, 200, 100), (1.0, 1.0, 3.0), AXIAL),
+        # 481 x 0.7 / 1.5 = 224.5 → 224, but the grid has 225 (MONAI's (n - 1) x spacing / 1.5 + 1): one more window
+        ((481, 150, 60), (0.7, 0.8, 2.5), AXIAL),
+        ((300, 281, 143), (0.7, 0.77, 1.25), AXIAL),
+        ((240, 220, 120), (0.9, 0.9, 1.5), TILTED),  # oblique: the grid covers the rotated corners
+    ],
 )
-def test_work_is_the_windows_inference_runs_before_the_crop(size, spacing, fills):
-    """Equal when the body fills the scan (nothing cropped); otherwise an upper bound."""
-    ct = make_ct(AXIAL, size=size, spacing=spacing)
-    if fills:
-        ct = sitk.Image(*size, sitk.sitkInt16) + 40
-        ct.SetSpacing(spacing)
+def test_work_is_the_windows_inference_runs_when_nothing_is_cropped(size, spacing, direction):
+    """A scan full of body: the crop keeps it all, so Engine.work counts exactly the windows inference plans."""
+    ct = sitk.Image(*size, sitk.sitkInt16) + 40
+    ct.SetSpacing(spacing)
+    ct.SetDirection(tuple(float(v) for v in direction))
     padded, _ = pad(preprocess(ct, CPU).image)
     x, y, z = padded.shape[2:]
-    planned = sum(len(row.windows) for row in plan_rows((x, y, z)))
-    work = NVSegmentCT().work(ct)
-    if fills:
-        assert work == planned > 1  # several windows: the rounding and padding are checked
-    else:
-        assert work >= planned
+    assert NVSegmentCT().work(ct) == sum(len(row.windows) for row in plan_rows((x, y, z))) > 1
 
 
 def test_cache_emptied_before_planning(small, monkeypatch):

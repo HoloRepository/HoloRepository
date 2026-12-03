@@ -91,14 +91,20 @@ def _seconds(
 
 
 def _size(job: Job, loaded: Loaded) -> int | None:
-    """Engine.work for the job, worked out once; None (and a warning) if it raises."""
-    if job.id not in _sizes:
-        try:
-            _sizes[job.id] = loaded.engines[job.model].work(job.ct)
-        except Exception:
-            log.warning("Could not work out the size of job %s for its estimate", job.id, exc_info=True)
-            _sizes[job.id] = None
-    return _sizes[job.id]
+    """Engine.work for the job, worked out once; None (and a warning) if it raises. Kept only while the job waits or
+    runs: a status request working from an older snapshot doesn't bring back a finished job's."""
+    with _lock:
+        if job.id in _sizes:
+            return _sizes[job.id]
+    try:
+        size = loaded.engines[job.model].work(job.ct)
+    except Exception:
+        log.warning("Could not work out the size of job %s for its estimate", job.id, exc_info=True)
+        size = None
+    with _lock:
+        if any(other.id == job.id for other in _waiting) or (_running is not None and _running[0].id == job.id):
+            _sizes[job.id] = size
+    return size
 
 
 def _addons(job: Job, loaded: Loaded) -> list[str]:
@@ -136,7 +142,7 @@ def _load(job: Job | None = None) -> Loaded | None:
         global _loaded, _rates
         with _lock:
             _loaded = loaded
-            _rates = _rates or eta.DEFAULTS[loaded.device.type]
+            _rates = _rates or eta.DEFAULTS.get(loaded.device.type)  # none for a new device type: no estimates
     return loaded
 
 
@@ -145,8 +151,8 @@ def _done_with(jobs: list[Job]) -> None:
     ids = {job.id for job in jobs}
     with _lock:
         _waiting[:] = [job for job in _waiting if job.id not in ids]
-    for job_id in ids:
-        _sizes.pop(job_id, None)
+        for job_id in ids:
+            _sizes.pop(job_id, None)
 
 
 def _drain() -> list[Job]:
@@ -183,17 +189,23 @@ def _run(job: Job, loaded: Loaded) -> None:
         if record is None or record.status != Status.error:
             _fail(job, str(error), traceback.format_exc())
     else:
+        _finished(job)  # first: the status says done already, so the jobs behind no longer wait for it
         if progress is not None:
-            _learn(job, progress.windows or progress.work)
+            _learn(job, progress.work)
     finally:
-        with _lock:
-            _running = None
-        _sizes.pop(job.id, None)
+        _finished(job)
     # After the handler: a failed job's traceback holds its tensors until the handler ends.
     _free_device_memory(loaded.device.device)
 
 
-def _learn(job: Job, windows: int) -> None:
+def _finished(job: Job) -> None:
+    global _running
+    with _lock:
+        _running = None
+        _sizes.pop(job.id, None)
+
+
+def _learn(job: Job, work: int) -> None:
     """Move this machine's rates towards the finished job's (from its run.json); a failure only warns."""
     global _rates
     try:
@@ -202,7 +214,7 @@ def _learn(job: Job, windows: int) -> None:
             return
         outcome = record.addons
         ran = set(outcome.requested) - set(outcome.skipped) - set(outcome.unavailable) - set(outcome.failed)
-        learned = eta.learn(_rates, windows, record.timing["stages"], ran)
+        learned = eta.learn(_rates, work, record.timing["stages"], ran)
     except Exception:  # an estimate is never worth stopping the runner
         log.warning("Could not update the time estimates from job %s", job.id, exc_info=True)
         return

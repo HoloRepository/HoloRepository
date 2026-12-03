@@ -128,7 +128,7 @@ def start_server(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runner, "_queue", queue.Queue())
     monkeypatch.setattr(runner, "_thread", None)
-    for name, fresh in {"_waiting": [], "_running": None, "_loaded": None, "_rates": None}.items():
+    for name, fresh in {"_waiting": [], "_running": None, "_loaded": None, "_rates": None, "_sizes": {}}.items():
         monkeypatch.setattr(runner, name, fresh)
     stack = contextlib.ExitStack()
 
@@ -473,6 +473,19 @@ def test_jobs_still_run_when_their_size_cannot_be_worked_out(start_server, tmp_p
     engine.release.set()
     for job_id in (running, waiting):
         wait(server, job_id, "done")
+
+
+def test_a_device_type_without_default_rates_still_runs_jobs(start_server, tmp_path, monkeypatch):
+    """No estimates on it (null), but the runner carries on."""
+    monkeypatch.setattr(eta, "DEFAULTS", {})
+    engine = Engine(hold=True)
+    server = start_server(engine=engine)
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    assert engine.halfway.wait(5)
+    found = server.client.get("/job-status", params={"job_id": job_id}).json()
+    assert (found["status"], found["queue_position"], found["eta_seconds"]) == ("in_progress", 0, None)
+    engine.release.set()
+    wait(server, job_id, "done")
 
 
 def test_jobs_keep_their_place_while_a_failed_load_is_retried(start_server, tmp_path):
