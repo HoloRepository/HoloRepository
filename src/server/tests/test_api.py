@@ -2,6 +2,7 @@ import contextlib
 import gc
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -17,7 +18,7 @@ from test_ct_input import nifti_upload, write_series, zip_upload
 
 from holo import devices, log
 from holo.devices import setup
-from holo.jobs import pipeline, runner
+from holo.jobs import eta, pipeline, runner
 from holo.models import JobStatus, SegmentationModel
 from holo.segmentation import labels
 from holo.segmentation.engines import Segmentation
@@ -25,28 +26,43 @@ from holo.segmentation.engines import Segmentation
 LIVER, SPLEEN, VESSEL = (labels.id_of(n) for n in ("liver", "spleen", "hepatic vessel"))
 STRAY = (-1, -1, -1)  # one liver voxel in the far corner: removed by post-processing
 OPENAPI = Path(__file__).parents[1] / "openapi.json"
+WORK = 10
+NO_ESTIMATE = {"queue_position": None, "eta_seconds": None}  # a job neither waiting nor running
 
 
 # ---------------------------------------------------------------- stand-ins
 
 
 class Engine:
-    """Liver block, spleen block, one stray liver voxel; optionally raises or blocks."""
+    """Liver block, spleen block, one stray liver voxel; optionally raises, or holds halfway through inference until
+    `release` is set. Its work is WORK units for any CT."""
 
-    def __init__(self, error=None):
+    def __init__(self, error=None, hold=False):
         self.error, self.running, self.most_at_once = error, 0, 0
+        self.halfway, self.release = threading.Event(), threading.Event()
+        if not hold:
+            self.release.set()
 
     def describe(self):
         return {"engine": "stand-in"}
 
-    def segment(self, ct, timer):
+    def work(self, ct):
+        return WORK
+
+    def segment(self, ct, timer, progress=None):
+        report = progress or (lambda done, total: None)
         self.running += 1
         self.most_at_once = max(self.most_at_once, self.running)
         try:
             with timer("inference"):
+                report(0, WORK)
                 time.sleep(0.05)
+                report(WORK // 2, WORK)
+                self.halfway.set()
+                self.release.wait(5)
                 if self.error:
                     raise self.error
+                report(WORK, WORK)
             array = np.zeros(sitk.GetArrayViewFromImage(ct).shape, np.uint16)
             array[:3, :2, :2] = LIVER  # fits the smallest test CT (6 x 4 x 5)
             array[:2, 2:4, 3:5] = SPLEEN
@@ -113,6 +129,8 @@ def start_server(monkeypatch, tmp_path):
 
     monkeypatch.setattr(runner, "_queue", queue.Queue())
     monkeypatch.setattr(runner, "_thread", None)
+    for name, fresh in {"_waiting": [], "_running": None, "_loaded": None, "_rates": None, "_sizes": {}}.items():
+        monkeypatch.setattr(runner, name, fresh)
     stack = contextlib.ExitStack()
 
     def start(engine=None, addons=None, load_hook=None):
@@ -198,7 +216,11 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     wait(server, job_id, "done")
     (folder_of(job_id, tmp_path) / "mesh-coloured.mz3").write_bytes(b"mesh")  # meshing is a stand-in here
 
-    assert server.client.get("/job-status", params={"job_id": job_id}).json() == {"status": "done", "msg": None}
+    assert server.client.get("/job-status", params={"job_id": job_id}).json() == {
+        "status": "done",
+        "msg": None,
+        **NO_ESTIMATE,
+    }
     (record,) = server.client.get("/records").json()
     assert record["id"] == job_id
     assert [(f["id"], f["file_type"], f["mesh_style"]) for f in record["files"]] == [
@@ -226,7 +248,11 @@ def test_status_after_restart_comes_from_run_json(start_server, tmp_path):
     (folder / "run.json").write_text(json.dumps({"job": job_id, "status": "done"}), encoding="utf-8")
 
     server = start_server()
-    assert server.client.get("/job-status", params={"job_id": job_id}).json() == {"status": "done", "msg": None}
+    assert server.client.get("/job-status", params={"job_id": job_id}).json() == {
+        "status": "done",
+        "msg": None,
+        **NO_ESTIMATE,
+    }
 
 
 def test_interrupted_job_is_marked_as_error_on_startup(start_server, tmp_path):
@@ -239,7 +265,11 @@ def test_interrupted_job_is_marked_as_error_on_startup(start_server, tmp_path):
     response = server.client.get("/job-status", params={"job_id": job_id})
 
     assert response.status_code == 200
-    assert response.json() == {"status": "error", "msg": "The server restarted before this job finished."}
+    assert response.json() == {
+        "status": "error",
+        "msg": "The server restarted before this job finished.",
+        **NO_ESTIMATE,
+    }
 
 
 def test_dicom_zip_job_runs_to_done(server, tmp_path):
@@ -376,7 +406,8 @@ def test_job_waits_in_queue_while_engine_loads(start_server, tmp_path):
     assert response.status_code == 200  # answered while loading
     job_id = response.json()["id"]
     time.sleep(0.1)
-    assert server.client.get("/job-status", params={"job_id": job_id}).json()["status"] == "in_queue"
+    found = server.client.get("/job-status", params={"job_id": job_id}).json()
+    assert found == {"status": "in_queue", "msg": None, "queue_position": 0, "eta_seconds": None}  # no rates yet
     loaded.set()
     wait(server, job_id, "done")
 
@@ -399,6 +430,109 @@ def test_failed_load_fails_waiting_jobs_then_next_job_retries(start_server, tmp_
     assert server.loads == 2
 
 
+def test_status_estimates_the_running_job_and_the_ones_waiting(start_server, tmp_path, monkeypatch):
+    stopped = eta.clock()
+    monkeypatch.setattr(eta, "clock", lambda: stopped)  # the estimates' clock stands still: exact answers
+    engine = Engine(hold=True)
+    server = start_server(engine=engine)
+    running = server.post(nifti(tmp_path)).json()["id"]
+    assert engine.halfway.wait(5)
+    waiting = server.post(nifti(tmp_path), addons="liver").json()["id"]
+
+    first, second = (server.client.get("/job-status", params={"job_id": i}).json() for i in (running, waiting))
+    rates = eta.DEFAULTS["cpu"]
+    after_inference = rates.finishing * WORK  # halfway in no time: this job's pace says the rest takes none either
+    assert (first["status"], first["queue_position"], first["eta_seconds"]) == (
+        "in_progress", 0, math.ceil(after_inference),
+    )  # fmt: skip
+    whole = eta.full(WORK, ["liver"], rates)  # after the running one
+    assert (second["status"], second["queue_position"], second["eta_seconds"]) == (
+        "in_queue", 1, math.ceil(after_inference + whole),
+    )  # fmt: skip
+
+    engine.release.set()
+    for job_id in (running, waiting):
+        found = wait(server, job_id, "done")
+        assert (found.queue_position, found.eta_seconds) == (None, None)
+
+
+class Unsized(Engine):
+    def work(self, ct):
+        raise ValueError("odd CT")
+
+
+def test_jobs_still_run_when_their_size_cannot_be_worked_out(start_server, tmp_path):
+    """The estimate is left out (null), never the job."""
+    engine = Unsized(hold=True)
+    server = start_server(engine=engine)
+    running = server.post(nifti(tmp_path)).json()["id"]
+    assert engine.halfway.wait(5)
+    waiting = server.post(nifti(tmp_path)).json()["id"]
+
+    first, second = (server.client.get("/job-status", params={"job_id": i}).json() for i in (running, waiting))
+    assert (first["status"], first["queue_position"], first["eta_seconds"]) == ("in_progress", 0, None)
+    assert (second["status"], second["queue_position"], second["eta_seconds"]) == ("in_queue", 1, None)
+    engine.release.set()
+    for job_id in (running, waiting):
+        wait(server, job_id, "done")
+
+
+def test_a_device_type_without_default_rates_still_runs_jobs(start_server, tmp_path, monkeypatch):
+    """No estimates on it (null), but the runner carries on."""
+    monkeypatch.setattr(eta, "DEFAULTS", {})
+    engine = Engine(hold=True)
+    server = start_server(engine=engine)
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    assert engine.halfway.wait(5)
+    found = server.client.get("/job-status", params={"job_id": job_id}).json()
+    assert (found["status"], found["queue_position"], found["eta_seconds"]) == ("in_progress", 0, None)
+    engine.release.set()
+    wait(server, job_id, "done")
+
+
+def test_jobs_keep_their_place_while_a_failed_load_is_retried(start_server, tmp_path):
+    retrying = threading.Event()
+
+    def hook(n):
+        if n == 1:
+            raise RuntimeError("no internet")
+        retrying.wait(5)
+
+    server = start_server(load_hook=hook)
+    end = time.monotonic() + 5
+    while server.loads < 1 and time.monotonic() < end:
+        time.sleep(0.01)
+    first, second = (server.post(nifti(tmp_path)).json()["id"] for _ in range(2))
+    while server.loads < 2 and time.monotonic() < end:  # the first job makes it load again
+        time.sleep(0.01)
+
+    statuses = [server.client.get("/job-status", params={"job_id": i}).json() for i in (first, second)]
+    assert [(s["status"], s["queue_position"], s["eta_seconds"]) for s in statuses] == [
+        ("in_queue", 0, None),  # no estimate before a load has worked
+        ("in_queue", 1, None),
+    ]
+    retrying.set()
+    for job_id in (first, second):
+        wait(server, job_id, "done")
+
+
+def test_each_add_on_is_reported_to_the_estimate_whatever_its_outcome(start_server, tmp_path, monkeypatch):
+    finished = []
+    monkeypatch.setattr(eta.Progress, "addon_finished", lambda self, name: finished.append(name))
+    server = start_server(addons={"kidney": AddOn("fail"), "liver": AddOn("skip")})
+    wait(server, server.post(nifti(tmp_path), addons=["kidney", "liver"]).json()["id"], "done")
+    assert finished == ["kidney", "liver"]
+
+
+def test_rates_learned_from_each_finished_job(server, tmp_path):
+    wait(server, server.post(nifti(tmp_path)).json()["id"], "done")
+    end = time.monotonic() + 5
+    while runner._rates == eta.DEFAULTS["cpu"] and time.monotonic() < end:  # learned just after the status is saved
+        time.sleep(0.01)
+    assert runner._rates is not None
+    assert runner._rates.inference < eta.DEFAULTS["cpu"].inference  # the stand-in's inference takes 0.05 s
+
+
 class TensorEngine(Engine):
     """Holds a tensor while it segments, like the real engine's buffers. `fail`: raises a fresh error from inside;
     `cycle`: the tensor sits in a reference cycle, which only the garbage collector frees."""
@@ -407,7 +541,7 @@ class TensorEngine(Engine):
         super().__init__()
         self.fail, self.cycle, self.tensors = fail, cycle, []
 
-    def segment(self, ct, timer):
+    def segment(self, ct, timer, progress=None):
         scores = torch.zeros(1000)
         self.tensors.append(weakref.ref(scores))
         if self.cycle:
@@ -416,7 +550,7 @@ class TensorEngine(Engine):
             del scores, holder
         if self.fail:
             raise RuntimeError("out of memory")
-        return super().segment(ct, timer)
+        return super().segment(ct, timer, progress)
 
 
 @pytest.fixture

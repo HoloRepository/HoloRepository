@@ -9,7 +9,8 @@ selected model, and returns downloadable results, including an `.mz3` mesh.
 
 1. Upload a file and pick a model (and any add-ons) with `POST /new-job`. A file that isn't a
    readable CT gets `400`, a scan too large for this server `413`, each with a `detail` message.
-2. Poll `GET /job-status?job_id=...` until `status` is `done`.
+2. Poll `GET /job-status?job_id=...` until `status` is `done`. While it waits or runs, `eta_seconds`
+   estimates when it will be done.
 3. Find the record's files with `GET /records`, then download each with
    `GET /files/{file_id}`.
 
@@ -39,7 +40,7 @@ fails here; processing then runs in the background (poll `GET /job-status`).
 
 ### `GET /job-status`
 
-Get a processing job's status.
+Get a processing job's status and, while it waits or runs, an estimate of when it will be done.
 
 **Parameters**
 
@@ -103,6 +104,8 @@ Status of a processing job.
 | -- | -- | -- | -- |
 | `status` | [`Status`](#status) | yes |  |
 | `msg` | `string` \| `null` | no | Set when `status` is `error`: a short reason to show the user. |
+| `queue_position` | `integer` \| `null` | no | While `in_queue`: how many jobs run before this one (the one running included); 0 while `in_progress`; null otherwise. |
+| `eta_seconds` | `integer` \| `null` | no | While `in_queue` or `in_progress`: estimated seconds until this job is done, the jobs before it included. Refined while the job runs, from its own pace. Null otherwise, while the engine is loading, and when a job's size can't be worked out (that job's and those behind it). |
 
 ### `MeshStyle`
 

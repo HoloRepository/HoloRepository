@@ -90,12 +90,7 @@ def resample_on_device(image: MetaTensor, device: Device) -> MetaTensor:
     """Resample to SPACING like MONAI's Spacing (same grid and affine), interpolating in float32 on the device."""
     affine = image.affine.numpy()
     shape = tuple(image.shape[1:])
-
-    # Output grid: Spacing.__call__'s own computation.
-    new_affine = zoom_affine(affine, SPACING, diagonal=False)
-    new_shape, offset = compute_shape_offset(shape, affine, new_affine, scale_extent=False)
-    new_affine[:3, 3] = offset[:3]
-    new_shape = tuple(int(n) for n in new_shape)
+    new_shape, new_affine = output_grid(shape, affine)
 
     out_to_in = np.linalg.solve(affine, new_affine)  # output voxel → input voxel
     if np.allclose(out_to_in, np.eye(4), atol=AFFINE_TOL) and new_shape == shape:  # already 1.5 mm, as Spacing
@@ -110,6 +105,15 @@ def resample_on_device(image: MetaTensor, device: Device) -> MetaTensor:
     voxels = image.as_tensor().to(device.device, torch.float32)[None]  # [1, 1, X, Y, Z]
     resampled = F.grid_sample(voxels, grid, mode="bilinear", padding_mode="border", align_corners=False)
     return MetaTensor(resampled[0], affine=torch.from_numpy(new_affine))
+
+
+def output_grid(shape: tuple[int, ...], affine: np.ndarray) -> tuple[tuple[int, ...], np.ndarray]:
+    """The 1.5 mm grid's shape and affine for an image of `shape` and voxel → world `affine`: Spacing.__call__'s own
+    computation (an oblique scan's grid covers its rotated corners)."""
+    new_affine = zoom_affine(affine, SPACING, diagonal=False)
+    new_shape, offset = compute_shape_offset(shape, affine, new_affine, scale_extent=False)
+    new_affine[:3, 3] = offset[:3]
+    return tuple(int(n) for n in new_shape), new_affine
 
 
 def _to_grid_coords(shape: tuple[int, ...]) -> np.ndarray:

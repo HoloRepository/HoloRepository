@@ -21,7 +21,7 @@ from monai.transforms.io.array import LoadImage
 
 from holo import devices
 from holo.models import SegmentationModel
-from holo.segmentation.engines.nv_segment_ct import inference, mapping
+from holo.segmentation.engines.nv_segment_ct import NVSegmentCT, inference, mapping
 from holo.segmentation.engines.nv_segment_ct.inference import (
     Slab,
     buffer_device,
@@ -179,6 +179,66 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
     )[0]  # fmt: skip
     assert torch.allclose(ours, whole, atol=1e-5)
     assert torch.equal(choose(ours), choose(whole))
+
+
+def test_stream_reports_progress_after_each_row_but_the_last(small, monkeypatch):
+    """Once the device has run them (after each row's sync: the device queues work ahead); the caller reports the end."""
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 2)
+    synced = []
+    monkeypatch.setattr(devices.Device, "sync", lambda self: synced.append(len(reported)))
+    padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
+    x, y, z = padded.shape[2:]
+    rows = plan_rows((x, y, z))
+    reported: list[tuple[int, int]] = []
+    slabs = stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer(), lambda *a: reported.append(a))
+    list(slabs)
+
+    total = sum(len(row.windows) for row in rows)
+    assert len(rows) > 2
+    assert reported == [(0, total)] + [(int(done), total) for done in np.cumsum([len(r.windows) for r in rows])[:-1]]
+    assert synced[: len(rows) - 1] == list(range(1, len(rows)))  # each report after its row's sync
+
+
+def test_setting_up_inference_is_timed_as_preprocessing(small):
+    """Emptying the cache and placing the buffers: timed, so the ETA learns that time with the rest of preparing."""
+    timer = StageTimer()
+    padded, padding = pad(torch.rand(1, 1, 10, 20, 30))
+    x, y, z = padded.shape[2:]
+    list(stream(cast(VISTA3D, Fake()), padded, padding, plan_rows((x, y, z)), CPU, None, timer))
+    assert set(timer.report()["stages"]) == {"preprocessing", "inference"}
+
+
+def test_segment_reports_the_end_after_the_last_mapping_back(small, monkeypatch):
+    engine = NVSegmentCT()
+    engine.device, engine.model = CPU, cast(VISTA3D, Fake())
+    events: list[object] = []
+    image = LabelMap.image
+    monkeypatch.setattr(LabelMap, "image", lambda self: events.append("mapped") or image(self))
+    engine.segment(make_ct(AXIAL, size=(40, 36, 30)), StageTimer(), lambda *a: events.append(a))
+
+    done, total = events[-1]  # type: ignore[misc]
+    assert done == total > 0 and events[-2] == "mapped"
+    assert events[0] == (0, total)
+
+
+@pytest.mark.parametrize(
+    ("size", "spacing", "direction"),
+    [
+        ((200, 200, 100), (1.0, 1.0, 3.0), AXIAL),
+        # 481 x 0.7 / 1.5 = 224.5 → 224, but the grid has 225 (MONAI's (n - 1) x spacing / 1.5 + 1): one more window
+        ((481, 150, 60), (0.7, 0.8, 2.5), AXIAL),
+        ((300, 281, 143), (0.7, 0.77, 1.25), AXIAL),
+        ((240, 220, 120), (0.9, 0.9, 1.5), TILTED),  # oblique: the grid covers the rotated corners
+    ],
+)
+def test_work_is_the_windows_inference_runs_when_nothing_is_cropped(size, spacing, direction):
+    """A scan full of body: the crop keeps it all, so Engine.work counts exactly the windows inference plans."""
+    ct = sitk.Image(*size, sitk.sitkInt16) + 40
+    ct.SetSpacing(spacing)
+    ct.SetDirection(tuple(float(v) for v in direction))
+    padded, _ = pad(preprocess(ct, CPU).image)
+    x, y, z = padded.shape[2:]
+    assert NVSegmentCT().work(ct) == sum(len(row.windows) for row in plan_rows((x, y, z))) > 1
 
 
 def test_cache_emptied_before_planning(small, monkeypatch):

@@ -2,7 +2,7 @@
 
 import logging
 import math
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 import psutil
@@ -85,25 +85,32 @@ def stream(
     device: Device,
     window_gb: float | None,
     timer: StageTimer,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Iterator[Slab]:
     """Run the rows in Z order on the padded image, yielding each slab as soon as it is final, padding stripped.
 
     Keeps one row's depth of scores and window counts on the device, or in system RAM when they don't fit there
-    (same sums, slower). Each row's work is timed as "inference".
+    (same sums, slower). Each row's work is timed as "inference". `progress` gets (0, windows) before the first window,
+    then the windows done after each row but the last, once the device has run them (it queues work ahead). The
+    caller reports the end, once it has also mapped the last slabs back.
     """
     X, Y, Z = image.shape[2:]
     (x_before, x_after), (y_before, y_after), (z_before, z_after) = padding
     real_z = Z - z_before - z_after
-    # The plan below reads the driver's free memory, which counts PyTorch's cache as used: hand back what
-    # preprocessing (or a job before) left cached, so the plan sees all the memory there is.
-    device.empty_cache()
-    where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
-    score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
-    count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
+    with timer("preprocessing"):  # setting up: timed, so the ETA learns it with the rest of the preparing
+        # The plan below reads the driver's free memory, which counts PyTorch's cache as used: hand back what
+        # preprocessing (or a job before) left cached, so the plan sees all the memory there is.
+        device.empty_cache()
+        where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
+        score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
+        count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
+        n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
     base = 0  # padded Z of the buffers' first slice
-    n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
 
     xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)
+    total, done = sum(len(row.windows) for row in rows), 0
+    report = progress or (lambda done, total: None)
+    report(0, total)
     for i, row in enumerate(rows):
         with timer("inference"):
             for first in range(0, len(row.windows), n):
@@ -117,6 +124,9 @@ def stream(
                     count_buffer[x, y, in_buffer] += 1
                 del crops, scores
             device.sync()
+        done += len(row.windows)
+        if done < total:
+            report(done, total)
 
         # Slices before the next row's start are final: hand them out a few at a time, so no copy of the whole
         # slab is ever made (the buffer is the only large allocation).

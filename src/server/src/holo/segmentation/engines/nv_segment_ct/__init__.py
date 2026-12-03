@@ -2,6 +2,7 @@
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import SimpleITK as sitk
@@ -12,7 +13,8 @@ from holo.segmentation.engines.base import Engine, Segmentation
 from holo.segmentation.engines.nv_segment_ct import model
 from holo.segmentation.engines.nv_segment_ct.inference import OVERLAP, pad, plan_rows, stream
 from holo.segmentation.engines.nv_segment_ct.mapping import Choice, LabelMap
-from holo.segmentation.engines.nv_segment_ct.preprocess import preprocess
+from holo.segmentation.engines.nv_segment_ct.model import WINDOW
+from holo.segmentation.engines.nv_segment_ct.preprocess import ct_affine, output_grid, preprocess
 from holo.segmentation.engines.nv_segment_ct.weights import REVISION, WEIGHTS, ensure_weights
 from holo.timing import StageTimer
 
@@ -41,20 +43,33 @@ class NVSegmentCT(Engine):
             device.device, loaded - start, time.perf_counter() - loaded, self.window_gb,
         )  # fmt: skip
 
-    def segment(self, ct: sitk.Image, timer: StageTimer) -> Segmentation:
+    def work(self, ct: sitk.Image) -> int:
+        """Windows for the CT on the model's grid, padded as `pad` does; before the crop to the body (unknown until
+        preprocessing), so at least what inference runs. Orienting to RAS only reorders the axes: same count."""
+        shape, _ = output_grid(ct.GetSize(), ct_affine(ct).numpy())
+        x, y, z = (max(WINDOW, n) for n in shape)
+        return sum(len(row.windows) for row in plan_rows((x, y, z)))
+
+    def segment(
+        self, ct: sitk.Image, timer: StageTimer, progress: Callable[[int, int], None] | None = None
+    ) -> Segmentation:
         if self.device is None or self.model is None:
             raise RuntimeError("NV-Segment-CT: call load() before segment()")
         with timer("preprocessing"):
             prepared = preprocess(ct, self.device)
-        padded, padding = pad(prepared.image)
-        x, y, z = padded.shape[2:]
-        rows = plan_rows((x, y, z))
-        label_map = LabelMap(ct, prepared, self.device, LABEL_CHOICE)
-        for slab in stream(self.model, padded, padding, rows, self.device, self.window_gb, timer):  # times "inference"
+            padded, padding = pad(prepared.image)
+            x, y, z = padded.shape[2:]
+            rows = plan_rows((x, y, z))
+            label_map = LabelMap(ct, prepared, self.device, LABEL_CHOICE)
+        slabs = stream(self.model, padded, padding, rows, self.device, self.window_gb, timer, progress)
+        for slab in slabs:  # times "inference"
             with timer("mapping back"):
                 label_map.add(slab)
         with timer("mapping back"):
             segmentation = Segmentation(label_map.image(), label_map.model_grid_image())
+        if progress:  # the end: after the last slabs' mapping back, which the ETA counts as inference
+            windows = sum(len(row.windows) for row in rows)
+            progress(windows, windows)
         stages = timer.report()["stages"]
         log.info(
             "NV-Segment-CT: %d x %d x %d CT, %d rows; %s",
