@@ -99,8 +99,10 @@ private struct ImageGroup: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("Brightness/contrast presets for CT (bone, lung, soft tissue…). Right-drag also adjusts it.")
-            .disabled(viewer.status != .ready)
+            .help(viewer.status == .ready && !viewer.looksLikeCT
+                  ? "These presets are for CT scans only. Right-drag to adjust brightness and contrast."
+                  : "Brightness/contrast presets for CT (bone, lung, soft tissue…). Right-drag also adjusts it.")
+            .disabled(viewer.status != .ready || !viewer.looksLikeCT)
 
             ToolButton(title: "Reset", symbol: "arrow.counterclockwise",
                        help: "Reset zoom, position, rotation and brightness (⇧⌘R)", isSelected: false,

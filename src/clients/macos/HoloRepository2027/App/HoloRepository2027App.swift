@@ -10,7 +10,9 @@ struct HoloRepository2027App: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("HoloRepository 2027") {
+        // One window only: there is a single viewer (one WKWebView), and a view can only be
+        // shown in one place. With several windows or tabs, the others would go blank.
+        Window("HoloRepository2027", id: MainWindow.id) {
             ContentView()
                 .environment(model)
                 .environment(model.recents)
@@ -18,27 +20,42 @@ struct HoloRepository2027App: App {
                 .frame(minWidth: 1000, minHeight: 640)
         }
         .defaultSize(width: 1500, height: 920)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Open Scan…") { model.showOpenPanel() }
-                    .keyboardShortcut("o")
-                Button("Add to Recent Scans") {
-                    if let scan = model.selectedScan { model.addToRecents(scan) }
-                }
-                .keyboardShortcut("s")
-                .disabled(model.selectedScan?.isRecent ?? true)
+        .commands { AppCommands(model: model) }
+    }
+}
+
+enum MainWindow {
+    static let id = "main"
+}
+
+private struct AppCommands: Commands {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Open Scan…") {
+                openWindow(id: MainWindow.id) // brings the window back if it was closed
+                model.showOpenPanel()
             }
-            // Added to the standard View menu (a CommandMenu would create a second "View").
-            CommandGroup(before: .toolbar) {
-                ForEach(SliceLayout.allCases) { layout in
-                    Button(layout.title) { model.viewer.setLayout(layout) }
-                        .keyboardShortcut(layout.shortcut, modifiers: .command)
-                }
-                Divider()
-                Button("Reset View") { model.viewer.resetView() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
-                Divider()
+            .keyboardShortcut("o")
+            .disabled(!model.canImport)
+            Button("Add to Recent Scans") {
+                if let scan = model.selectedScan { model.addToRecents(scan) }
             }
+            .keyboardShortcut("s")
+            .disabled(model.selectedScan?.isRecent ?? true)
+        }
+        // Added to the standard View menu (a CommandMenu would create a second "View").
+        CommandGroup(before: .toolbar) {
+            ForEach(SliceLayout.allCases) { layout in
+                Button(layout.title) { model.viewer.setLayout(layout) }
+                    .keyboardShortcut(layout.shortcut, modifiers: .command)
+            }
+            Divider()
+            Button("Reset View") { model.viewer.resetView() }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            Divider()
         }
     }
 }

@@ -4,6 +4,8 @@ import Foundation
 ///
 /// Patient-identifying attributes (name, ID, birth date) are deliberately never read.
 nonisolated struct DicomHeader: Sendable, Equatable {
+    /// What kind of object the file holds, e.g. an image or a DICOMDIR index.
+    var mediaStorageSOPClassUID: String?
     var modality: String?
     var seriesDescription: String?
     var studyDate: String?
@@ -20,13 +22,22 @@ nonisolated struct DicomHeader: Sendable, Equatable {
 /// It understands Explicit and Implicit VR Little Endian, which covers nearly all files
 /// produced by scanners and archives. Anything it can't read simply returns `nil`.
 nonisolated enum DicomHeaderReader {
-    /// Reads at most this many bytes; the attributes we need are always near the start.
-    static let maxHeaderBytes = 256 * 1024
+    /// The attributes we need are near the start of the file. Most headers fit in the first
+    /// read; only if one is longer is more read. This matters on slow network drives, where
+    /// reading half of every file just to name the series would take much longer.
+    static let headerReadSizes = [32 * 1024, 256 * 1024]
 
     static func read(_ url: URL) -> DicomHeader? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: maxHeaderBytes) else { return nil }
+        var data = Data()
+        for size in headerReadSizes {
+            guard let more = try? handle.read(upToCount: size - data.count) else { return nil }
+            data.append(more)
+            let (header, complete) = parseHeader(data)
+            // Done if every wanted group was read, or the whole file was.
+            if complete || data.count < size { return header }
+        }
         return parse(data)
     }
 
@@ -39,29 +50,37 @@ nonisolated enum DicomHeaderReader {
     }
 
     static func parse(_ data: Data) -> DicomHeader? {
+        parseHeader(data).header
+    }
+
+    /// - Returns: the header, and whether parsing got past the attributes we need (false if
+    ///   the data ran out first, so reading more of the file could find more).
+    private static func parseHeader(_ data: Data) -> (header: DicomHeader?, complete: Bool) {
         var reader = ByteReader(bytes: [UInt8](data))
         var explicit = true
 
+        var header = DicomHeader()
         if reader.bytes.count >= 132, reader.bytes[128..<132].elementsEqual("DICM".utf8) {
             reader.offset = 132
             // File meta information (group 0002) is always Explicit VR Little Endian.
             while let tag = reader.peekTag(), tag.group == 0x0002 {
-                guard let element = reader.readElement(explicit: true) else { return nil }
+                guard let element = reader.readElement(explicit: true) else { return (nil, false) }
+                if tag.element == 0x0002 { header.mediaStorageSOPClassUID = element.string }
                 if tag.element == 0x0010, let ts = element.string {
                     if ts == "1.2.840.10008.1.2" { explicit = false }        // Implicit VR LE
-                    if ts == "1.2.840.10008.1.2.2" { return nil }            // Big endian: unsupported
+                    if ts == "1.2.840.10008.1.2.2" { return (nil, true) }    // Big endian: unsupported
                 }
             }
         } else {
             // No preamble: old-style file. Guess the encoding from the first element.
-            guard reader.bytes.count >= 8 else { return nil }
+            guard reader.bytes.count >= 8 else { return (nil, false) }
             explicit = reader.bytes[4].isUppercaseASCII && reader.bytes[5].isUppercaseASCII
         }
 
-        var header = DicomHeader()
         var sawAnything = false
+        var complete = false
         while let tag = reader.peekTag() {
-            if tag.group > 0x0028 { break } // everything we need lives in groups 0008–0028
+            if tag.group > 0x0028 { complete = true; break } // everything we need lives in groups 0008–0028
             guard let element = reader.readElement(explicit: explicit) else { break }
             sawAnything = true
             switch (tag.group, tag.element) {
@@ -76,7 +95,7 @@ nonisolated enum DicomHeaderReader {
             default: break
             }
         }
-        return sawAnything ? header : nil
+        return (sawAnything ? header : nil, complete)
     }
 }
 

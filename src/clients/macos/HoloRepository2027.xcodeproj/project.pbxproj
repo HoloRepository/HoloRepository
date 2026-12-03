@@ -218,9 +218,9 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "HoloRepository 2027";
+				INFOPLIST_KEY_CFBundleDisplayName = "HoloRepository2027";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository 2027";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository2027";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -249,9 +249,9 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "HoloRepository 2027";
+				INFOPLIST_KEY_CFBundleDisplayName = "HoloRepository2027";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository 2027";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository2027";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
