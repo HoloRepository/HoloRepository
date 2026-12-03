@@ -1,5 +1,6 @@
 // Bridge between the HoloRepository Windows client and NiiVue.
-// The app calls window.holo.* through WebView2 and receives "ready" / "loaded" / "error:..." messages back.
+// The app calls window.holo.* through WebView2 and receives "ready" or "failed:<reason>" when the page starts,
+// and "loaded:<id>" or "error:<id>:<reason>" for each load, so the app can ignore answers to an earlier load.
 (async () => {
   const post = (m) => window.chrome && window.chrome.webview && window.chrome.webview.postMessage(m);
   try {
@@ -14,7 +15,7 @@
 
     window.holo = {
       // scene: NiiVueSceneDescription serialised by the app; folder: URL prefix of the scene's files.
-      async load(scene, folder) {
+      async load(scene, folder, id) {
         try {
           const volumes = [{ url: folder + scene.volumeUrl, colormap: 'gray', cal_min: scene.calMin, cal_max: scene.calMax }];
           if (scene.labelsUrl) volumes.push({ url: folder + scene.labelsUrl, colormap: 'gray', opacity: 0.6 });
@@ -32,9 +33,9 @@
             })));
           }
           nv.setSliceType(nv.sliceTypeRender);
-          post('loaded');
+          post('loaded:' + id);
         } catch (e) {
-          post('error:' + (e && e.message ? e.message : e));
+          post('error:' + id + ':' + (e && e.message ? e.message : e));
         }
       },
       setWindow(min, max) {
@@ -49,6 +50,6 @@
     };
     post('ready');
   } catch (e) {
-    post('error:' + (e && e.message ? e.message : e));
+    post('failed:' + (e && e.message ? e.message : e));
   }
 })();

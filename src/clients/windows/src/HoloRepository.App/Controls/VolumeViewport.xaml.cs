@@ -24,6 +24,9 @@ public sealed partial class VolumeViewport : UserControl
 
     private TaskCompletionSource<bool>? _niivueReady;
     private TaskCompletionSource<string>? _niivueLoad;
+    // Each load gets its own id, which the page echoes back, so a late answer from an earlier load is ignored.
+    private int _niivueLoadId;
+    private bool _webViewSetUp;
 
     public VolumeViewport()
     {
@@ -36,7 +39,8 @@ public sealed partial class VolumeViewport : UserControl
 
     /// <summary>
     /// Shows the scene in NiiVue (WebGL 2 in WebView2) instead of the CPU render.
-    /// Returns null on success, or a message describing why the view could not be shown.
+    /// Returns null on success, or a message describing why the view could not be shown; on failure the CPU view is
+    /// shown again, so the panel is never left blank.
     /// </summary>
     public async Task<string?> ShowNiiVueAsync(NiiVueSceneDescription scene, string urlPrefix, bool allowDevTools)
     {
@@ -44,23 +48,32 @@ public sealed partial class VolumeViewport : UserControl
         RenderImage.Visibility = Overlay.Visibility = InfoBadge.Visibility = EmptyText.Visibility = Visibility.Collapsed;
         NiiVueStatus.Visibility = Visibility.Visible;
         NiiVueStatusText.Text = "Preparing 3D view…";
+        string? error;
         try
         {
             await EnsureNiiVueAsync(allowDevTools);
-            _niivueLoad = new TaskCompletionSource<string>();
+            int id = ++_niivueLoadId;
+            var load = new TaskCompletionSource<string>();
+            _niivueLoad = load;
             string prefix = System.Text.Json.JsonSerializer.Serialize(urlPrefix);
-            await NiiVueWeb.ExecuteScriptAsync($"holo.load({scene.ToJson()}, {prefix})");
-            string result = await _niivueLoad.Task.WaitAsync(TimeSpan.FromMinutes(2));
-            return result == "loaded" ? null : result;
+            await NiiVueWeb.ExecuteScriptAsync($"holo.load({scene.ToJson()}, {prefix}, {id})");
+            string result = await load.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            error = result == "loaded" ? null : result;
+        }
+        catch (TimeoutException)
+        {
+            error = "The 3D view took too long to load.";
         }
         catch (Exception ex)
         {
-            return ex.Message;
+            error = ex.Message;
         }
         finally
         {
             NiiVueStatus.Visibility = Visibility.Collapsed;
         }
+        if (error is not null) HideNiiVue();
+        return error;
     }
 
     public async Task SetNiiVueWindowAsync(double min, double max)
@@ -77,20 +90,58 @@ public sealed partial class VolumeViewport : UserControl
         if (_image is null) EmptyText.Visibility = Visibility.Visible;
     }
 
+    /// <summary>
+    /// Starts the NiiVue page once and waits until it is ready. A failed or timed-out start is forgotten, so the
+    /// next use tries again instead of waiting for ever.
+    /// </summary>
     private async Task EnsureNiiVueAsync(bool allowDevTools)
     {
-        if (_niivueReady is not null)
+        var ready = _niivueReady;
+        if (ready is not null)
         {
-            await _niivueReady.Task;
-            return;
+            try
+            {
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(45));
+                return;
+            }
+            catch
+            {
+                if (_niivueReady == ready) _niivueReady = null;
+                throw;
+            }
         }
 
-        _niivueReady = new TaskCompletionSource<bool>();
-        await Task.Run(NiiVueHost.PrepareAssets);
-        var environment = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateWithOptionsAsync(
-            null, NiiVueHost.UserDataFolder, new Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions());
-        await NiiVueWeb.EnsureCoreWebView2Async(environment);
+        ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _niivueReady = ready;
+        try
+        {
+            if (_webViewSetUp)
+            {
+                // A previous start failed after the WebView itself was created: load a fresh page, which says "ready" again.
+                NiiVueWeb.CoreWebView2.Navigate(NiiVueHost.PageUri.ToString());
+            }
+            else
+            {
+                await Task.Run(NiiVueHost.PrepareAssets);
+                var environment = await Microsoft.Web.WebView2.Core.CoreWebView2Environment.CreateWithOptionsAsync(
+                    null, NiiVueHost.UserDataFolder, new Microsoft.Web.WebView2.Core.CoreWebView2EnvironmentOptions());
+                await NiiVueWeb.EnsureCoreWebView2Async(environment);
+                SetUpWebView(allowDevTools);
+                _webViewSetUp = true;
+                NiiVueWeb.Source = NiiVueHost.PageUri;
+            }
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (Exception ex)
+        {
+            ready.TrySetException(ex);
+            if (_niivueReady == ready) _niivueReady = null;
+            throw;
+        }
+    }
 
+    private void SetUpWebView(bool allowDevTools)
+    {
         var core = NiiVueWeb.CoreWebView2;
         core.SetVirtualHostNameToFolderMapping(NiiVueHost.HostName, NiiVueHost.Root,
             Microsoft.Web.WebView2.Core.CoreWebView2HostResourceAccessKind.Allow);
@@ -104,18 +155,29 @@ public sealed partial class VolumeViewport : UserControl
             if (!e.Uri.StartsWith($"https://{NiiVueHost.HostName}/", StringComparison.OrdinalIgnoreCase)) e.Cancel = true;
         };
         core.NewWindowRequested += (_, e) => e.Handled = true;
-        core.WebMessageReceived += (_, e) =>
+        core.WebMessageReceived += (_, e) => OnNiiVueMessage(e.TryGetWebMessageAsString());
+    }
+
+    /// <summary>
+    /// Messages from the page: "ready", "failed:&lt;reason&gt;" (the page could not start), and
+    /// "loaded:&lt;id&gt;" or "error:&lt;id&gt;:&lt;reason&gt;" for the load with that id.
+    /// </summary>
+    private void OnNiiVueMessage(string message)
+    {
+        if (message == "ready") _niivueReady?.TrySetResult(true);
+        else if (message.StartsWith("failed:", StringComparison.Ordinal))
+            _niivueReady?.TrySetException(new InvalidOperationException(message[7..]));
+        else if (message.StartsWith("loaded:", StringComparison.Ordinal))
         {
-            string message = e.TryGetWebMessageAsString();
-            if (message == "ready") _niivueReady.TrySetResult(true);
-            else if (message == "loaded" || message.StartsWith("error:", StringComparison.Ordinal))
-            {
-                if (!_niivueReady.Task.IsCompleted) _niivueReady.TrySetException(new InvalidOperationException(message[6..]));
-                _niivueLoad?.TrySetResult(message.StartsWith("error:", StringComparison.Ordinal) ? message[6..] : message);
-            }
-        };
-        NiiVueWeb.Source = NiiVueHost.PageUri;
-        await _niivueReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (int.TryParse(message[7..], out int id) && id == _niivueLoadId) _niivueLoad?.TrySetResult("loaded");
+        }
+        else if (message.StartsWith("error:", StringComparison.Ordinal))
+        {
+            string rest = message[6..];
+            int colon = rest.IndexOf(':');
+            if (colon > 0 && int.TryParse(rest[..colon], out int id) && id == _niivueLoadId)
+                _niivueLoad?.TrySetResult(rest[(colon + 1)..]);
+        }
     }
 
     /// <summary>Raised while dragging with (delta yaw, delta pitch) in degrees.</summary>

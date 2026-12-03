@@ -185,6 +185,8 @@ public sealed partial class ViewerPage : Page
         _services.TechnicalDetailsChanged -= Services_TechnicalDetailsChanged;
         _services.SegmentationChanged -= Services_SegmentationChanged;
         _segmentCts?.Cancel();
+        NiiVueHost.ReleaseScene(_niivueFolder);
+        _niivueFolder = null;
     }
 
     private void Services_CurrentSeriesChanged(object? sender, EventArgs e) =>
@@ -478,6 +480,8 @@ public sealed partial class ViewerPage : Page
 
     private bool _niivueBusy, _niivueAgain;
     private string? _niivueKey;
+    // The scene folder this window's NiiVue view is showing; deleted when a newer scene replaces it.
+    private string? _niivueFolder;
 
     /// <summary>
     /// Shows the series, its organ overlay and surfaces in NiiVue. The scene is only re-exported when the
@@ -506,29 +510,64 @@ public sealed partial class ViewerPage : Page
                 var (folder, prefix) = NiiVueHost.NewScene();
                 var geometry = _geometry;
                 var hidden = _hiddenStructures.ToHashSet();
-                var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden));
-                string? error = await VolumeView.ShowNiiVueAsync(scene, prefix, Technical);
+                string? error;
+                try
+                {
+                    var scene = await Task.Run(() => NiiVueSceneWriter.Write(folder, geometry, window, segmentation, hidden));
+                    // The style may have changed while the scene was written: then it is not shown at all.
+                    if (_renderMode != NiiVueMode)
+                    {
+                        NiiVueHost.ReleaseScene(folder);
+                        break;
+                    }
+                    error = await VolumeView.ShowNiiVueAsync(scene, prefix, Technical);
+                }
+                catch
+                {
+                    NiiVueHost.ReleaseScene(folder);
+                    throw;
+                }
+
+                if (_renderMode != NiiVueMode)
+                {
+                    // Changed while NiiVue was loading: the CPU render already started, so put it back on top.
+                    VolumeView.HideNiiVue();
+                    _niivueKey = null;
+                    NiiVueHost.ReleaseScene(folder);
+                    break;
+                }
                 if (error is null)
                 {
                     _niivueKey = key;
-                    NiiVueHost.DeleteScenes(keep: folder);
+                    NiiVueHost.ReleaseScene(_niivueFolder);
+                    _niivueFolder = folder;
                 }
                 else
                 {
-                    _niivueKey = null;
-                    SyncText.Text = Technical ? $"NiiVue could not show the scan: {error}" : "The detailed 3D view could not be shown on this computer.";
+                    NiiVueHost.ReleaseScene(folder);
+                    ShowNiiVueFailure(error);
+                    break;
                 }
             }
             while (_niivueAgain);
         }
         catch (Exception ex)
         {
-            SyncText.Text = Technical ? $"NiiVue could not show the scan: {ex.Message}" : "The detailed 3D view could not be shown on this computer.";
+            ShowNiiVueFailure(ex.Message);
         }
         finally
         {
             _niivueBusy = false;
         }
+    }
+
+    /// <summary>Reports a NiiVue failure and falls back to the CPU 3D style, so the panel still shows the scan.</summary>
+    private void ShowNiiVueFailure(string error)
+    {
+        _niivueKey = null;
+        VolumeView.HideNiiVue();
+        SyncText.Text = Technical ? $"NiiVue could not show the scan: {error}" : "The detailed 3D view could not be shown on this computer.";
+        if (_renderMode == NiiVueMode) RenderBox.SelectedIndex = _isCt ? 0 : 2; // raises Request3D for the CPU style
     }
 
     private async void Request3D()
@@ -556,6 +595,8 @@ public sealed partial class ViewerPage : Page
             do
             {
                 _renderAgain = false;
+                // The NiiVue style was picked while this render ran: NiiVue takes over the panel.
+                if (_renderMode == NiiVueMode) break;
                 var (name, window, mode) = RenderModes[_renderMode];
                 if (!_isCt && _defaultWindow is WindowLevel own) window = own;
                 double scale = XamlRoot?.RasterizationScale ?? 1;
@@ -585,6 +626,7 @@ public sealed partial class ViewerPage : Page
                     markers.Add(new VolumeMarker(x, y, a.DisplayLabel, a.IsRemote));
                 }
 
+                if (_renderMode == NiiVueMode || VolumeView.IsNiiVueShown) break;
                 string info = Technical ? $"{name} · {image.Elapsed.TotalMilliseconds:0} ms · {size}px · CPU" : string.Empty;
                 VolumeView.Show(image, info, markers);
             }
@@ -639,7 +681,9 @@ public sealed partial class ViewerPage : Page
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary || choices.SelectedIndex < 0) return;
-        await RunSegmentationAsync(models[choices.SelectedIndex], _services.Segmentation);
+        var (service, lease) = _services.BeginSegmentation();
+        using (lease)
+            await RunSegmentationAsync(models[choices.SelectedIndex], service);
     }
 
     private async Task RunSegmentationAsync(SegmentationModelInfo model, ISegmentationService service)
@@ -660,9 +704,14 @@ public sealed partial class ViewerPage : Page
             var result = await service.SegmentAsync(new SegmentationRequest(seriesId, series, model), progress, _segmentCts.Token);
             _services.SetSegmentation(result);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_segmentCts.IsCancellationRequested)
         {
             SegmentNoteText.Text = "Cancelled.";
+        }
+        catch (OperationCanceledException)
+        {
+            // Not the user: the request timed out.
+            SegmentNoteText.Text = "Could not find organs. The server did not respond in time.";
         }
         catch (Exception ex)
         {

@@ -87,7 +87,7 @@ public sealed class AppServices
         var api = CreateApi();
         if (createAccount) await api.SignUpAsync(username, password);
         var user = await api.SignInAsync(username, password);
-        _api?.Dispose();
+        Retire(_api);
         _api = api;
         SignedInUser = user.Username;
         Settings.ServerUsername = user.Username;
@@ -97,7 +97,7 @@ public sealed class AppServices
 
     public void SignOut()
     {
-        _api?.Dispose();
+        Retire(_api);
         _api = null;
         SignedInUser = null;
         AccountChanged?.Invoke(this, EventArgs.Empty);
@@ -107,6 +107,41 @@ public sealed class AppServices
     public ISegmentationService Segmentation => _api is { IsSignedIn: true } api
         ? new RemoteSegmentationService(api)
         : _demoSegmentation;
+
+    // Clients that running jobs still use: signing out or in again replaces the client for new jobs, but a job that
+    // has started keeps its own until it ends, instead of failing on a disposed client.
+    private readonly Dictionary<HoloRepositoryApiClient, int> _inUse = new();
+    private readonly HashSet<HoloRepositoryApiClient> _retired = new();
+
+    /// <summary>
+    /// The segmentation service for a new job, and a lease that keeps its server client alive until the job ends
+    /// (dispose it then), even if the user signs out or in again meanwhile.
+    /// </summary>
+    public (ISegmentationService Service, IDisposable Lease) BeginSegmentation()
+    {
+        if (_api is not { IsSignedIn: true } api) return (_demoSegmentation, new Lease(() => { }));
+        _inUse[api] = _inUse.GetValueOrDefault(api) + 1;
+        return (new RemoteSegmentationService(api), new Lease(() =>
+        {
+            if (--_inUse[api] > 0) return;
+            _inUse.Remove(api);
+            if (_retired.Remove(api)) api.Dispose();
+        }));
+    }
+
+    /// <summary>Disposes a client no longer current, or once the last job using it has ended.</summary>
+    private void Retire(HoloRepositoryApiClient? api)
+    {
+        if (api is null) return;
+        if (_inUse.ContainsKey(api)) _retired.Add(api);
+        else api.Dispose();
+    }
+
+    private sealed class Lease(Action release) : IDisposable
+    {
+        private Action? _release = release;
+        public void Dispose() { _release?.Invoke(); _release = null; }
+    }
 
     private HoloRepositoryApiClient CreateApi()
     {

@@ -105,11 +105,11 @@ public class DicomFormatTests
         using var dir = new TempDir();
         string uid = DicomUIDGenerator.GenerateDerivedFromUUID().UID;
         var series = Small(5, uid);
-        DicomSeriesWriter.Write(series, System.IO.Path.Combine(dir.Path, "main"));
+        // The writer gives every written series a new UID, so the parts are put back in one series afterwards.
+        SetSeriesUid(DicomSeriesWriter.Write(series, System.IO.Path.Combine(dir.Path, "main")), uid);
         // A second copy at the same positions (like another phase) and a differently sized scout.
-        DicomSeriesWriter.Write(series, System.IO.Path.Combine(dir.Path, "phase2"));
-        var scout = PhantomGenerator.CreateChestSeries(40, 40, 1);
-        DicomSeriesWriter.Write(scout with { Metadata = scout.Metadata with { SeriesInstanceUid = uid } }, System.IO.Path.Combine(dir.Path, "scout"));
+        SetSeriesUid(DicomSeriesWriter.Write(series, System.IO.Path.Combine(dir.Path, "phase2")), uid);
+        SetSeriesUid(DicomSeriesWriter.Write(PhantomGenerator.CreateChestSeries(40, 40, 1), System.IO.Path.Combine(dir.Path, "scout")), uid);
 
         var result = DicomSeriesLoader.LoadDirectory(dir.Path);
         Assert.Equal(5, result.Series.Volume.Depth);
@@ -155,6 +155,120 @@ public class DicomFormatTests
         Assert.Equal(0 - 1024, volume[0, 0, 3]);
         Assert.Equal(new VoxelSpacing(0.75, 0.5, 2), volume.Spacing);
         Assert.Equal(new Point3(10, 20, 0), volume.Frame.Origin);
+    }
+
+    [Fact]
+    public void Keeps_slices_whose_orientation_differs_only_by_rounding()
+    {
+        using var dir = new TempDir();
+        var files = DicomSeriesWriter.Write(Small(4), dir.Path);
+        var f = DicomFile.Open(files[2], FileReadOption.ReadAll);
+        f.Dataset.AddOrUpdate(DicomTag.ImageOrientationPatient, new[] { 1m, 0.0000004m, 0m, 0m, 0.9999999m, 0.0000003m });
+        f.Save(files[2]);
+
+        var result = DicomSeriesLoader.LoadDirectory(dir.Path);
+        Assert.Equal(4, result.Series.Volume.Depth);
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("orientation"));
+        Assert.Equal(4, result.Series.Metadata.SourceFiles!.Count);
+    }
+
+    [Fact]
+    public void Enhanced_multiframe_with_two_echoes_keeps_one_image_per_position()
+    {
+        using var dir = new TempDir();
+        // Two echoes at each of z = 0 and 2: four frames but only two positions.
+        string path = System.IO.Path.Combine(dir.Path, "echoes.dcm");
+        new DicomFile(Enhanced([0, 0, 2, 2], f => (ushort)(10 * f))).Save(path);
+
+        var result = DicomSeriesLoader.LoadDirectory(dir.Path);
+        Assert.Equal(2, result.Series.Volume.Depth);
+        Assert.Contains(result.Warnings, w => w.Contains("positions already used"));
+        // A multi-frame object cannot be split into per-slice files, so the volume is written out for upload instead.
+        Assert.Null(result.Series.Metadata.SourceFiles);
+    }
+
+    [Fact]
+    public void Legacy_multiframe_without_per_frame_positions_starts_at_its_image_position()
+    {
+        using var dir = new TempDir();
+        var ds = BaseDataset(4, 4, 16, 12, signed: false);
+        ds.AddOrUpdate(DicomTag.SOPClassUID, DicomUID.MultiFrameGrayscaleWordSecondaryCaptureImageStorage);
+        ds.AddOrUpdate(DicomTag.NumberOfFrames, 3);
+        ds.AddOrUpdate(DicomTag.ImagePositionPatient, new[] { 5m, 6m, 7m });
+        ds.AddOrUpdate(DicomTag.ImageOrientationPatient, new[] { 1m, 0m, 0m, 0m, 1m, 0m });
+        ds.AddOrUpdate(DicomTag.PixelSpacing, new[] { 1m, 1m });
+        ds.AddOrUpdate(DicomTag.SliceThickness, 2.5m);
+        var pixels = DicomPixelData.Create(ds, true);
+        for (int f = 0; f < 3; f++) pixels.AddFrame(Frame16(16, (ushort)f));
+        new DicomFile(ds).Save(System.IO.Path.Combine(dir.Path, "legacy.dcm"));
+
+        var volume = DicomSeriesLoader.LoadDirectory(dir.Path).Series.Volume;
+        Assert.Equal(3, volume.Depth);
+        Assert.Equal(new Point3(5, 6, 7), volume.Frame.Origin);
+        Assert.Equal(2.5, volume.Spacing.Z, 6);
+    }
+
+    [Fact]
+    public void Zip_series_point_at_extracted_files_that_exist()
+    {
+        using var dir = new TempDir();
+        var series = Small(5);
+        DicomSeriesWriter.Write(series, System.IO.Path.Combine(dir.Path, "series"));
+        string zip = System.IO.Path.Combine(dir.Path, "study.zip");
+        ZipFile.CreateFromDirectory(System.IO.Path.Combine(dir.Path, "series"), zip);
+
+        var scan = DicomSeriesLoader.Scan([zip]);
+        var loaded = DicomSeriesLoader.Load(scan, scan.Largest!.SeriesInstanceUid).Series;
+        var sources = loaded.Metadata.SourceFiles!;
+        Assert.Equal(5, sources.Count);
+        Assert.All(sources, p => Assert.True(File.Exists(p)));
+    }
+
+    [Fact]
+    public void Choosing_a_smaller_series_lists_only_its_own_files()
+    {
+        using var dir = new TempDir();
+        DicomSeriesWriter.Write(Small(6, description: "Axial"), System.IO.Path.Combine(dir.Path, "a"));
+        var small = DicomSeriesWriter.Write(Small(3, description: "Reformat"), System.IO.Path.Combine(dir.Path, "b"));
+
+        var scan = DicomSeriesLoader.Scan([dir.Path]);
+        var other = scan.Series.Single(s => s.Title == "Reformat");
+        var loaded = DicomSeriesLoader.Load(scan, other.SeriesInstanceUid).Series;
+        Assert.Equal(small.Select(System.IO.Path.GetFullPath).OrderBy(p => p),
+            loaded.Metadata.SourceFiles!.Select(System.IO.Path.GetFullPath).OrderBy(p => p));
+    }
+
+    [Fact]
+    public void Enhanced_ct_in_a_folder_has_no_per_slice_files()
+    {
+        using var dir = new TempDir();
+        new DicomFile(Enhanced([0, 2, 4], f => (ushort)f)).Save(System.IO.Path.Combine(dir.Path, "enhanced.dcm"));
+        var series = DicomSeriesLoader.LoadDirectory(dir.Path).Series;
+        Assert.Equal(3, series.Volume.Depth);
+        Assert.Null(series.Metadata.SourceFiles);
+    }
+
+    /// <summary>An enhanced CT object with one frame per entry of <paramref name="z"/>.</summary>
+    private static DicomDataset Enhanced(double[] z, Func<int, ushort> value)
+    {
+        var ds = BaseDataset(4, 4, 16, 12, signed: false);
+        ds.AddOrUpdate(DicomTag.NumberOfFrames, z.Length);
+        ds.AddOrUpdate(DicomTag.Modality, "CT");
+        ds.Add(new DicomSequence(DicomTag.SharedFunctionalGroupsSequence, new DicomDataset
+        {
+            new DicomSequence(DicomTag.PixelMeasuresSequence,
+                new DicomDataset { { DicomTag.PixelSpacing, new[] { 1m, 1m } }, { DicomTag.SliceThickness, 2m } }),
+            new DicomSequence(DicomTag.PlaneOrientationSequence,
+                new DicomDataset { { DicomTag.ImageOrientationPatient, new[] { 1m, 0m, 0m, 0m, 1m, 0m } } }),
+        }));
+        ds.Add(new DicomSequence(DicomTag.PerFrameFunctionalGroupsSequence, z.Select(v => new DicomDataset
+        {
+            new DicomSequence(DicomTag.PlanePositionSequence,
+                new DicomDataset { { DicomTag.ImagePositionPatient, new[] { 0m, 0m, (decimal)v } } }),
+        }).ToArray()));
+        var pixels = DicomPixelData.Create(ds, true);
+        for (int f = 0; f < z.Length; f++) pixels.AddFrame(Frame16(16, value(f)));
+        return ds;
     }
 
     [Fact]
@@ -261,5 +375,15 @@ public class DicomFormatTests
         var bytes = new byte[count * 2];
         for (int i = 0; i < count; i++) BitConverter.GetBytes(value).CopyTo(bytes, i * 2);
         return new MemoryByteBuffer(bytes);
+    }
+
+    private static void SetSeriesUid(IEnumerable<string> files, string uid)
+    {
+        foreach (var path in files)
+        {
+            var f = DicomFile.Open(path, FileReadOption.ReadAll);
+            f.Dataset.AddOrUpdate(DicomTag.SeriesInstanceUID, uid);
+            f.Save(path);
+        }
     }
 }
