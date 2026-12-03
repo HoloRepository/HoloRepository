@@ -34,7 +34,7 @@ final class ServerScansModel {
     }
 }
 
-/// Scans processed by the HoloRepository server, newest first. Each opens as one whole 3D model.
+/// Scans processed by the HoloRepository server, newest first. Each opens split into organs.
 /// Viewing only: scans are uploaded on the server's own page, not from the app.
 struct ServerScansView: View {
     @State private var model = ServerScansModel()
@@ -96,7 +96,7 @@ struct ServerScansView: View {
                         row(record, isNewest: index == 0)
                     }
                 } footer: {
-                    Text("Finished scans on \(model.address), newest first. Each opens as one whole model: the server doesn't send organs separately yet.")
+                    Text("Finished scans on \(model.address), newest first. Each opens in the 3D viewer, split into organs.")
                 }
             }
             .listStyle(.insetGrouped)

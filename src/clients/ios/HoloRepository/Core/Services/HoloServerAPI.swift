@@ -52,6 +52,11 @@ struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
         files.first { $0.fileType == .mz3 && $0.meshStyle == .coloured }
     }
 
+    /// The label map (`nifti_segmented`): which organ each voxel is. Used to split the mesh into organs.
+    var labelMap: APIFileRecord? {
+        files.first { $0.fileType == .niftiSegmented }
+    }
+
     /// Short form of the id (the server's job id) for lists, e.g. "1a2b3c4d".
     var shortID: String { String(id.prefix(8)) }
 }
@@ -100,6 +105,29 @@ struct HoloServerClient: Sendable {
     /// `GET /files/{file_id}`: the file's raw bytes.
     func file(id: String) async throws -> Data {
         try await get("files/\(id)", timeout: 120)
+    }
+
+    /// `GET /files/{file_id}`, saved straight to `destination` (for large files such as the label map).
+    func download(id: String, to destination: URL) async throws {
+        var request = URLRequest(url: baseURL.appending(path: "files/\(id)"), timeoutInterval: 300)
+        request.httpMethod = "GET"
+        let temporary: URL
+        let response: URLResponse
+        do {
+            (temporary, response) = try await session.download(for: request)
+        } catch {
+            throw HoloServerError.unreachable
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw HoloServerError.unreachable }
+        switch status {
+        case 200..<300: break
+        case 404: throw HoloServerError.fileNotFound
+        default: throw HoloServerError.unexpectedStatus(status)
+        }
+        let manager = FileManager.default
+        try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? manager.removeItem(at: destination)
+        try manager.moveItem(at: temporary, to: destination)
     }
 
     private func get(_ path: String, timeout: TimeInterval) async throws -> Data {
