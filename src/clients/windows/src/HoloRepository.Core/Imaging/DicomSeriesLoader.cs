@@ -13,7 +13,7 @@ public sealed record DicomLoadResult(LoadedSeries Series, IReadOnlyList<string> 
 /// </summary>
 public static class DicomSeriesLoader
 {
-    private sealed record SliceFile(DicomDataset Dataset, double Position, int InstanceNumber, int Frames);
+    private sealed record SliceFile(string Path, DicomDataset Dataset, double Position, int InstanceNumber, int Frames);
 
     public static Task<DicomLoadResult> LoadDirectoryAsync(string directory, IProgress<double>? progress = null,
         CancellationToken cancellationToken = default) =>
@@ -60,7 +60,7 @@ public static class DicomSeriesLoader
 
             string uid = ds.GetSingleValueOrDefault(DicomTag.SeriesInstanceUID, "unknown-series");
             if (!bySeries.TryGetValue(uid, out var list)) bySeries[uid] = list = new List<SliceFile>();
-            list.Add(new SliceFile(ds, SlicePosition(ds), ds.GetSingleValueOrDefault(DicomTag.InstanceNumber, 0),
+            list.Add(new SliceFile(files[i], ds, SlicePosition(ds), ds.GetSingleValueOrDefault(DicomTag.InstanceNumber, 0),
                 ds.GetSingleValueOrDefault(DicomTag.NumberOfFrames, 1)));
         }
 
@@ -86,8 +86,10 @@ public static class DicomSeriesLoader
         var bySize = slices.GroupBy(s => (Rows: s.Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Rows, 0),
                                           Cols: s.Dataset.GetSingleValueOrDefault<ushort>(DicomTag.Columns, 0)))
                            .OrderByDescending(g => g.Count()).ToList();
+        bool complete = true;
         if (bySize.Count > 1)
         {
+            complete = false;
             int dropped = slices.Count - bySize[0].Count();
             warnings.Add($"Left out {dropped} image(s) of a different size from the rest of the series.");
             slices = bySize[0].ToList();
@@ -119,7 +121,7 @@ public static class DicomSeriesLoader
 
         var volume = new Volume(cols, rows, depth, new VoxelSpacing(colSpacing, rowSpacing, sliceSpacing))
         {
-            Frame = FrameOf(first),
+            Frame = FrameOf(first, warnings),
         };
         int perSlice = rows * cols;
 
@@ -148,6 +150,9 @@ public static class DicomSeriesLoader
             StudyDate = first.TryGetSingleValue(DicomTag.StudyDate, out DateTime date) ? date : null,
             Source = "DICOM folder",
             SourcePath = sourceDirectory,
+            // The exact files of this series, for sending it on unchanged. Not set when the volume differs from them
+            // (images left out) or is stored as multi-frame objects: then the volume itself is exported instead.
+            SourceFiles = complete && !multiFrame ? slices.Select(s => s.Path).ToList() : null,
         };
         return new LoadedSeries(metadata, volume);
     }
@@ -202,19 +207,47 @@ public static class DicomSeriesLoader
         return result;
     }
 
-    /// <summary>Patient frame from the first (most inferior along the normal) slice's position and orientation.</summary>
-    private static PatientFrame FrameOf(DicomDataset first)
+    /// <summary>
+    /// Patient frame from the first (most inferior along the normal) slice's position and orientation. Enhanced
+    /// multi-frame objects keep these in their functional groups (the first frame's, or the shared ones).
+    /// </summary>
+    private static PatientFrame FrameOf(DicomDataset first, List<string> warnings)
     {
-        if (!first.TryGetValues<double>(DicomTag.ImagePositionPatient, out var pos) || pos.Length < 3)
+        double[]? pos = Values(first, DicomTag.ImagePositionPatient, DicomTag.PlanePositionSequence, 3);
+        double[]? o = Values(first, DicomTag.ImageOrientationPatient, DicomTag.PlaneOrientationSequence, 6);
+        if (pos is null)
+        {
+            warnings.Add("The scan has no patient position, so it is placed at the origin; organs found on a server may not line up.");
             return PatientFrame.Identity;
+        }
         var origin = new Point3(pos[0], pos[1], pos[2]);
-        if (!first.TryGetValues<double>(DicomTag.ImageOrientationPatient, out var o) || o.Length < 6)
+        if (o is null)
+        {
+            warnings.Add("The scan has no orientation, so axial orientation is assumed.");
             return PatientFrame.Identity with { Origin = origin };
+        }
 
         var row = new Point3(o[0], o[1], o[2]);
         var col = new Point3(o[3], o[4], o[5]);
         var normal = new Point3(row.Y * col.Z - row.Z * col.Y, row.Z * col.X - row.X * col.Z, row.X * col.Y - row.Y * col.X);
         return new PatientFrame(origin, row, col, normal);
+    }
+
+    /// <summary>
+    /// A tag's values from the dataset itself, else from the first frame's or the shared functional groups (enhanced
+    /// multi-frame objects), e.g. ImagePositionPatient inside PerFrameFunctionalGroupsSequence / PlanePositionSequence.
+    /// </summary>
+    private static double[]? Values(DicomDataset ds, DicomTag tag, DicomTag macro, int count)
+    {
+        if (ds.TryGetValues<double>(tag, out var direct) && direct.Length >= count) return direct;
+        foreach (var groups in new[] { DicomTag.PerFrameFunctionalGroupsSequence, DicomTag.SharedFunctionalGroupsSequence })
+        {
+            if (!ds.TryGetSequence(groups, out var seq) || seq.Items.Count == 0) continue;
+            if (seq.Items[0].TryGetSequence(macro, out var m) && m.Items.Count > 0 &&
+                m.Items[0].TryGetValues<double>(tag, out var v) && v.Length >= count)
+                return v;
+        }
+        return null;
     }
 
     /// <summary>Distance of the slice along its normal, so slices sort correctly for any acquisition plane.</summary>

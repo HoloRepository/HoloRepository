@@ -309,6 +309,7 @@ internal sealed class FakeServer : HttpMessageHandler
     public string? AuthHeader;
     public int StatusPolls;
     public bool FailJob;
+    public bool FailMe;
     public byte[] Nifti = [];
     public byte[] Mesh = [];
 
@@ -332,6 +333,7 @@ internal sealed class FakeServer : HttpMessageHandler
                     : Json(HttpStatusCode.OK, """{"access_token":"abc123","token_type":"bearer"}""");
             }
             case "me":
+                if (FailMe) return Json(HttpStatusCode.InternalServerError, "{}");
                 return Json(HttpStatusCode.OK, """{"id":"u1","username":"doctor"}""");
             case "new-job":
             {
@@ -353,7 +355,8 @@ internal sealed class FakeServer : HttpMessageHandler
                 return Json(HttpStatusCode.OK, """{"status":"done"}""");
             case "records":
                 return Json(HttpStatusCode.OK, _done
-                    ? """[{"id":"old","files":[]},{"id":"rec-1","files":[{"id":"f-dcm","file_type":"dicom"},{"id":"f-seg","file_type":"nifti_segmented"},{"id":"f-mesh","file_type":"mz3"}]}]"""
+                    // Results are filed under the job id; another job that finished at the same time is listed too.
+                    ? """[{"id":"old","files":[]},{"id":"job-1","files":[{"id":"f-dcm","file_type":"dicom"},{"id":"f-seg","file_type":"nifti_segmented"},{"id":"f-mesh","file_type":"mz3"}]},{"id":"job-2","files":[{"id":"f-other","file_type":"nifti_segmented"}]}]"""
                     : """[{"id":"old","files":[]}]""");
             case "files/f-seg":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
@@ -389,6 +392,11 @@ public class ApiClientTests
 
         api.SignOut();
         Assert.False(api.IsSignedIn);
+
+        // The token is accepted but reading the account fails: not signed in.
+        server.FailMe = true;
+        await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.SignInAsync("doctor", "password1"));
+        Assert.False(api.IsSignedIn);
     }
 
     [Fact]
@@ -409,6 +417,9 @@ public class ApiClientTests
     [InlineData("not json", HttpStatusCode.Unauthorized, "Your session has expired. Please sign in again.")]
     [InlineData("", HttpStatusCode.NotFound, "The server could not find that item.")]
     [InlineData("{}", HttpStatusCode.InternalServerError, "The server returned an error (500).")]
+    [InlineData("\"Bad Gateway\"", HttpStatusCode.BadGateway, "The server returned an error (502).")]
+    [InlineData("[1,2]", HttpStatusCode.BadGateway, "The server returned an error (502).")]
+    [InlineData("""{"detail":[{"msg":42},"oops",{"msg":"too short"}]}""", HttpStatusCode.UnprocessableEntity, "too short")]
     public void Describes_fastapi_errors(string body, HttpStatusCode status, string expected)
     {
         Assert.Equal(expected, HoloRepositoryApiClient.DescribeError(status, body));
@@ -501,7 +512,7 @@ public class RemoteSegmentationTests
     }
 
     [Fact]
-    public void Zips_existing_dicom_folder_or_writes_one()
+    public void Zips_only_the_loaded_series_or_writes_it_out()
     {
         using var work = new TempDir();
         var series = PhantomGenerator.CreateChestSeries(8, 8, 3);
@@ -509,13 +520,90 @@ public class RemoteSegmentationTests
         using (var archive = System.IO.Compression.ZipFile.OpenRead(zip))
             Assert.Equal(3, archive.Entries.Count);
 
+        // A folder with the chosen 3-slice series, a larger 5-slice series and an unrelated file: only the 3 slices go.
         using var source = new TempDir();
-        File.WriteAllText(System.IO.Path.Combine(source.Path, "a.dcm"), "x");
+        DicomSeriesWriter.Write(PhantomGenerator.CreateChestSeries(8, 8, 3), System.IO.Path.Combine(source.Path, "chosen"));
+        DicomSeriesWriter.Write(PhantomGenerator.CreateChestSeries(8, 8, 5), System.IO.Path.Combine(source.Path, "other"));
+        File.WriteAllText(System.IO.Path.Combine(source.Path, "notes.txt"), "another patient");
+        var chosen = DicomSeriesLoader.LoadDirectory(System.IO.Path.Combine(source.Path, "chosen")).Series;
+        Assert.Equal(3, chosen.Metadata.SourceFiles!.Count);
         using var work2 = new TempDir();
-        string zip2 = RemoteSegmentationService.PrepareZip(series with { Metadata = series.Metadata with { SourcePath = source.Path } },
-            work2.Path, CancellationToken.None);
-        using var archive2 = System.IO.Compression.ZipFile.OpenRead(zip2);
-        Assert.Equal("a.dcm", Assert.Single(archive2.Entries).Name);
+        string zip2 = RemoteSegmentationService.PrepareZip(chosen, work2.Path, CancellationToken.None);
+        using (var archive2 = System.IO.Compression.ZipFile.OpenRead(zip2))
+        {
+            Assert.Equal(3, archive2.Entries.Count);
+            Assert.All(archive2.Entries, e => Assert.EndsWith(".dcm", e.Name));
+        }
+
+        // Opening the parent folder loads the larger series; its upload holds its 5 files and nothing else.
+        var largest = DicomSeriesLoader.LoadDirectory(source.Path).Series;
+        using var work3 = new TempDir();
+        using var archive3 = System.IO.Compression.ZipFile.OpenRead(RemoteSegmentationService.PrepareZip(largest, work3.Path, CancellationToken.None));
+        Assert.Equal(5, archive3.Entries.Count);
+    }
+}
+
+public class ReviewRegressionTests
+{
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Meshing_inside_a_labels_box_matches_meshing_the_whole_volume(int step)
+    {
+        var v = new Volume(20, 18, 16, new VoxelSpacing(0.8, 0.9, 1.5));
+        var labels = new byte[v.Voxels.Length];
+        for (int z = 3; z < 11; z++)
+        for (int y = 5; y < 14; y++)
+        for (int x = 7; x < 17; x++)
+            labels[v.IndexOf(x, y, z)] = (byte)(x < 12 ? 1 : 2);
+
+        var all = LabelBounds.All(v, labels);
+        Assert.Equal(new LabelBounds(7, 5, 3, 11, 13, 10, 5 * 9 * 8), all[1]);
+        foreach (byte label in new byte[] { 1, 2 })
+        {
+            var whole = SurfaceExtractor.Extract(v, labels, label, LabelBounds.Of(v, labels, label), step);
+            var boxed = SurfaceExtractor.Extract(v, labels, label, all[label], step);
+            Assert.Equal(whole!.Vertices, boxed!.Vertices);
+            Assert.Equal(whole.Indices, boxed.Indices);
+        }
+        Assert.Null(SurfaceExtractor.Extract(v, labels, 3, all[3], step));
+        Assert.Equal([1, 2], SegmentationResult.DescribeLabels(v, labels).Select(s => (int)s.Label));
+    }
+
+    [Fact]
+    public void Enhanced_multi_frame_position_comes_from_its_functional_groups()
+    {
+        using var dir = new TempDir();
+        var ds = new FellowOakDicom.DicomDataset(FellowOakDicom.DicomTransferSyntax.ExplicitVRLittleEndian)
+        {
+            { FellowOakDicom.DicomTag.SOPClassUID, FellowOakDicom.DicomUID.EnhancedCTImageStorage },
+            { FellowOakDicom.DicomTag.SOPInstanceUID, FellowOakDicom.DicomUIDGenerator.GenerateDerivedFromUUID() },
+            { FellowOakDicom.DicomTag.SeriesInstanceUID, "1.2.3" },
+            { FellowOakDicom.DicomTag.Rows, (ushort)2 },
+            { FellowOakDicom.DicomTag.Columns, (ushort)2 },
+            { FellowOakDicom.DicomTag.SamplesPerPixel, (ushort)1 },
+            { FellowOakDicom.DicomTag.PhotometricInterpretation, "MONOCHROME2" },
+            { FellowOakDicom.DicomTag.BitsAllocated, (ushort)16 },
+            { FellowOakDicom.DicomTag.BitsStored, (ushort)16 },
+            { FellowOakDicom.DicomTag.HighBit, (ushort)15 },
+            { FellowOakDicom.DicomTag.PixelRepresentation, (ushort)1 },
+            { FellowOakDicom.DicomTag.NumberOfFrames, 2 },
+        };
+        var position = new FellowOakDicom.DicomDataset { { FellowOakDicom.DicomTag.ImagePositionPatient, new[] { "-120", "-100", "-600" } } };
+        var orientation = new FellowOakDicom.DicomDataset { { FellowOakDicom.DicomTag.ImageOrientationPatient, new[] { "1", "0", "0", "0", "1", "0" } } };
+        ds.Add(new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.PerFrameFunctionalGroupsSequence,
+            new FellowOakDicom.DicomDataset { new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.PlanePositionSequence, position) }));
+        ds.Add(new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.SharedFunctionalGroupsSequence,
+            new FellowOakDicom.DicomDataset { new FellowOakDicom.DicomSequence(FellowOakDicom.DicomTag.PlaneOrientationSequence, orientation) }));
+        var pixels = FellowOakDicom.Imaging.DicomPixelData.Create(ds, true);
+        for (int f = 0; f < 2; f++) pixels.AddFrame(new FellowOakDicom.IO.Buffer.MemoryByteBuffer(new byte[8]));
+        new FellowOakDicom.DicomFile(ds).Save(System.IO.Path.Combine(dir.Path, "enhanced.dcm"));
+
+        var result = DicomSeriesLoader.LoadDirectory(dir.Path);
+        Assert.Equal(new Point3(-120, -100, -600), result.Series.Volume.Frame.Origin);
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("no patient position"));
+        // Multi-frame objects are exported as the volume, not sent as they are.
+        Assert.Null(result.Series.Metadata.SourceFiles);
     }
 }
 
