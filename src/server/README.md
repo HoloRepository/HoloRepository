@@ -1,0 +1,93 @@
+# HoloRepository server
+
+FastAPI server that takes a DICOM (zipped) or NIfTI upload, segments it with a selected model, and returns downloadable results, including an `.mz3` mesh for viewing in NiiVue.
+
+## Setup
+
+Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automatically). Pick the command for your machine:
+
+| Machine | Command |
+|---|---|
+| Mac (Apple silicon, macOS 15+) | `uv sync` |
+| NVIDIA GPU (driver 580+) | `uv sync --extra cuda` |
+| Intel Arc GPU | `uv sync --extra xpu` |
+
+Always repeat the same extra, or uv swaps torch back to the CPU build.
+
+Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.3 GB of model files downloaded on first start (NV-Segment-CT and the TotalSegmentator add-ons).
+
+## Run
+
+```sh
+uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
+```
+
+Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). Finished jobs from earlier runs are listed there too.
+
+The server answers requests straight away and loads the model in the background: the log says `Ready in … s` when it can run jobs (about 10 s on an M4; the first start also downloads 1.3 GB of model files). Uploads sent meanwhile wait in the queue. If loading fails (e.g. no internet for the first download), the jobs waiting fail with the reason and the next upload tries again.
+
+Data (model files, logs, jobs) lives in `HOLO_DATA_DIR`, by default the per-user app-data folder (`~/Library/Application Support/HoloRepository` on macOS, `%LOCALAPPDATA%\HoloRepository` on Windows). The log is `logs/server.log` there.
+
+## Jobs
+
+`POST /new-job` reads and checks the CT before returning a job id, then segments it in the background, one job at a time:
+
+```sh
+curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver http://127.0.0.1:8000/new-job
+```
+
+- `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413`.
+- `addons` (optional, repeat for each): `kidney` (kidney cysts) and `liver` (liver vessels), TotalSegmentator models run after NV-Segment-CT. Skipped when the organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
+- Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request both add-ons.
+
+Each job writes to `jobs/<id>/` in the data folder:
+
+| File | Contents |
+|---|---|
+| `ct.nii` | the CT as read (Int16 HU, original grid) |
+| `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
+| `labels.json` | `{"<id>": {"name", "parent"}}` for every id present (`parent`: e.g. a kidney cyst's kidney) |
+| `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`); not written when there are no labels |
+| `run.json` | status, versions, model settings, add-on outcomes, time and memory per stage; on failure the error and traceback |
+
+Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.
+
+## Settings and limits
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HOLO_DATA_DIR` | per-user app-data folder | models, logs, jobs |
+| `HOLO_LOG_LEVEL` | `INFO` | `debug` for more detail |
+| `HOLO_MAX_VOXELS` | `200000000` | largest scan a job takes; larger uploads get `413` |
+
+The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
+
+## Tests
+
+Run them through `uv run`, which uses this folder's `.venv` whatever environment is activated.
+
+```sh
+uv run pytest            # fast tests
+uv run pytest -m slow    # slow tests only: use the real model files; the add-on ones also need HOLO_TEST_SCANS
+uv run python tools/smoke.py   # GPU check for this machine, writes smoke-report.json
+```
+
+The add-on slow tests run on two public CTs, kept out of the repo for size: set `HOLO_TEST_SCANS` to a folder holding `kits23_case_00082.nii.gz` (KiTS23) and `msd_hepatic_hepaticvessel_010.nii.gz` (MSD Task08). They're skipped without it.
+
+## Mesh textures
+
+The textured mesh style draws a colour, normal and surface (wetness, cavity, height) map per tissue from `src/holo/viewer_textures/`. They are procedural materials in `tools/bake_textures.py`; to change a look, edit its recipe and rebuild them all (or name tissues) with [Blender](https://www.blender.org/download/) 4.2+ on the `PATH` or in `$BLENDER`:
+
+```sh
+uv run python tools/make_textures.py --sheet textures.png   # about 30 s; the sheet previews every colour map
+```
+
+## API contract
+
+`API contract.md` and `openapi.json` are generated from the code. Don't edit them by hand: change the endpoints in `src/holo/main.py` or the models in `src/holo/models.py` (docstrings and `Field(description=...)` become the contract text), then regenerate:
+
+```sh
+uv run python scripts/generate_contract.py
+```
+
+`openapi.json` can be fed to an OpenAPI client generator to produce typed client code for each platform.

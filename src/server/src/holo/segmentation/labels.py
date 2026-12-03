@@ -1,0 +1,41 @@
+"""The shared label list (labels.json, from tools/make_labels.py): the same ids and names for every model."""
+
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import NamedTuple
+
+
+class Label(NamedTuple):
+    name: str
+    parent: int | None
+
+
+def _load() -> tuple[dict[int, Label], dict[str, int]]:
+    raw = json.loads((Path(__file__).parent / "labels.json").read_text(encoding="utf-8"))
+    by_id = {int(i): Label(entry["name"], entry["parent"]) for i, entry in raw.items()}
+    by_name = {label.name: i for i, label in by_id.items()}
+    if len(by_name) != len(by_id):
+        raise ValueError("labels.json has duplicate names")
+    return by_id, by_name
+
+
+BY_ID, BY_NAME = _load()
+
+
+def id_of(name: str) -> int:
+    if name not in BY_NAME:
+        raise KeyError(f"Unknown label name '{name}'")
+    return BY_NAME[name]
+
+
+def name_of(label_id: int) -> str:
+    if label_id not in BY_ID:
+        raise KeyError(f"Unknown label id {label_id}")
+    return BY_ID[label_id].name
+
+
+def table_for(ids: Iterable[int]) -> dict[str, dict[str, str | int | None]]:
+    """The job's labels.json for meshing: {"<id>": {"name", "parent"}} for the given ids, background skipped."""
+    present = sorted({int(i) for i in ids} - {0})
+    return {str(i): {"name": name_of(i), "parent": BY_ID[i].parent} for i in present}

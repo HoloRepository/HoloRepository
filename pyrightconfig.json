@@ -1,0 +1,8 @@
+{
+  "venvPath": "src/server",
+  "venv": ".venv",
+  "pythonVersion": "3.14",
+  "typeCheckingMode": "standard",
+  "include": ["src/server"],
+  "exclude": ["**/.venv", "**/__pycache__", "**/.pytest_cache", "**/.ruff_cache"]
+}
