@@ -39,6 +39,11 @@ class CTGeometry(BaseModel):
     spacing: tuple[float, ...]
 
 
+class HeightCheck(BaseModel):
+    skipped: str | None = None  # why the scan had no height scale
+    dropped_ml: dict[str, float] = Field(default_factory=dict)  # per structure, on the CT grid
+
+
 class RunRecord(BaseModel):
     job: str
     started: str | None = None
@@ -48,6 +53,7 @@ class RunRecord(BaseModel):
     versions: dict[str, Any] | None = None
     addons: AddonOutcome | None = None
     engine: dict[str, Any] | None = None
+    height_check: HeightCheck | None = None
     status: Status = Status.error
     error: str | None = None
     traceback: str | None = None
