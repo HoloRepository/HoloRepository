@@ -606,6 +606,31 @@ public class RemoteSegmentationTests
     }
 
     [Fact]
+    public async Task Gives_up_on_a_running_job_that_hangs()
+    {
+        var (server, series) = Setup();
+        // Queued for 10 min, then running with 5 min left, then stuck: the server's estimate bottoms out at 1 s.
+        server.JobStatus = poll => poll switch
+        {
+            1 => """{"status":"in_queue","queue_position":1,"eta_seconds":900}""",
+            2 => """{"status":"in_queue","queue_position":1,"eta_seconds":600}""",
+            3 => """{"status":"in_progress","eta_seconds":300}""",
+            _ => """{"status":"in_progress","eta_seconds":1}""",
+        };
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var clock = new FakeClock();
+        var service = new RemoteSegmentationService(api, clock.Delay)
+        {
+            PollInterval = TimeSpan.FromMinutes(5), Timeout = TimeSpan.FromMinutes(10), Clock = clock.Now,
+        };
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
+        // Running at 10 min with 5 min left: expected done at 15 min, so it gives up after 25 min (the poll at 30).
+        Assert.Equal(7, server.StatusPolls);
+    }
+
+    [Fact]
     public async Task Gives_up_after_the_timeout_without_an_estimate()
     {
         var (server, series) = Setup();

@@ -24,7 +24,8 @@ public sealed class RemoteSegmentationService : ISegmentationService
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// How long to wait for a job beyond the server's latest estimate (or, with no estimate, at all) before giving up.
+    /// How long to wait for a job beyond the time the server expects it to be done (or, with no estimate, at all)
+    /// before giving up.
     /// </summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(30);
 
@@ -141,14 +142,17 @@ public sealed class RemoteSegmentationService : ISegmentationService
     };
 
     /// <summary>
-    /// Polls the job until it is done. Gives up (<see cref="TimeoutException"/>) after <see cref="Timeout"/> beyond the
-    /// server's latest estimate, so a long queue the server can account for does not time out; the job then still runs
-    /// on the server.
+    /// Polls the job until it is done. Gives up (<see cref="TimeoutException"/>) <see cref="Timeout"/> after the time
+    /// the server expects the job to be done. While queued that time follows the server's latest estimate, since the
+    /// queue really can grow; once the job runs it is fixed by the first running estimate, because a running job's
+    /// estimate only counts down (to 1 s, never 0) and would otherwise keep a job that has hung waiting for ever.
+    /// The job still runs on the server after a timeout.
     /// </summary>
     private async Task WaitForJobAsync(string jobId, DateTimeOffset? estimatedSince, IProgress<SegmentationProgress>? progress,
         CancellationToken cancellationToken)
     {
         var deadline = Clock() + Timeout;
+        bool runningDeadline = false;
         var bar = new JobProgress(estimatedSince);
         while (true)
         {
@@ -174,8 +178,19 @@ public sealed class RemoteSegmentationService : ISegmentationService
                     break;
             }
 
-            if (status.EtaSeconds is int eta && now + TimeSpan.FromSeconds(eta) + Timeout > deadline)
-                deadline = now + TimeSpan.FromSeconds(eta) + Timeout;
+            if (status.EtaSeconds is int eta)
+            {
+                var expected = now + TimeSpan.FromSeconds(eta) + Timeout;
+                if (status.Status == ApiJobState.InQueue)
+                {
+                    if (expected > deadline) deadline = expected;
+                }
+                else if (!runningDeadline)
+                {
+                    deadline = expected;
+                    runningDeadline = true;
+                }
+            }
             if (now > deadline)
                 throw new TimeoutException("The server is taking longer than expected.");
             await _delay(PollInterval, cancellationToken).ConfigureAwait(false);
