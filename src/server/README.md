@@ -76,6 +76,14 @@ uv run python tools/smoke.py   # GPU check for this machine, writes smoke-report
 
 The add-on slow tests run on two public CTs, kept out of the repo for size: set `HOLO_TEST_SCANS` to a folder holding `kits23_case_00082.nii.gz` (KiTS23) and `msd_hepatic_hepaticvessel_010.nii.gz` (MSD Task08). They're skipped without it.
 
+## Label clean-up
+
+Before saving, `src/holo/segmentation/postprocess.py` drops stray pieces of single-piece organs, then pieces lying more than 2 vertebrae above or below where their structure belongs (e.g. "skull" on a hand by the thigh). Heights are measured from the scan's own vertebrae, and the check is skipped when fewer than 3 are visible. The ranges in `heights.json` are learned from whole-body reference labels; to rebuild them, point the tool at a folder whose `library.json` declares them (the TotalSegmentator test split):
+
+```sh
+uv run python tools/learn_heights.py <folder> --workers 8
+```
+
 ## Mesh textures
 
 The textured mesh style draws a colour, normal and surface (wetness, cavity, height) map per tissue from `src/holo/viewer_textures/`. They are procedural materials in `tools/bake_textures.py`; to change a look, edit its recipe and rebuild them all (or name tissues) with [Blender](https://www.blender.org/download/) 4.2+ on the `PATH` or in `$BLENDER`:

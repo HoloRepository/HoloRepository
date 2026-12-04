@@ -28,7 +28,7 @@ from holo.processing.occlusion import Occlusion
 from holo.segmentation import labels
 from holo.segmentation.addons import ADDONS, AddOn
 from holo.segmentation.engines import ENGINES, Engine
-from holo.segmentation.postprocess import remove_stray_pieces
+from holo.segmentation.postprocess import remove_out_of_place_pieces, remove_stray_pieces
 from holo.timing import StageTimer
 
 log = logging.getLogger(__name__)
@@ -101,8 +101,9 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         model_grid = _finer(segmentation.model_grid, label_map)
         with timer("post-processing"):
             from_addons = _written_by_addons(segmentation.labels, label_map)
-            label_map = remove_stray_pieces(label_map)
-            model_grid = remove_stray_pieces(model_grid) if model_grid is not None else None
+            label_map = remove_out_of_place_pieces(remove_stray_pieces(label_map))
+            if model_grid is not None:
+                model_grid = remove_out_of_place_pieces(remove_stray_pieces(model_grid))
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
