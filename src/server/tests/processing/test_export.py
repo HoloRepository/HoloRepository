@@ -1,4 +1,5 @@
 import gzip
+import json
 import struct
 from pathlib import Path
 
@@ -34,7 +35,9 @@ def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_worl
     affine = np.diag([2.0, 1.0, 0.5, 1.0])
     affine[:3, 3] = [-30, 10, 0]
 
-    written = export_mesh_variants(mesh_labels(array, affine), tmp_path)
+    meshes = mesh_labels(array, affine)
+    meshes = {BLADDER: meshes[BLADDER], LIVER: meshes[LIVER]}
+    written = export_mesh_variants(meshes, tmp_path)
 
     assert list(written) == [MeshStyle.coloured, MeshStyle.textured]
     faces, vertices, rgba = read_mz3(written[MeshStyle.coloured])
@@ -44,6 +47,23 @@ def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_worl
     # the bladder block spans voxels 15..24 (± the half-voxel surface) along x: (14.5 .. 24.5) * 2 mm - 30
     is_bladder = (rgba[:, :3] == bladder_colour).all(axis=1)
     assert np.allclose([vertices[is_bladder, 0].min(), vertices[is_bladder, 0].max()], [-1, 19], atol=1)
+
+    parts = json.loads((tmp_path / "mesh-parts.json").read_text(encoding="utf-8"))
+    first_vertex = first_face = 0
+    for part, (label, mesh) in zip(parts, meshes.items(), strict=True):
+        assert part == {
+            "label": label,
+            "first_vertex": first_vertex,
+            "vertex_count": len(mesh.vertices),
+            "first_face": first_face,
+            "face_count": len(mesh.faces),
+        }
+        next_vertex = first_vertex + len(mesh.vertices)
+        next_face = first_face + len(mesh.faces)
+        np.testing.assert_allclose(vertices[first_vertex:next_vertex], mesh.vertices)
+        np.testing.assert_array_equal(faces[first_face:next_face], mesh.faces + first_vertex)
+        first_vertex, first_face = next_vertex, next_face
+    assert (first_vertex, first_face) == (len(vertices), len(faces))
 
     # Textured: the same mesh (a viewer switches styles without the camera moving), each vertex carrying its tissue's
     # texture layer in green and its light in red (full, or darker in creases).
