@@ -48,7 +48,7 @@ Each job writes to `jobs/<id>/` in the data folder:
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
 | `labels.json` | `{"<id>": {"name", "parent"}}` for every id present (`parent`: e.g. a kidney cyst's kidney) |
 | `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`); not written when there are no labels |
-| `run.json` | status, versions, model settings, add-on outcomes, time and memory per stage; on failure the error and traceback |
+| `run.json` | status, versions, model settings, add-on outcomes, label clean-up, time and memory per stage; on failure the error and traceback |
 
 Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.
 
@@ -78,7 +78,7 @@ The add-on slow tests run on two public CTs, kept out of the repo for size: set 
 
 ## Label clean-up
 
-Before saving, `src/holo/segmentation/postprocess.py` drops stray pieces of single-piece organs, then pieces lying more than 2 vertebrae above or below where their structure belongs (e.g. "skull" on a hand by the thigh). Heights are measured from the scan's own vertebrae, and the check is skipped when fewer than 3 are visible. The ranges in `heights.json` are learned from whole-body reference labels; to rebuild them, point the tool at a folder whose `library.json` declares them (the TotalSegmentator test split):
+Before saving, `src/holo/segmentation/postprocess.py` drops pieces lying more than 2 vertebrae above or below where their structure belongs (6 for a structure's largest piece, so a real organ out of place stays), e.g. "skull" on a hand by the thigh; then stray pieces of single-piece organs. Heights are measured from the scan's own vertebrae, once per job, so the slices and the mesh agree; the check is skipped when fewer than 3 vertebrae are visible or they are out of order. `run.json` records what was dropped (`height_check`). The ranges in `heights.json` are learned from whole-body reference labels; the humeri and scapulae are left out (they move with the arms) and the femurs' lower end is open. To rebuild them, point the tool at a folder whose `library.json` declares them (the TotalSegmentator test split):
 
 ```sh
 uv run python tools/learn_heights.py <folder> --workers 8

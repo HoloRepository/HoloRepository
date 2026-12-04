@@ -1,5 +1,5 @@
-"""Clean-up of the final label map: stray pieces removed from organs that should be one piece (the prototype's rule),
-then pieces far above or below where their structure lies (heights.json, from tools/learn_heights.py)."""
+"""Clean-up of the final label map: pieces far above or below where their structure lies (heights.json, from
+tools/learn_heights.py), then stray pieces of organs that should be one piece (the prototype's rule)."""
 
 import itertools
 import json
@@ -47,24 +47,29 @@ def remove_stray_pieces(label_map: sitk.Image) -> sitk.Image:
     return cleaned
 
 
-# Heights are measured in vertebra levels from the label map's own vertebrae (C1 = 0 … T1 = 7 … L1 = 19 … S1 = 24), so
-# one table fits every body size. Learned per structure from reference labels inside the trunk (arms and hands left
-# out: the references label some hand bones as skull); see tools/learn_heights.py.
+# Heights are measured in vertebra levels from the scan's own vertebrae (C1 = 0 … T1 = 7 … L1 = 19 … S1 = 24), so one
+# table fits every body size. Learned per structure from reference labels inside the trunk (arms and hands left out:
+# the references label some hand bones as skull); see tools/learn_heights.py.
 _VERTEBRAE = [f"C{i}" for i in range(1, 8)] + [f"T{i}" for i in range(1, 13)] + [f"L{i}" for i in range(1, 6)] + ["S1"]
 SPINE = tuple(labels.id_of(f"vertebrae {name}") for name in _VERTEBRAE)
-MIN_VERTEBRA_ML = 0.7  # smaller: a fragment, not a vertebra to measure from
+MIN_VERTEBRA_ML = 0.7  # a vertebra's largest piece, smaller: a fragment, not a vertebra to measure from
 MIN_VERTEBRAE = 3
-MARGIN_LEVELS = 2  # a piece is dropped when it lies wholly more than this outside its structure's range
+# A piece is dropped when it lies wholly more than this outside its structure's range. The structure's largest piece
+# gets more room: a real organ out of place (a transplanted kidney) is a few levels out, the mistakes seen were 9+.
+MARGIN_LEVELS = 2
+MARGIN_LARGEST = 6
 HEIGHTS_FILE = Path(__file__).parent / "heights.json"
 
 
 def _load_heights() -> dict[int, tuple[float, float]]:
+    """{id: (top, bottom level)}; a null bound in the file is open."""
     raw = json.loads(HEIGHTS_FILE.read_text(encoding="utf-8"))
     heights = {}
     for i, entry in raw.items():
         if labels.name_of(int(i)) != entry["name"]:
             raise ValueError(f"heights.json: id {i} is '{labels.name_of(int(i))}', not '{entry['name']}'")
-        heights[int(i)] = (entry["levels"][0], entry["levels"][1])
+        low, high = entry["levels"]
+        heights[int(i)] = (-np.inf if low is None else low, np.inf if high is None else high)
     return heights
 
 
@@ -85,50 +90,54 @@ def height_axes(image: sitk.Image) -> tuple[np.ndarray, float]:
     return per_step[::-1], float(image.GetOrigin()[2])
 
 
-def spine_scale(array: np.ndarray, image: sitk.Image) -> SpineScale | None:
-    """The height scale from the vertebrae in `array` (numpy order, `image`'s geometry); None with fewer than
-    MIN_VERTEBRAE whole ones, or when they aren't in order from top to bottom."""
-    axes, offset = height_axes(image)
-    min_voxels = MIN_VERTEBRA_ML * 1000 / np.prod(image.GetSpacing())
+def spine_scale(label_map: sitk.Image) -> SpineScale | str:
+    """The height scale from the label map's vertebrae, each measured from its largest piece; or why there is none.
+    Heights are in mm, so the scale fits any grid of the same scan."""
+    array = sitk.GetArrayViewFromImage(label_map)
+    axes, offset = height_axes(label_map)
+    min_voxels = MIN_VERTEBRA_ML * 1000 / np.prod(label_map.GetSpacing())
     boxes = ndimage.find_objects(array, max_label=max(SPINE))
     points = []
     for level, vertebra in enumerate(SPINE):
         box = boxes[vertebra - 1]
         if box is None:
             continue
-        mask = array[box] == vertebra
-        if mask.sum() < min_voxels:
+        pieces, _ = cast(tuple[np.ndarray, int], ndimage.label(array[box] == vertebra, structure=CONNECTIVITY))
+        sizes = np.bincount(pieces.ravel())
+        sizes[0] = 0
+        if sizes.max() < min_voxels:
             continue
-        centre = np.array(ndimage.center_of_mass(mask)) + [s.start for s in box]
+        centre = np.array(ndimage.center_of_mass(pieces == sizes.argmax())) + [s.start for s in box]
         points.append((float(axes @ centre + offset), level))
     if len(points) < MIN_VERTEBRAE:
-        return None
+        return f"{len(points)} vertebrae to measure from, fewer than {MIN_VERTEBRAE}"
     points.sort()
     heights, levels = (np.array(column, float) for column in zip(*points, strict=True))
-    if not np.all(np.diff(levels) < 0):  # higher up, lower level: anything else is a mislabelled spine
-        return None
+    if not (np.all(np.diff(heights) > 0) and np.all(np.diff(levels) < 0)):  # higher up, lower level
+        return "vertebrae out of order (mislabelled spine)"
     return SpineScale(heights, levels)
 
 
 def to_level(scale: SpineScale, heights: np.ndarray) -> np.ndarray:
-    """Levels at these heights: linear between vertebra centres, extended past the ends with the end segments' slopes."""
+    """Levels at these heights: linear between vertebra centres, extended past the ends with the end segments' mm per
+    level, kept within half and twice the median segment's (two vertebrae close together, e.g. a bent neck, would
+    otherwise make every level past them huge)."""
     h, lv = scale.heights, scale.levels
     heights = np.asarray(heights, float)
-    below = lv[0] + (heights - h[0]) * (lv[1] - lv[0]) / (h[1] - h[0])
-    above = lv[-1] + (heights - h[-1]) * (lv[-1] - lv[-2]) / (h[-1] - h[-2])
+    mm = np.diff(h) / -np.diff(lv)
+    bottom, top = np.clip(mm[[0, -1]], np.median(mm) / 2, np.median(mm) * 2)
+    below = lv[0] + (h[0] - heights) / bottom
+    above = lv[-1] - (heights - h[-1]) / top
     return np.where(heights < h[0], below, np.where(heights > h[-1], above, np.interp(heights, h, lv)))
 
 
-def remove_out_of_place_pieces(label_map: sitk.Image) -> sitk.Image:
-    """The label map with pieces lying wholly more than MARGIN_LEVELS outside their structure's height range set to
-    background; unchanged when the scan has no height scale (too few vertebrae). Same geometry."""
+def remove_out_of_place_pieces(label_map: sitk.Image, scale: SpineScale) -> tuple[sitk.Image, dict[str, float]]:
+    """The label map with pieces lying wholly outside their structure's height range (plus the margin) set to
+    background, same geometry; and the mL dropped per structure."""
     array = sitk.GetArrayFromImage(label_map)
-    scale = spine_scale(array, label_map)
-    if scale is None:
-        log.info("Height check skipped: fewer than %d vertebrae to measure from", MIN_VERTEBRAE)
-        return label_map
     axes, offset = height_axes(label_map)
-    dropped: dict[str, int] = {}
+    voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000
+    dropped: dict[str, float] = {}
     for index, box in enumerate(ndimage.find_objects(array)):
         label_id = index + 1
         if box is None or label_id not in HEIGHTS:
@@ -136,17 +145,20 @@ def remove_out_of_place_pieces(label_map: sitk.Image) -> sitk.Image:
         low, high = HEIGHTS[label_id]
         region = array[box]
         pieces, count = cast(tuple[np.ndarray, int], ndimage.label(region == label_id, structure=CONNECTIVITY))
+        sizes = np.bincount(pieces.ravel())
+        sizes[0] = 0
         out = np.zeros(count + 1, bool)
         for piece, piece_box in enumerate(ndimage.find_objects(pieces), start=1):
+            margin = MARGIN_LARGEST if piece == sizes.argmax() else MARGIN_LEVELS
             # the piece's box corners (voxel centres) bound its height: exact when the grid isn't tilted
             ends = [(s.start + b.start, s.start + b.stop - 1) for s, b in zip(box, piece_box, strict=True)]
             levels = to_level(scale, np.array(list(itertools.product(*ends)), float) @ axes + offset)
-            out[piece] = levels.max() < low - MARGIN_LEVELS or levels.min() > high + MARGIN_LEVELS
+            out[piece] = levels.max() < low - margin or levels.min() > high + margin
         if out.any():
             region[out[pieces]] = 0
-            dropped[labels.name_of(label_id)] = int(out.sum())
+            dropped[labels.name_of(label_id)] = round(float(sizes[out].sum()) * voxel_ml, 2)
     if dropped:
-        log.info("Height check: pieces dropped %s", dropped)
+        log.info("Height check: mL dropped %s", dropped)
     cleaned = sitk.GetImageFromArray(array)
     cleaned.CopyInformation(label_map)
-    return cleaned
+    return cleaned, dropped

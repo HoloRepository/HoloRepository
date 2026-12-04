@@ -7,7 +7,8 @@ Run from src/server: uv run python tools/learn_heights.py <folder> [--workers N]
 levels from the reference vertebrae, and per structure the 1st-99th percentile of the levels of its voxels inside
 the trunk (the body part holding the spine, eroded 3 mm so arms resting on it come apart: references label some hand
 bones as skull). A structure's range spans its scans, less the few cut off from the rest (`_edge`); structures in
-fewer than MIN_SCANS scans are left out.
+fewer than MIN_SCANS scans are left out, as are the bones that move with the arms (LEFT_OUT); the femurs' lower end is
+left open (OPEN_BELOW).
 """
 
 import argparse
@@ -31,6 +32,8 @@ MIN_VOXELS = 20  # per structure and scan, inside the trunk
 MIN_SCANS = 3
 OUTLIER_SHARE = 0.1  # of a structure's scans, at most
 OUTLIER_GAP = 3.0  # levels
+LEFT_OUT = {labels.id_of(n) for n in ("left humerus", "right humerus", "left scapula", "right scapula")}  # raised arms
+OPEN_BELOW = {labels.id_of(n) for n in ("left femur", "right femur")}  # the references rarely reach the knee
 
 
 def matches(name: str, patterns: list[str]) -> bool:
@@ -83,8 +86,10 @@ def one_scan(job: tuple[Path, dict]) -> dict[int, tuple[float, float]]:
     grid.SetDirection(ct.GetDirection())
     hu = sitk.GetArrayFromImage(sitk.Resample(ct, grid, sitk.Transform(), sitk.sitkLinear, -1024, sitk.sitkInt16))
     ours = references(ct_path, spec, grid)
-    scale = spine_scale(ours, grid)
-    if scale is None:
+    labelled = sitk.GetImageFromArray(ours)
+    labelled.CopyInformation(grid)
+    scale = spine_scale(labelled)
+    if isinstance(scale, str):
         return {}
     inside = trunk(hu, np.isin(ours, SPINE))
     axes, offset = height_axes(grid)
@@ -119,9 +124,12 @@ def main() -> None:
             for label_id, pair in scan.items():
                 ranges.setdefault(label_id, []).append(pair)
     table = {
-        str(i): {"name": labels.name_of(i), "levels": [-_edge([-p[0] for p in v]), _edge([p[1] for p in v])]}
+        str(i): {
+            "name": labels.name_of(i),
+            "levels": [-_edge([-p[0] for p in v]), None if i in OPEN_BELOW else _edge([p[1] for p in v])],
+        }
         for i, v in sorted(ranges.items())
-        if len(v) >= MIN_SCANS
+        if len(v) >= MIN_SCANS and i not in LEFT_OUT
     }
     lines = ",\n".join(f"  {json.dumps(i)}: {json.dumps(entry)}" for i, entry in table.items())
     HEIGHTS_FILE.write_text("{\n" + lines + "\n}\n", encoding="utf-8")  # one structure per line
