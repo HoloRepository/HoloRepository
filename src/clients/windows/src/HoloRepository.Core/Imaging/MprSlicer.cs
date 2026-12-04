@@ -23,7 +23,7 @@ public sealed record SliceImage(
 
 /// <summary>
 /// Multi-planar reconstruction (MPR). Coronal and sagittal slices are displayed with the head at the top.
-/// Also converts between slice pixel coordinates and patient-space millimetres.
+/// Also converts slice pixel coordinates to patient-space millimetres.
 /// </summary>
 public static class MprSlicer
 {
@@ -118,29 +118,4 @@ public static class MprSlicer
             _ => throw new ArgumentOutOfRangeException(nameof(plane)),
         };
     }
-
-    /// <summary>Projects a patient-space point onto a plane, returning pixel coordinates and the slice containing it.</summary>
-    public static (double Col, double Row, int Index) PointToSlice(Volume v, SlicePlane plane, Point3 p)
-    {
-        var s = v.Spacing;
-        return plane switch
-        {
-            SlicePlane.Axial => (p.X / s.X, p.Y / s.Y, ClampIndex((int)Math.Floor(p.Z / s.Z), v.Depth)),
-            SlicePlane.Coronal => (p.X / s.X, (v.PhysicalDepth - p.Z) / s.Z, ClampIndex((int)Math.Floor(p.Y / s.Y), v.Height)),
-            SlicePlane.Sagittal => (p.Y / s.Y, (v.PhysicalDepth - p.Z) / s.Z, ClampIndex((int)Math.Floor(p.X / s.X), v.Width)),
-            _ => throw new ArgumentOutOfRangeException(nameof(plane)),
-        };
-    }
-
-    /// <summary>
-    /// Given a click on one plane, returns the slice indices the other two planes should jump to (crosshair sync).
-    /// </summary>
-    public static IReadOnlyDictionary<SlicePlane, int> CrosshairIndices(Volume v, Point3 p) => new Dictionary<SlicePlane, int>
-    {
-        [SlicePlane.Axial] = PointToSlice(v, SlicePlane.Axial, p).Index,
-        [SlicePlane.Coronal] = PointToSlice(v, SlicePlane.Coronal, p).Index,
-        [SlicePlane.Sagittal] = PointToSlice(v, SlicePlane.Sagittal, p).Index,
-    };
-
-    private static int ClampIndex(int i, int count) => Math.Clamp(i, 0, count - 1);
 }

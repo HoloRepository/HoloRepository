@@ -15,7 +15,6 @@
               PointerWheelChanged="Surface_PointerWheelChanged"
               DoubleTapped="Surface_DoubleTapped">
             <Image x:Name="RenderImage" Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center" />
-            <Canvas x:Name="Overlay" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
         </Grid>
 
         <!-- GPU 3D view (NiiVue in WebView2); shown instead of the CPU render when chosen. -->

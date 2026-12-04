@@ -241,6 +241,53 @@ def test_work_is_the_windows_inference_runs_when_nothing_is_cropped(size, spacin
     assert NVSegmentCT().work(ct) == sum(len(row.windows) for row in plan_rows((x, y, z))) > 1
 
 
+class Tight(Fake):
+    """Runs out of memory on any pass of more than `fits` windows; records each pass's size."""
+
+    def __init__(self, fits):
+        super().__init__()
+        self.fits, self.passes = fits, []
+
+    def forward(self, x, patch_coords, class_vector=None, transpose=True):
+        self.passes.append(len(x))
+        if len(x) > self.fits:
+            raise torch.OutOfMemoryError("XPU out of memory. Tried to allocate 768.00 MiB.")
+        return super().forward(x, patch_coords, class_vector, transpose)
+
+
+def test_out_of_memory_runs_fewer_windows_per_pass(small, monkeypatch):
+    """The driver's free memory can promise more than it gives (Intel Arc): the same windows run again, fewer at a
+    time, with the same result, and the smaller pass is kept for the rest of the job."""
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 4)
+    image = torch.rand(1, 1, 33, 17, 45)
+    padded, padding = pad(image)
+    rows = plan_rows(tuple(padded.shape[2:]))
+    model = Tight(fits=1)
+    slabs = list(stream(cast(VISTA3D, model), padded, padding, rows, CPU, None, StageTimer()))
+
+    expected = list(stream(cast(VISTA3D, Fake()), padded, padding, rows, CPU, None, StageTimer()))
+    assert torch.allclose(torch.cat([s.scores for s in slabs], -1), torch.cat([s.scores for s in expected], -1))
+    assert model.passes[:3] == [4, 2, 1] and set(model.passes[3:]) == {1}
+
+
+def test_out_of_memory_halves_rounding_up(small, monkeypatch):
+    """3 windows that don't fit become 2, not 1: the job runs no slower than it has to."""
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 3)
+    padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
+    rows = plan_rows(tuple(padded.shape[2:]))
+    model = Tight(fits=2)
+    list(stream(cast(VISTA3D, model), padded, padding, rows, CPU, None, StageTimer()))
+    assert model.passes[:2] == [3, 2] and max(model.passes[1:]) == 2
+
+
+def test_out_of_memory_on_one_window_fails_the_job(small, monkeypatch):
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 2)
+    padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
+    rows = plan_rows(tuple(padded.shape[2:]))
+    with pytest.raises(torch.OutOfMemoryError):
+        list(stream(cast(VISTA3D, Tight(fits=0)), padded, padding, rows, CPU, None, StageTimer()))
+
+
 def test_cache_emptied_before_planning(small, monkeypatch):
     """The plan reads the driver's free memory, which counts PyTorch's cache as used: the cache goes first."""
     order = []

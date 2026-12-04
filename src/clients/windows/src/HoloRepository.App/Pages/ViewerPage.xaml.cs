@@ -1,8 +1,6 @@
-using System.Collections.ObjectModel;
 using HoloRepository.App.Controls;
 using HoloRepository.App.Services;
 using HoloRepository.Core.Imaging;
-using HoloRepository.Core.Markup;
 using HoloRepository.Core.Segmentation;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -13,26 +11,6 @@ using Microsoft.UI.Xaml.Navigation;
 using Windows.UI;
 
 namespace HoloRepository.App.Pages;
-
-/// <summary>Row shown in the markup list.</summary>
-public sealed class AnnotationRow(Annotation annotation)
-{
-    private static readonly SolidColorBrush LocalBrush = new(Color.FromArgb(255, 79, 209, 217));
-    private static readonly SolidColorBrush RemoteBrush = new(Color.FromArgb(255, 255, 170, 60));
-
-    public Annotation Annotation { get; } = annotation;
-    public string Id => Annotation.Id.ToString();
-    public string Title => Annotation.Summary;
-    public string Detail => $"{KindName(Annotation.Kind)} · {Annotation.Author} · {Annotation.CreatedAt.ToLocalTime():HH:mm}";
-    public SolidColorBrush Brush => Annotation.IsRemote ? RemoteBrush : LocalBrush;
-
-    public static string KindName(AnnotationKind kind) => kind switch
-    {
-        AnnotationKind.Caliper => "Measurement",
-        AnnotationKind.Callout => "Note",
-        _ => "Pin",
-    };
-}
 
 /// <summary>Row shown in the organs list.</summary>
 public sealed class StructureRow(SegmentedStructure structure, bool visible)
@@ -45,19 +23,10 @@ public sealed class StructureRow(SegmentedStructure structure, bool visible)
 }
 
 /// <summary>
-/// Multi-planar + 3D workspace. Each instance (main window or a pop-out window) keeps its own camera,
-/// while markup is shared through the annotation store and the consultation hub.
+/// Multi-planar + 3D workspace. Each instance (main window or a pop-out window) keeps its own camera.
 /// </summary>
 public sealed partial class ViewerPage : Page
 {
-    private enum Tool
-    {
-        Navigate,
-        Pin,
-        Measure,
-        Callout,
-    }
-
     private static readonly (string Name, WindowLevel Window, RenderMode Mode)[] RenderModes =
     [
         ("Volume", new WindowLevel(300, 1000), RenderMode.Composite),
@@ -69,20 +38,15 @@ public sealed partial class ViewerPage : Page
     private readonly Dictionary<SlicePlane, SliceViewport> _views;
     private readonly Dictionary<SlicePlane, int> _index = new();
     private readonly Dictionary<SlicePlane, int> _requestVersion = new();
-    private readonly ObservableCollection<AnnotationRow> _rows = new();
     private readonly HashSet<byte> _hiddenStructures = new();
     private readonly Dictionary<FrameworkElement, (int Row, int Column)> _homeCells;
 
     private string? _seriesId;
     private Volume? _geometry;
     private WindowLevel _window = WindowLevel.Lung;
-    private Tool _tool = Tool.Navigate;
     private int _renderMode;
     private double _yaw = 25, _pitch = 12, _zoom = 1.35;
-    private Point3? _crosshair;
-    private (SlicePlane Plane, Point3 Start, Point3 End)? _caliperDraft;
-    private bool _rendering, _renderAgain, _subscribed, _suppressPresetEvent;
-    private DateTime _lastViewportPublish = DateTime.MinValue;
+    private bool _rendering, _renderAgain, _subscribed;
     private CancellationTokenSource? _segmentCts;
     private FrameworkElement? _fullScreenView;
     private WindowLevel? _defaultWindow;
@@ -113,10 +77,7 @@ public sealed partial class ViewerPage : Page
         {
             var p = plane;
             view.SliceScrolled += (_, delta) => Scroll(p, delta);
-            view.WindowDragged += (_, d) => SetWindow(_window.Adjust(d.DeltaWidth, d.DeltaCentre), fromPreset: false);
-            view.ImagePressed += (_, e) => OnPointer(p, 0, e.Col, e.Row);
-            view.ImageDragged += (_, e) => OnPointer(p, 1, e.Col, e.Row);
-            view.ImageReleased += (_, e) => OnPointer(p, 2, e.Col, e.Row);
+            view.WindowDragged += (_, d) => SetWindow(_window.Adjust(d.DeltaWidth, d.DeltaCentre));
             view.FullScreenRequested += (_, _) => ToggleFullScreen(view);
         }
 
@@ -135,23 +96,16 @@ public sealed partial class ViewerPage : Page
         };
         VolumeView.FullScreenRequested += (_, _) => ToggleFullScreen(VolumeView);
 
-        foreach (var (name, _) in WindowLevel.Presets) PresetBox.Items.Add(name);
-        _suppressPresetEvent = true;
-        PresetBox.SelectedIndex = 0;
         // NiiVue renders on the GPU and keeps rotation smooth even with dozens of organ surfaces; the built-in
         // renderer is used if it cannot start on this computer.
         _renderMode = NiiVueMode;
         RenderBox.SelectedIndex = NiiVueMode;
-        _suppressPresetEvent = false;
 
-        AnnotationList.ItemsSource = _rows;
         ApplyTechnicalDetails();
         Loaded += OnLoaded;
     }
 
     private bool Technical => _services.ShowTechnicalDetails;
-
-    private bool OrgansVisible => OrgansToggle.IsChecked == true;
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -166,29 +120,21 @@ public sealed partial class ViewerPage : Page
         if (_fullScreenView is not null) ExitFullScreen();
     }
 
-    // The page is cached while other pages are shown, so it stays subscribed and keeps following
-    // the shared viewport. Subscriptions are only dropped when the hosting window closes.
+    // The page is cached while other pages are shown, so it stays subscribed and keeps following the open scan.
+    // Subscriptions are only dropped when the hosting window closes.
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        UpdateSyncText();
         if (_subscribed) return;
         _subscribed = true;
-        _services.Annotations.Changed += Annotations_Changed;
-        _services.Hub.ViewportReceived += Hub_ViewportReceived;
-        _services.Hub.Activity += Hub_Activity;
         _services.CurrentSeriesChanged += Services_CurrentSeriesChanged;
         _services.TechnicalDetailsChanged += Services_TechnicalDetailsChanged;
         _services.SegmentationChanged += Services_SegmentationChanged;
-        RefreshMarkup();
     }
 
     public void Detach()
     {
         if (!_subscribed) return;
         _subscribed = false;
-        _services.Annotations.Changed -= Annotations_Changed;
-        _services.Hub.ViewportReceived -= Hub_ViewportReceived;
-        _services.Hub.Activity -= Hub_Activity;
         _services.CurrentSeriesChanged -= Services_CurrentSeriesChanged;
         _services.TechnicalDetailsChanged -= Services_TechnicalDetailsChanged;
         _services.SegmentationChanged -= Services_SegmentationChanged;
@@ -204,7 +150,6 @@ public sealed partial class ViewerPage : Page
     {
         ApplyTechnicalDetails();
         UpdateSubtitle();
-        UpdateSyncText();
         RefreshSegmentationUi();
         await RefreshAllAsync();
     });
@@ -213,7 +158,6 @@ public sealed partial class ViewerPage : Page
     {
         if (seriesId != _seriesId) return;
         _hiddenStructures.Clear();
-        OrgansToggle.IsChecked = true;
         RefreshSegmentationUi();
         await RefreshAllAsync();
     });
@@ -253,7 +197,6 @@ public sealed partial class ViewerPage : Page
         RenderBox.SelectedIndex = _renderMode == NiiVueMode ? NiiVueMode : _isCt ? Math.Min(_renderMode, 1) : 2;
         UpdateSubtitle();
         ResetView();
-        RefreshMarkup();
         RefreshSegmentationUi();
         await RefreshAllAsync();
     }
@@ -274,11 +217,10 @@ public sealed partial class ViewerPage : Page
     {
         if (_geometry is null) return;
         foreach (var plane in _views.Keys) _index[plane] = MprSlicer.MiddleSlice(_geometry, plane);
-        _crosshair = null;
         _yaw = 25;
         _pitch = 12;
         _zoom = 1.35;
-        SetWindow(_defaultWindow ?? WindowLevel.Lung, fromPreset: true);
+        SetWindow(_defaultWindow ?? WindowLevel.Lung);
     }
 
     private async Task RefreshAllAsync()
@@ -294,12 +236,11 @@ public sealed partial class ViewerPage : Page
         var slice = await _services.Daemon.GetSliceAsync(_seriesId, plane, _index[plane]);
         if (_requestVersion[plane] != version) return; // a newer request superseded this one
 
-        var segmentation = OrgansVisible ? _services.SegmentationFor(_seriesId) : null;
+        var segmentation = _services.SegmentationFor(_seriesId);
         byte[]? labels = segmentation?.Labels is { } all ? MprSlicer.ExtractLabels(_geometry, all, plane, slice.Index) : null;
         _views[plane].LabelOpacity = LabelOpacitySlider.Value;
         _views[plane].Show(slice, _window, MprSlicer.SliceCount(_geometry, plane), Technical, labels,
             label => _hiddenStructures.Contains(label) ? null : segmentation?.ColourOf(label));
-        RefreshOverlay(plane);
     }
 
     private void Scroll(SlicePlane plane, int delta)
@@ -307,22 +248,18 @@ public sealed partial class ViewerPage : Page
         if (_geometry is null) return;
         _index[plane] = Math.Clamp(_index[plane] + delta, 0, MprSlicer.SliceCount(_geometry, plane) - 1);
         _ = RefreshPlaneAsync(plane);
-        PublishViewport(plane);
     }
 
-    private void SetWindow(WindowLevel window, bool fromPreset)
+    private void SetWindow(WindowLevel window)
     {
         _window = window;
-        _suppressPresetEvent = true;
-        PresetBox.SelectedIndex = fromPreset ? WindowLevel.Presets.Select(p => p.Value).ToList().IndexOf(window) : -1;
-        _suppressPresetEvent = false;
         foreach (var plane in _views.Keys) _ = RefreshPlaneAsync(plane);
         _ = VolumeView.SetNiiVueWindowAsync(window.Lower, window.Upper); // NiiVue's slices follow the app's window
     }
 
     /// <summary>
-    /// The readout under the cursor on a slice, as the server's viewer shows it: the organ there (when organs are
-    /// shown), plus the position and value when technical details are on.
+    /// The readout under the cursor on a slice, as the server's viewer shows it: the organ there, plus the position and
+    /// value when technical details are on.
     /// </summary>
     private string Describe(SlicePlane plane, double col, double row)
     {
@@ -337,22 +274,11 @@ public sealed partial class ViewerPage : Page
     /// <summary>The name of the shown organ at a point (volume millimetres), or null.</summary>
     private string? OrganAt(Point3 p)
     {
-        if (!OrgansVisible || _geometry is null || _services.SegmentationFor(_seriesId) is not { Labels: { } labels } result) return null;
+        if (_geometry is null || _services.SegmentationFor(_seriesId) is not { Labels: { } labels } result) return null;
         var (x, y, z) = _geometry.MmToVoxel(p);
         byte label = labels[_geometry.IndexOf(x, y, z)];
         if (label == 0 || _hiddenStructures.Contains(label)) return null;
         return result.Structures.FirstOrDefault(s => s.Label == label)?.Name;
-    }
-
-    // ---- Tools -------------------------------------------------------------------------------
-
-    private void Tool_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not AppBarToggleButton button) return;
-        _tool = Enum.Parse<Tool>((string)button.Tag);
-        foreach (var b in new[] { NavigateTool, PinTool, MeasureTool, CalloutTool }) b.IsChecked = b == button;
-        // Pins, measurements and notes go on the slices, so those tools bring the slice views back.
-        if (_tool != Tool.Navigate && _singleView) SetLayout(singleView: false);
     }
 
     // ---- Layout: the 3D view alone, or the four panes ------------------------------------------
@@ -371,7 +297,7 @@ public sealed partial class ViewerPage : Page
 
     /// <summary>
     /// 3D: the 3D view fills the viewer (as the server's viewer shows a result). Slices: the axial, coronal and
-    /// sagittal views come back beside it, with the markup tools. Full screen keeps its own layout until it ends.
+    /// sagittal views come back beside it. Full screen keeps its own layout until it ends.
     /// </summary>
     private void ApplyLayout()
     {
@@ -383,153 +309,6 @@ public sealed partial class ViewerPage : Page
         Grid.SetColumn(VolumeView, _singleView ? 0 : 1);
         Grid.SetRowSpan(VolumeView, _singleView ? 2 : 1);
         Grid.SetColumnSpan(VolumeView, _singleView ? 2 : 1);
-    }
-
-    private void OnPointer(SlicePlane plane, int phase, double col, double row)
-    {
-        if (_geometry is null || _seriesId is null) return;
-        var p = MprSlicer.SliceToPoint(_geometry, plane, _index[plane], col, row);
-
-        switch (_tool)
-        {
-            case Tool.Navigate:
-                SetCrosshair(p, plane);
-                break;
-
-            case Tool.Pin when phase == 0:
-                Add(new Annotation
-                {
-                    SeriesId = _seriesId, Kind = AnnotationKind.Pin, Start = p,
-                    Label = $"Pin {_services.Annotations.NextNumber(AnnotationKind.Pin)}", Author = _services.Settings.DisplayName,
-                });
-                break;
-
-            case Tool.Measure:
-                if (phase == 0) _caliperDraft = (plane, p, p);
-                else if (_caliperDraft is { } d && d.Plane == plane)
-                {
-                    _caliperDraft = (plane, d.Start, p);
-                    if (phase == 2)
-                    {
-                        _caliperDraft = null;
-                        if (d.Start.DistanceTo(p) >= 1)
-                        {
-                            Add(new Annotation
-                            {
-                                SeriesId = _seriesId, Kind = AnnotationKind.Caliper, Start = d.Start, End = p,
-                                Label = $"Measurement {_services.Annotations.NextNumber(AnnotationKind.Caliper)}",
-                                Author = _services.Settings.DisplayName,
-                            });
-                        }
-                    }
-                }
-                RefreshOverlay(plane);
-                break;
-
-            case Tool.Callout when phase == 0:
-                _ = AddCalloutAsync(p);
-                break;
-        }
-    }
-
-    private async Task AddCalloutAsync(Point3 p)
-    {
-        var box = new TextBox { PlaceholderText = "e.g. Spiculated margin – suspicious", AcceptsReturn = false, MinWidth = 320 };
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = "Add a note",
-            Content = box,
-            PrimaryButtonText = "Add",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(box.Text) || _seriesId is null) return;
-        Add(new Annotation
-        {
-            SeriesId = _seriesId, Kind = AnnotationKind.Callout, Start = p, Label = box.Text.Trim(), Author = _services.Settings.DisplayName,
-        });
-    }
-
-    private void Add(Annotation annotation)
-    {
-        _services.Annotations.Add(annotation);
-        if (_services.Hub.IsConnected) _ = PublishAsync(() => _services.Hub.PublishAnnotationAsync(annotation));
-    }
-
-    private void SetCrosshair(Point3 p, SlicePlane? source)
-    {
-        if (_geometry is null) return;
-        _crosshair = p;
-        var indices = MprSlicer.CrosshairIndices(_geometry, p);
-        foreach (var plane in _views.Keys)
-        {
-            if (plane == source)
-            {
-                RefreshOverlay(plane);
-                continue;
-            }
-            _index[plane] = indices[plane];
-            _ = RefreshPlaneAsync(plane);
-        }
-        PublishViewport(source ?? SlicePlane.Axial);
-    }
-
-    // ---- Overlays ----------------------------------------------------------------------------
-
-    private void RefreshOverlay(SlicePlane plane)
-    {
-        if (_geometry is null || _seriesId is null) return;
-        var items = new List<OverlayItem>();
-        int current = _index.GetValueOrDefault(plane);
-
-        if (_crosshair is Point3 ch)
-        {
-            var (c, r, _) = MprSlicer.PointToSlice(_geometry, plane, ch);
-            items.Add(new OverlayItem(OverlayKind.Crosshair, c, r));
-        }
-
-        foreach (var a in _services.Annotations.ForSeries(_seriesId))
-        {
-            var (c, r, idx) = MprSlicer.PointToSlice(_geometry, plane, a.Start);
-            bool near = Math.Abs(idx - current) <= 1;
-            switch (a.Kind)
-            {
-                case AnnotationKind.Pin when near:
-                    items.Add(new OverlayItem(OverlayKind.Pin, c, r, Label: a.DisplayLabel, Remote: a.IsRemote));
-                    break;
-                case AnnotationKind.Callout when near:
-                    items.Add(new OverlayItem(OverlayKind.Callout, c, r, Label: a.DisplayLabel, Remote: a.IsRemote));
-                    break;
-                case AnnotationKind.Caliper when a.End is Point3 end:
-                {
-                    var (c2, r2, idx2) = MprSlicer.PointToSlice(_geometry, plane, end);
-                    if (near || Math.Abs(idx2 - current) <= 1)
-                        items.Add(new OverlayItem(OverlayKind.Line, c, r, c2, r2, $"{a.LengthMm:0.0} mm", a.IsRemote));
-                    break;
-                }
-            }
-        }
-
-        if (_caliperDraft is { } d && d.Plane == plane)
-        {
-            var (c1, r1, _) = MprSlicer.PointToSlice(_geometry, plane, d.Start);
-            var (c2, r2, _) = MprSlicer.PointToSlice(_geometry, plane, d.End);
-            items.Add(new OverlayItem(OverlayKind.Line, c1, r1, c2, r2, $"{d.Start.DistanceTo(d.End):0.0} mm"));
-        }
-
-        _views[plane].SetOverlay(items);
-    }
-
-    private void RefreshMarkup()
-    {
-        _rows.Clear();
-        if (_seriesId is not null)
-            foreach (var a in _services.Annotations.ForSeries(_seriesId).OrderByDescending(a => a.CreatedAt))
-                _rows.Add(new AnnotationRow(a));
-        EmptyMarkupText.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var plane in _views.Keys) RefreshOverlay(plane);
-        Request3D();
     }
 
     // ---- 3D ----------------------------------------------------------------------------------
@@ -563,10 +342,7 @@ public sealed partial class ViewerPage : Page
             {
                 _niivueAgain = false;
                 var segmentation = _services.SegmentationFor(_seriesId);
-                // Hidden in 3D: the unticked organs, or all of them while Show organs is off.
-                var hidden = OrgansVisible
-                    ? _hiddenStructures.ToHashSet()
-                    : segmentation?.Structures.Select(s => s.Label).ToHashSet() ?? new HashSet<byte>();
+                var hidden = _hiddenStructures.ToHashSet(); // the unticked organs
                 // The scene holds the scan, the label map and every organ surface; the page shows the surfaces in its
                 // 3D mesh mode (skipping the scan, which NiiVue would otherwise ray-cast every frame) and the scan with
                 // the labels in its Slices mode, as the server's viewer does. Hiding organs needs no new scene.
@@ -618,7 +394,7 @@ public sealed partial class ViewerPage : Page
                     await VolumeView.SetNiiVueTexturedAsync(TexturesButton.IsChecked == true);
                     await VolumeView.SetNiiVueLabelOpacityAsync(LabelOpacitySlider.Value);
                     await VolumeView.SetNiiVueMeshOpacityAsync(MeshOpacitySlider.Value);
-                    if (_niivueReloading) { _niivueReloading = false; UpdateSyncText(); }
+                    if (_niivueReloading) { _niivueReloading = false; ViewStatusText.Text = string.Empty; }
                 }
                 else if (error.StartsWith("the 3D view stopped", StringComparison.Ordinal) && !TooManyNiiVueCrashes())
                 {
@@ -667,13 +443,13 @@ public sealed partial class ViewerPage : Page
         _niivueCrashes.Add(DateTime.UtcNow);
         if (TooManyNiiVueCrashes())
         {
-            SyncText.Text = Technical
+            ViewStatusText.Text = Technical
                 ? $"The detailed 3D view stopped twice ({reason}), so the built-in 3D view is used. The graphics card may be short of memory."
                 : "The detailed 3D view stopped working, so a simpler one is used. Closing other programs may help.";
             if (_renderMode == NiiVueMode) RenderBox.SelectedIndex = 0;
             return;
         }
-        SyncText.Text = Technical ? $"The detailed 3D view stopped ({reason}); reloading it." : "Reloading the 3D view…";
+        ViewStatusText.Text = Technical ? $"The detailed 3D view stopped ({reason}); reloading it." : "Reloading the 3D view…";
         _niivueReloading = true;
         if (_renderMode == NiiVueMode) Request3D();
     }
@@ -683,7 +459,7 @@ public sealed partial class ViewerPage : Page
     {
         _niivueKey = null;
         VolumeView.HideNiiVue();
-        SyncText.Text = Technical
+        ViewStatusText.Text = Technical
             ? $"NiiVue could not show the scan, so the built-in 3D view is used: {error}"
             : "The detailed 3D view could not be shown on this computer, so a simpler one is used.";
         if (_renderMode == NiiVueMode) RenderBox.SelectedIndex = 0; // the built-in renderer; RenderBox_SelectionChanged redraws
@@ -724,7 +500,7 @@ public sealed partial class ViewerPage : Page
                 var request = new VolumeRenderRequest(_yaw, _pitch, size, window, mode, _zoom);
                 var image = await _services.Daemon.RenderVolumeAsync(_seriesId, request);
 
-                var segmentation = OrgansVisible ? _services.SegmentationFor(_seriesId) : null;
+                var segmentation = _services.SegmentationFor(_seriesId);
                 // Organ surfaces are drawn on the CPU here, which takes too long to keep up with a drag on a large
                 // result: they are left out while dragging and drawn once the rotation stops.
                 if (segmentation is not null && !VolumeView.IsDragging)
@@ -737,25 +513,15 @@ public sealed partial class ViewerPage : Page
                     await Task.Run(() => MeshRenderer.Composite(geometry, request, layers, image.Bgra));
                 }
 
-                var markers = new List<VolumeMarker>();
-                foreach (var a in _services.Annotations.ForSeries(_seriesId))
-                {
-                    var at = a.End is Point3 e && a.Kind == AnnotationKind.Caliper
-                        ? new Point3((a.Start.X + e.X) / 2, (a.Start.Y + e.Y) / 2, (a.Start.Z + e.Z) / 2)
-                        : a.Start;
-                    var (x, y) = VolumeRenderer.Project(_geometry, request, at);
-                    markers.Add(new VolumeMarker(x, y, a.DisplayLabel, a.IsRemote));
-                }
-
                 if (_renderMode == NiiVueMode || VolumeView.IsNiiVueShown) break;
                 string info = Technical ? $"{name} · {image.Elapsed.TotalMilliseconds:0} ms · {size}px · CPU" : string.Empty;
-                VolumeView.Show(image, info, markers);
+                VolumeView.Show(image, info);
             }
             while (_renderAgain);
         }
         catch (Exception ex)
         {
-            SyncText.Text = Technical ? $"3D render failed: {ex.Message}" : "The 3D view could not be drawn.";
+            ViewStatusText.Text = Technical ? $"3D render failed: {ex.Message}" : "The 3D view could not be drawn.";
         }
         finally
         {
@@ -773,7 +539,7 @@ public sealed partial class ViewerPage : Page
         {
             var (resumeService, resumeLease) = _services.BeginSegmentation();
             using (resumeLease)
-                await RunSegmentationAsync(pending.Model, pending.Addons, resumeService, pending.JobId);
+                await RunSegmentationAsync(pending.Model, pending.Addons, resumeService, pending.JobId, pending.EstimatedSince);
             return;
         }
         var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
@@ -855,7 +621,7 @@ public sealed partial class ViewerPage : Page
     }
 
     private async Task RunSegmentationAsync(SegmentationModelInfo model, IReadOnlyList<SegmentationAddonInfo> addons,
-        ISegmentationService service, string? resumeJobId = null)
+        ISegmentationService service, string? resumeJobId = null, DateTimeOffset? resumeEstimatedSince = null)
     {
         if (_seriesId is null) return;
         string seriesId = _seriesId;
@@ -866,25 +632,39 @@ public sealed partial class ViewerPage : Page
         OrgansPanel.Visibility = Visibility.Visible;
         SegmentProgressPanel.Visibility = Visibility.Visible;
         SegmentProgressText.Text = "Starting…";
+        ShowSegmentProgress(null, null);
         SegmentNoteText.Text = string.Empty;
         // Before the server has the scan, Cancel stops everything. Once it has accepted the job, the job runs on there
         // whatever this app does, so the action only stops waiting; the job id is kept so Find organs resumes it.
         CancelSegmentButton.Content = resumeJobId is null ? "Cancel" : "Stop waiting";
         string? jobId = resumeJobId;
+        var estimatedSince = resumeEstimatedSince;
         var progress = new Progress<SegmentationProgress>(p =>
         {
             SegmentProgressText.Text = p.Message;
-            if (p.JobId is null || p.JobId == jobId || server is null) return;
-            jobId = p.JobId;
-            _services.SetPendingJob(seriesId, new AppServices.PendingJob(jobId, server, model, addons));
-            CancelSegmentButton.Content = "Stop waiting";
+            ShowSegmentProgress(p.Fraction, p.Detail);
+            bool newJob = p.JobId is not null && p.JobId != jobId;
+            bool newEstimate = p.EstimatedSince is not null && p.EstimatedSince != estimatedSince;
+            if (server is null || !(newJob || newEstimate)) return;
+            if (newJob)
+            {
+                jobId = p.JobId;
+                CancelSegmentButton.Content = "Stop waiting";
+            }
+            estimatedSince = p.EstimatedSince ?? estimatedSince;
+            if (jobId is not null)
+                _services.SetPendingJob(seriesId, new AppServices.PendingJob(jobId, server, model, addons, estimatedSince));
         });
         if (resumeJobId is not null && server is not null)
-            _services.SetPendingJob(seriesId, new AppServices.PendingJob(resumeJobId, server, model, addons));
+            _services.SetPendingJob(seriesId, new AppServices.PendingJob(resumeJobId, server, model, addons, estimatedSince));
 
         try
         {
-            var request = new SegmentationRequest(seriesId, series, model, addons) { ResumeJobId = resumeJobId };
+            var request = new SegmentationRequest(seriesId, series, model, addons)
+            {
+                ResumeJobId = resumeJobId,
+                ResumeEstimatedSince = resumeEstimatedSince,
+            };
             var result = await service.SegmentAsync(request, progress, _segmentCts.Token);
             _services.SetPendingJob(seriesId, null);
             _services.SetSegmentation(result);
@@ -894,6 +674,11 @@ public sealed partial class ViewerPage : Page
             SegmentNoteText.Text = jobId is null
                 ? "Cancelled."
                 : "Stopped waiting. The server is still working on this scan; press Find organs to pick up the result.";
+        }
+        catch (TimeoutException) when (jobId is not null)
+        {
+            // This app stopped waiting, but the job still runs on the server: keep it so Find organs picks it up.
+            SegmentNoteText.Text = "The server is taking longer than expected. It is still working on this scan; press Find organs to check again.";
         }
         catch (OperationCanceledException)
         {
@@ -916,12 +701,23 @@ public sealed partial class ViewerPage : Page
         }
     }
 
+    /// <summary>
+    /// The bar fills as the server's estimate allows (the time left, the scans ahead); with no estimate (preparing,
+    /// uploading, the server still starting, downloading the results) it only shows that work is going on.
+    /// </summary>
+    private void ShowSegmentProgress(double? fraction, string? detail)
+    {
+        SegmentProgressBar.IsIndeterminate = fraction is null;
+        if (fraction is double f) SegmentProgressBar.Value = f;
+        SegmentTimeText.Text = detail ?? string.Empty;
+        SegmentTimeText.Visibility = detail is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void CancelSegmentation_Click(object sender, RoutedEventArgs e) => _segmentCts?.Cancel();
 
     private void RefreshSegmentationUi()
     {
         var result = _services.SegmentationFor(_seriesId);
-        OrgansToggle.IsEnabled = result is not null;
         if (result is null)
         {
             StructureList.ItemsSource = null;
@@ -1005,11 +801,9 @@ public sealed partial class ViewerPage : Page
         await RefreshAllAsync();
     }
 
-    /// <summary>The organ list takes up to half the side panel and scrolls beyond that, leaving room for markup.</summary>
+    /// <summary>The organ list takes up to half the side panel and scrolls beyond that, leaving room for the view controls.</summary>
     private void SidePanel_SizeChanged(object sender, SizeChangedEventArgs e) =>
         StructureScroll.MaxHeight = Math.Max(160, e.NewSize.Height * 0.5);
-
-    private async void OrgansToggle_Click(object sender, RoutedEventArgs e) => await RefreshAllAsync();
 
     // ---- Full screen -------------------------------------------------------------------------
 
@@ -1082,67 +876,7 @@ public sealed partial class ViewerPage : Page
         args.Handled = true;
     }
 
-    // ---- Collaboration -----------------------------------------------------------------------
-
-    private void PublishViewport(SlicePlane plane)
-    {
-        if (!_services.Hub.IsConnected || !_services.ShareViewport || _seriesId is null) return;
-        if ((DateTime.UtcNow - _lastViewportPublish).TotalMilliseconds < 250) return;
-        _lastViewportPublish = DateTime.UtcNow;
-        var state = new ViewportState(_seriesId, plane, _index[plane], _window, _yaw, _pitch, _services.Settings.DisplayName);
-        _ = PublishAsync(() => _services.Hub.PublishViewportAsync(state));
-    }
-
-    private async Task PublishAsync(Func<Task> publish)
-    {
-        try
-        {
-            await publish();
-        }
-        catch (InvalidOperationException)
-        {
-            // Consultation ended between the action and the publish.
-        }
-    }
-
-    private void Hub_ViewportReceived(object? sender, ViewportState state) => DispatcherQueue.TryEnqueue(() =>
-    {
-        if (state.SeriesId != _seriesId || _geometry is null) return;
-        _index[state.Plane] = Math.Clamp(state.SliceIndex, 0, MprSlicer.SliceCount(_geometry, state.Plane) - 1);
-        _yaw = state.YawDegrees;
-        _pitch = state.PitchDegrees;
-        SetWindow(state.Window, fromPreset: WindowLevel.Presets.Any(p => p.Value == state.Window));
-        Request3D();
-    });
-
-    private void Hub_Activity(object? sender, SyncEvent e) => DispatcherQueue.TryEnqueue(UpdateSyncText);
-
-    private void Annotations_Changed(object? sender, AnnotationChangedEventArgs e) => DispatcherQueue.TryEnqueue(RefreshMarkup);
-
-    private void UpdateSyncText()
-    {
-        var hub = _services.Hub;
-        if (Technical)
-        {
-            SyncText.Text = hub.IsConnected
-                ? $"Live in {hub.SessionId} · {hub.Participants.Count} participants · last sync {hub.LastRoundTripMs:0} ms (budget {LoopbackCollaborationHub.LatencyBudgetMs:0} ms)"
-                : "Not in a consultation · markup stays on this device";
-        }
-        else
-        {
-            SyncText.Text = hub.IsConnected
-                ? $"In consultation with {Math.Max(0, hub.Participants.Count - 1)} colleagues"
-                : "Not in a consultation";
-        }
-    }
-
     // ---- Commands ----------------------------------------------------------------------------
-
-    private void PresetBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_suppressPresetEvent || PresetBox.SelectedIndex < 0) return;
-        SetWindow(WindowLevel.Presets[PresetBox.SelectedIndex].Value, fromPreset: true);
-    }
 
     private void RenderBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1155,22 +889,6 @@ public sealed partial class ViewerPage : Page
     {
         ResetView();
         await RefreshAllAsync();
-    }
-
-    private void AnnotationList_ItemClick(object sender, ItemClickEventArgs e)
-    {
-        if (e.ClickedItem is AnnotationRow row) SetCrosshair(row.Annotation.Start, null);
-    }
-
-    private void DeleteAnnotation_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string id } && Guid.TryParse(id, out var guid)) _services.Annotations.Remove(guid);
-    }
-
-    private void ClearMarkup_Click(object sender, RoutedEventArgs e)
-    {
-        if (_seriesId is null) return;
-        foreach (var a in _services.Annotations.ForSeries(_seriesId)) _services.Annotations.Remove(a.Id);
     }
 
     private async void LoadSample_Click(object sender, RoutedEventArgs e)

@@ -42,43 +42,12 @@
                     </AppBarToggleButton.Icon>
                 </AppBarToggleButton>
                 <AppBarSeparator />
-                <AppBarToggleButton x:Name="NavigateTool" Label="Navigate" Tag="Navigate" Click="Tool_Click" IsChecked="True"
-                                    ToolTipService.ToolTip="Click or drag to line up the other views">
-                    <AppBarToggleButton.Icon>
-                        <SymbolIcon Symbol="TouchPointer" />
-                    </AppBarToggleButton.Icon>
-                </AppBarToggleButton>
-                <AppBarToggleButton x:Name="PinTool" Label="Pin" Tag="Pin" Click="Tool_Click" ToolTipService.ToolTip="Drop a pin">
-                    <AppBarToggleButton.Icon>
-                        <SymbolIcon Symbol="MapPin" />
-                    </AppBarToggleButton.Icon>
-                </AppBarToggleButton>
-                <AppBarToggleButton x:Name="MeasureTool" Label="Measure" Tag="Measure" Click="Tool_Click" ToolTipService.ToolTip="Drag to measure a distance in mm">
-                    <AppBarToggleButton.Icon>
-                        <FontIcon Glyph="&#xECC6;" />
-                    </AppBarToggleButton.Icon>
-                </AppBarToggleButton>
-                <AppBarToggleButton x:Name="CalloutTool" Label="Note" Tag="Callout" Click="Tool_Click" ToolTipService.ToolTip="Add a text note on the scan">
-                    <AppBarToggleButton.Icon>
-                        <SymbolIcon Symbol="Comment" />
-                    </AppBarToggleButton.Icon>
-                </AppBarToggleButton>
-                <AppBarSeparator />
                 <AppBarButton x:Name="FindOrgansButton" Label="Find organs" Click="FindOrgans_Click" ToolTipService.ToolTip="Outline organs and structures automatically">
                     <AppBarButton.Icon>
                         <FontIcon Glyph="&#xE721;" />
                     </AppBarButton.Icon>
                 </AppBarButton>
-                <AppBarToggleButton x:Name="OrgansToggle" Label="Show organs" IsChecked="True" IsEnabled="False" Click="OrgansToggle_Click">
-                    <AppBarToggleButton.Icon>
-                        <SymbolIcon Symbol="View" />
-                    </AppBarToggleButton.Icon>
-                </AppBarToggleButton>
                 <AppBarSeparator />
-                <AppBarElementContainer VerticalContentAlignment="Center">
-                    <ComboBox x:Name="PresetBox" PlaceholderText="Custom" MinWidth="150" Margin="4,0" SelectionChanged="PresetBox_SelectionChanged"
-                              ToolTipService.ToolTip="Tissue view (window)" />
-                </AppBarElementContainer>
                 <AppBarElementContainer VerticalContentAlignment="Center">
                     <ComboBox x:Name="RenderBox" MinWidth="170" Margin="4,0" SelectionChanged="RenderBox_SelectionChanged" ToolTipService.ToolTip="3D view style">
                         <x:String>3D · tissue and bone</x:String>
@@ -132,7 +101,6 @@
                 <Grid RowSpacing="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
@@ -149,10 +117,19 @@
                             <HyperlinkButton x:Name="ShowAllButton" Grid.Column="1" Content="Show all" Padding="4,0" Click="ShowAllStructures_Click" Visibility="Collapsed" />
                             <HyperlinkButton x:Name="HideAllButton" Grid.Column="2" Content="Hide all" Padding="4,0" Click="HideAllStructures_Click" Visibility="Collapsed" />
                         </Grid>
-                        <StackPanel x:Name="SegmentProgressPanel" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
-                            <ProgressRing IsActive="True" Width="16" Height="16" />
-                            <TextBlock x:Name="SegmentProgressText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" MaxWidth="200" VerticalAlignment="Center" />
-                            <HyperlinkButton x:Name="CancelSegmentButton" Content="Cancel" Padding="4,0" Click="CancelSegmentation_Click" />
+                        <!-- Finding organs: what is happening, and how far along it is once the server can tell. -->
+                        <StackPanel x:Name="SegmentProgressPanel" Spacing="4" Visibility="Collapsed">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="SegmentProgressText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <HyperlinkButton x:Name="CancelSegmentButton" Grid.Column="1" Content="Cancel" Padding="4,0" Click="CancelSegmentation_Click" />
+                            </Grid>
+                            <ProgressBar x:Name="SegmentProgressBar" IsIndeterminate="True" Maximum="1" AutomationProperties.Name="Finding organs" />
+                            <TextBlock x:Name="SegmentTimeText" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       TextWrapping="Wrap" Visibility="Collapsed" />
                         </StackPanel>
                         <!-- Scrolls when a result has more structures than fit (the server finds dozens). -->
                         <ScrollViewer x:Name="StructureScroll" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto" MaxHeight="320" Padding="0,0,12,0">
@@ -215,44 +192,12 @@
 
                         <TextBlock x:Name="SegmentNoteText" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <MenuFlyoutSeparator />
                     </StackPanel>
 
-                    <Grid Grid.Row="1">
-                        <TextBlock Text="Markup" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                        <Button HorizontalAlignment="Right" Padding="8,4" Click="ClearMarkup_Click" AutomationProperties.Name="Remove all markup on this scan" ToolTipService.ToolTip="Remove all markup on this scan">
-                            <SymbolIcon Symbol="Delete" />
-                        </Button>
-                    </Grid>
-
-                    <ListView x:Name="AnnotationList" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" ItemClick="AnnotationList_ItemClick">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:AnnotationRow">
-                                <Grid Padding="0,6" ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Ellipse Width="10" Height="10" Fill="{x:Bind Brush}" VerticalAlignment="Center" />
-                                    <StackPanel Grid.Column="1">
-                                        <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Text="{x:Bind Detail}" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                    </StackPanel>
-                                    <Button Grid.Column="2" Padding="6" Background="Transparent" BorderThickness="0" Tag="{x:Bind Id}" Click="DeleteAnnotation_Click"
-                                            AutomationProperties.Name="Delete" ToolTipService.ToolTip="Delete">
-                                        <FontIcon Glyph="&#xE711;" FontSize="12" />
-                                    </Button>
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <TextBlock x:Name="EmptyMarkupText" Grid.Row="2" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               Text="No markup yet. Choose Pin, Measure or Note, then click on a slice. Markup is shared with colleagues during a consultation." />
-
-                    <StackPanel Grid.Row="3" Spacing="4">
+                    <StackPanel Grid.Row="2" Spacing="4">
                         <MenuFlyoutSeparator />
-                        <TextBlock x:Name="SyncText" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        <!-- Messages about the 3D view, such as when it falls back to the built-in renderer. -->
+                        <TextBlock x:Name="ViewStatusText" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                         <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" TextWrapping="Wrap"
                                    Text="Mouse wheel: change slice · Right-drag: brightness and contrast · 3D: drag to rotate, wheel to zoom" />
                     </StackPanel>

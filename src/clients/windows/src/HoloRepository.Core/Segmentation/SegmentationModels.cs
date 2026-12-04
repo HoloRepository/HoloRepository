@@ -140,7 +140,11 @@ public enum SegmentationStage
 }
 
 /// <param name="JobId">The server's id for the job, once the server has accepted the scan (null before, and offline).</param>
-public sealed record SegmentationProgress(SegmentationStage Stage, string Message, string? JobId = null);
+/// <param name="Fraction">How far along the job is on the server, 0 to 1; null when that isn't known.</param>
+/// <param name="Detail">The time left and the scans ahead, in words, while the server can estimate them.</param>
+/// <param name="EstimatedSince">When the server first gave an estimate for the job (see <see cref="JobProgress"/>).</param>
+public sealed record SegmentationProgress(SegmentationStage Stage, string Message, string? JobId = null, double? Fraction = null,
+    string? Detail = null, DateTimeOffset? EstimatedSince = null);
 
 public sealed record SegmentationRequest(string SeriesId, LoadedSeries Series, SegmentationModelInfo Model,
     IReadOnlyList<SegmentationAddonInfo>? Addons = null)
@@ -152,6 +156,12 @@ public sealed record SegmentationRequest(string SeriesId, LoadedSeries Series, S
     /// its results instead of uploading the scan again.
     /// </summary>
     public string? ResumeJobId { get; init; }
+
+    /// <summary>
+    /// When the server first gave an estimate for <see cref="ResumeJobId"/>, so the progress bar carries on from where
+    /// it was instead of starting again.
+    /// </summary>
+    public DateTimeOffset? ResumeEstimatedSince { get; init; }
 }
 
 /// <summary>Runs a segmentation model on a series. Implemented by the server client and the offline demo.</summary>

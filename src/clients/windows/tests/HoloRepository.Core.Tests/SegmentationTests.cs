@@ -194,18 +194,6 @@ public class MeshTests
         Assert.Throws<ArgumentException>(() => MeshRenderer.Composite(v, request, layers, new byte[4]));
     }
 
-    [Fact]
-    public void View_transform_matches_marker_projection()
-    {
-        var v = new Volume(20, 20, 20, VoxelSpacing.Isotropic(1));
-        var request = new VolumeRenderRequest(40, -10, 64, WindowLevel.Bone);
-        var p = new Point3(3, 15, 7);
-        var (x, y) = VolumeRenderer.Project(v, request, p);
-        var t = VolumeRenderer.GetView(v, request).Project(p.X, p.Y, p.Z);
-        Assert.Equal(x, t.X, 6);
-        Assert.Equal(y, t.Y, 6);
-        Assert.Equal(64, VolumeRenderer.GetView(v, request).Size);
-    }
 }
 
 public class SegmentationModelTests
@@ -336,6 +324,8 @@ internal sealed class FakeServer : HttpMessageHandler
     public string? AuthHeader;
     public int StatusPolls;
     public bool FailJob;
+    /// <summary>The job-status body for each poll (1, 2, …) when set; a body with "done" finishes the job.</summary>
+    public Func<int, string>? JobStatus;
     public bool NotHoloRepository;
     /// <summary>Lists the job routes but not the result routes (records, files).</summary>
     public bool NoResultRoutes;
@@ -378,8 +368,15 @@ internal sealed class FakeServer : HttpMessageHandler
             case "job-status":
                 StatusPolls++;
                 if (FailJob) return Json(HttpStatusCode.OK, """{"status":"error","msg":"model crashed"}""");
-                if (StatusPolls == 1) return Json(HttpStatusCode.OK, """{"status":"in_queue"}""");
-                if (StatusPolls == 2) return Json(HttpStatusCode.OK, """{"status":"in_progress","msg":"Segmenting"}""");
+                if (JobStatus is not null)
+                {
+                    string body = JobStatus(StatusPolls);
+                    _done = body.Contains("\"done\"");
+                    return Json(HttpStatusCode.OK, body);
+                }
+                // As the server estimates: one job ahead while queued, then the time left once this one runs.
+                if (StatusPolls == 1) return Json(HttpStatusCode.OK, """{"status":"in_queue","queue_position":1,"eta_seconds":150}""");
+                if (StatusPolls == 2) return Json(HttpStatusCode.OK, """{"status":"in_progress","msg":"Segmenting","queue_position":0,"eta_seconds":40}""");
                 _done = true;
                 return Json(HttpStatusCode.OK, """{"status":"done"}""");
             case "records":
@@ -564,6 +561,111 @@ public class RemoteSegmentationTests
         Assert.Equal(expected.Z, p.Z, 3);
         Assert.Equal([SegmentationStage.Preparing, SegmentationStage.Uploading, SegmentationStage.Queued, SegmentationStage.Queued,
                       SegmentationStage.Processing, SegmentationStage.Downloading, SegmentationStage.Building, SegmentationStage.Done], stages);
+    }
+
+    [Fact]
+    public async Task Reports_the_servers_estimate_while_the_job_waits_and_runs()
+    {
+        var (server, series) = Setup();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+        var reports = new List<SegmentationProgress>();
+
+        await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt),
+            new SyncProgress<SegmentationProgress>(reports.Add));
+
+        var queued = reports.Last(r => r.Stage == SegmentationStage.Queued);
+        Assert.Equal("About 3 min left · 1 scan ahead of yours", queued.Detail);
+        var running = reports.Single(r => r.Stage == SegmentationStage.Processing);
+        Assert.Equal("Less than a minute left", running.Detail);
+        Assert.InRange(running.Fraction!.Value, queued.Fraction!.Value, JobProgress.MaxBeforeDone);
+        // Before the server has the scan, and after it is done, there is no estimate: the bar only shows activity.
+        Assert.All(reports.Where(r => r.Stage is SegmentationStage.Preparing or SegmentationStage.Uploading or SegmentationStage.Downloading),
+            r => Assert.Null(r.Fraction));
+    }
+
+    [Fact]
+    public async Task Keeps_waiting_while_the_servers_estimate_runs_past_the_timeout()
+    {
+        var (server, series) = Setup();
+        // An hour's queue, counting down 5 minutes a poll: done at the 13th poll, an hour in.
+        server.JobStatus = poll => poll > 12
+            ? """{"status":"done"}"""
+            : $$"""{"status":"in_queue","queue_position":3,"eta_seconds":{{3600 - 300 * (poll - 1)}}}""";
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var clock = new FakeClock();
+        var service = new RemoteSegmentationService(api, clock.Delay)
+        {
+            PollInterval = TimeSpan.FromMinutes(5), Timeout = TimeSpan.FromMinutes(10), Clock = clock.Now,
+        };
+
+        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
+
+        Assert.Single(result.Structures);
+        Assert.Equal(13, server.StatusPolls);
+    }
+
+    [Fact]
+    public async Task Gives_up_on_a_running_job_that_hangs()
+    {
+        var (server, series) = Setup();
+        // Queued for 10 min, then running with 5 min left, then stuck: the server's estimate bottoms out at 1 s.
+        server.JobStatus = poll => poll switch
+        {
+            1 => """{"status":"in_queue","queue_position":1,"eta_seconds":900}""",
+            2 => """{"status":"in_queue","queue_position":1,"eta_seconds":600}""",
+            3 => """{"status":"in_progress","eta_seconds":300}""",
+            _ => """{"status":"in_progress","eta_seconds":1}""",
+        };
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var clock = new FakeClock();
+        var service = new RemoteSegmentationService(api, clock.Delay)
+        {
+            PollInterval = TimeSpan.FromMinutes(5), Timeout = TimeSpan.FromMinutes(10), Clock = clock.Now,
+        };
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
+        // Running at 10 min with 5 min left: expected done at 15 min, so it gives up after 25 min (the poll at 30).
+        Assert.Equal(7, server.StatusPolls);
+    }
+
+    [Fact]
+    public async Task Gives_up_after_the_timeout_without_an_estimate()
+    {
+        var (server, series) = Setup();
+        server.JobStatus = _ => """{"status":"in_progress","msg":"Loading the model"}""";
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var clock = new FakeClock();
+        var service = new RemoteSegmentationService(api, clock.Delay)
+        {
+            PollInterval = TimeSpan.FromMinutes(5), Timeout = TimeSpan.FromMinutes(10), Clock = clock.Now,
+        };
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
+        Assert.Equal(4, server.StatusPolls); // at 0, 5, 10 and 15 min: only the last is past 10
+    }
+
+    [Fact]
+    public async Task Carries_the_bar_on_when_picking_up_a_job_again()
+    {
+        var (server, series) = Setup();
+        server.JobStatus = poll => poll == 1 ? """{"status":"in_progress","eta_seconds":60}""" : """{"status":"done"}""";
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var clock = new FakeClock();
+        var service = new RemoteSegmentationService(api, clock.Delay) { Clock = clock.Now };
+        var reports = new List<SegmentationProgress>();
+
+        // The server first estimated 4 minutes ago and now says 1 minute is left: 80% done, not 0%.
+        await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)
+        {
+            ResumeJobId = FakeServer.JobId, ResumeEstimatedSince = clock.Now() - TimeSpan.FromMinutes(4),
+        }, new SyncProgress<SegmentationProgress>(reports.Add));
+
+        var running = reports.Single(r => r.Stage == SegmentationStage.Processing);
+        Assert.Equal(0.8, running.Fraction!.Value, 6);
+        Assert.Equal(clock.Start - TimeSpan.FromMinutes(4), running.EstimatedSince);
     }
 
     [Fact]
@@ -812,6 +914,21 @@ internal sealed class SyncProgress<T>(Action<T> report) : IProgress<T>
     public void Report(T value) => report(value);
 }
 
+/// <summary>A clock that moves only when the code under test waits.</summary>
+internal sealed class FakeClock
+{
+    public readonly DateTimeOffset Start = new(2026, 12, 4, 9, 0, 0, TimeSpan.Zero);
+    private TimeSpan _elapsed;
+
+    public DateTimeOffset Now() => Start + _elapsed;
+
+    public Task Delay(TimeSpan wait, CancellationToken cancellationToken)
+    {
+        _elapsed += wait;
+        return Task.CompletedTask;
+    }
+}
+
 public class ServerMeshSplitterTests
 {
     private static (Volume Volume, byte[] Labels) Phantom()
@@ -1007,4 +1124,84 @@ public class ServerMeshSplitterTests
         Assert.Equal(mesh.TriangleCount, structures.Sum(s => s.Mesh!.TriangleCount));
         Assert.Equal("Right kidney", structures.Single(s => s.Label == 5).Name);
     }
+}
+
+public class JobProgressTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 4, 9, 0, 0, TimeSpan.Zero);
+
+    private static DateTimeOffset At(double seconds) => T0.AddSeconds(seconds);
+
+    [Fact]
+    public void Fills_with_the_time_waited_against_the_time_left()
+    {
+        var bar = new JobProgress();
+        Assert.Equal(0, bar.Update(At(0), 100));
+        Assert.Equal(0.25, bar.Update(At(25), 75)!.Value, 6);
+        Assert.Equal(0.5, bar.Update(At(50), 50)!.Value, 6);
+    }
+
+    [Fact]
+    public void Never_goes_back_when_the_estimate_grows_and_stops_short_of_done()
+    {
+        var bar = new JobProgress();
+        Assert.Equal(0, bar.Update(At(0), 100));
+        Assert.Equal(0.5, bar.Update(At(50), 50)!.Value, 6);
+        Assert.Equal(0.5, bar.Update(At(60), 140)!.Value, 6); // the job turned out slower
+        Assert.Equal(JobProgress.MaxBeforeDone, bar.Update(At(500), 0));
+    }
+
+    [Fact]
+    public void Has_no_fraction_before_the_first_estimate()
+    {
+        var bar = new JobProgress();
+        Assert.Null(bar.Update(At(10), null));
+        Assert.Null(bar.EstimatedSince);
+    }
+
+    [Fact]
+    public void Holds_its_place_when_the_estimate_drops_out()
+    {
+        var bar = new JobProgress();
+        Assert.Equal(0, bar.Update(At(0), 80));
+        Assert.Equal(0.2, bar.Update(At(20), 80)!.Value, 6);
+        Assert.Equal(0.2, bar.Update(At(30), null)!.Value, 6); // e.g. the engine loading
+        Assert.Equal(0.5, bar.Update(At(50), 50)!.Value, 6);
+    }
+
+    [Fact]
+    public void Counts_the_time_waited_from_the_first_estimate()
+    {
+        var bar = new JobProgress();
+        Assert.Null(bar.Update(At(300), null)); // five minutes with no estimate do not fill the bar
+        Assert.Equal(0, bar.Update(At(300), 60));
+        Assert.Equal(At(300), bar.EstimatedSince);
+        Assert.Equal(0.5, bar.Update(At(330), 30)!.Value, 6);
+    }
+
+    [Fact]
+    public void Carries_on_from_an_earlier_first_estimate()
+    {
+        var bar = new JobProgress(At(0));
+        Assert.Equal(0.8, bar.Update(At(240), 60)!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData(0, "Less than a minute left")]
+    [InlineData(59, "Less than a minute left")]
+    [InlineData(60, "About 1 min left")]
+    [InlineData(61, "About 2 min left")]
+    [InlineData(3540, "About 59 min left")]
+    [InlineData(3541, "About 1 h left")]
+    [InlineData(5400, "About 1 h 30 min left")]
+    public void Describes_the_time_left_in_whole_minutes(int seconds, string expected) =>
+        Assert.Equal(expected, JobProgress.DescribeTimeLeft(seconds));
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(0, null)]
+    [InlineData(1, "1 scan ahead of yours")]
+    [InlineData(3, "3 scans ahead of yours")]
+    public void Describes_the_scans_ahead(int? ahead, string? expected) =>
+        Assert.Equal(expected, JobProgress.DescribeQueue(ahead));
 }

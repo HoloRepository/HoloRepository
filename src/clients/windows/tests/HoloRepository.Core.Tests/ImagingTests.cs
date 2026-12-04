@@ -63,7 +63,7 @@ public class WindowLevelTests
     [InlineData(1000, 255)]
     public void Apply_maps_hu_to_grey(double hu, byte expected)
     {
-        Assert.Equal(expected, WindowLevel.Mediastinum.Apply(hu));
+        Assert.Equal(expected, new WindowLevel(40, 400).Apply(hu));
     }
 
     [Fact]
@@ -82,17 +82,9 @@ public class WindowLevelTests
     {
         var values = new short[] { -2000, 40, 2000 };
         var buffer = new byte[12];
-        WindowLevel.Mediastinum.ApplyToBgra(values, buffer);
+        new WindowLevel(40, 400).ApplyToBgra(values, buffer);
         Assert.Equal(new byte[] { 0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255 }, buffer);
         Assert.Throws<ArgumentException>(() => WindowLevel.Lung.ApplyToBgra(values, new byte[4]));
-    }
-
-    [Fact]
-    public void Presets_are_named_and_distinct()
-    {
-        Assert.Equal(5, WindowLevel.Presets.Count);
-        Assert.Equal(WindowLevel.Presets.Count, WindowLevel.Presets.Select(p => p.Value).Distinct().Count());
-        Assert.Contains(WindowLevel.Presets, p => p.Name == "Brain" && p.Value == WindowLevel.Brain);
     }
 }
 
@@ -184,25 +176,12 @@ public class MprSlicerTests
     [InlineData(SlicePlane.Axial)]
     [InlineData(SlicePlane.Coronal)]
     [InlineData(SlicePlane.Sagittal)]
-    public void Slice_point_conversion_round_trips(SlicePlane plane)
+    public void Slice_point_is_the_voxel_shown_at_that_pixel(SlicePlane plane)
     {
         var v = Ramp();
-        var p = MprSlicer.SliceToPoint(v, plane, 1, 1.5, 2.25);
-        var (col, row, index) = MprSlicer.PointToSlice(v, plane, p);
-        Assert.Equal(1.5, col, 6);
-        Assert.Equal(2.25, row, 6);
-        Assert.Equal(1, index);
-    }
-
-    [Fact]
-    public void Crosshair_indices_locate_point_in_every_plane()
-    {
-        var v = Ramp();
-        var p = v.VoxelToMm(2, 1, 3);
-        var idx = MprSlicer.CrosshairIndices(v, p);
-        Assert.Equal(3, idx[SlicePlane.Axial]);
-        Assert.Equal(1, idx[SlicePlane.Coronal]);
-        Assert.Equal(2, idx[SlicePlane.Sagittal]);
+        var slice = MprSlicer.Extract(v, plane, 1);
+        var (x, y, z) = v.MmToVoxel(MprSlicer.SliceToPoint(v, plane, 1, 1.5, 2.5));
+        Assert.Equal(slice.Pixels[2 * slice.Width + 1], v.Voxels[v.IndexOf(x, y, z)]);
     }
 }
 
@@ -233,7 +212,7 @@ public class VolumeRendererTests
     [Fact]
     public void Composite_mode_renders_coloured_centre_over_background()
     {
-        var img = VolumeRenderer.Render(Cube(), new VolumeRenderRequest(30, 20, 32, WindowLevel.Mediastinum, RenderMode.Composite));
+        var img = VolumeRenderer.Render(Cube(), new VolumeRenderRequest(30, 20, 32, new WindowLevel(40, 400), RenderMode.Composite));
         int centre = (16 * 32 + 16) * 4;
         int corner = 0;
         Assert.True(img.Bgra[centre + 2] > img.Bgra[corner + 2]);
@@ -248,7 +227,7 @@ public class VolumeRendererTests
     {
         var v = Cube();
         var req = new VolumeRenderRequest(yaw, pitch, 100, WindowLevel.Bone, Zoom: 1.5);
-        var (x, y) = VolumeRenderer.Project(v, req, v.Centre);
+        var (x, y, _) = VolumeRenderer.GetView(v, req).Project(v.Centre.X, v.Centre.Y, v.Centre.Z);
         Assert.Equal(50, x, 6);
         Assert.Equal(50, y, 6);
     }
@@ -258,8 +237,9 @@ public class VolumeRendererTests
     {
         var v = Cube();
         var req = new VolumeRenderRequest(0, 0, 100, WindowLevel.Bone);
-        var (_, yHead) = VolumeRenderer.Project(v, req, new Point3(10, 10, 19));
-        var (_, yFeet) = VolumeRenderer.Project(v, req, new Point3(10, 10, 1));
+        var view = VolumeRenderer.GetView(v, req);
+        var (_, yHead, _) = view.Project(10, 10, 19);
+        var (_, yFeet, _) = view.Project(10, 10, 1);
         Assert.True(yHead < yFeet);
     }
 

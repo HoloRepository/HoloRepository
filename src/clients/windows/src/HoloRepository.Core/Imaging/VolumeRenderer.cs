@@ -120,16 +120,6 @@ public static class VolumeRenderer
         return new RenderedImage(size, size, bgra, DateTime.UtcNow - started);
     }
 
-    /// <summary>Projects a patient-space point to pixel coordinates in an image rendered with the same request.</summary>
-    public static (double X, double Y) Project(Volume volume, VolumeRenderRequest request, Point3 point)
-    {
-        var cam = BuildCamera(volume, request);
-        var d = new Vec(point.X, point.Y, point.Z) - cam.Centre;
-        double u = d.Dot(cam.Right) / cam.HalfExtent;
-        double v = d.Dot(cam.Up) / cam.HalfExtent;
-        return ((u + 1) / 2 * request.Size, (1 - v) / 2 * request.Size);
-    }
-
     private static Camera BuildCamera(Volume volume, VolumeRenderRequest request)
     {
         double yaw = request.YawDegrees * Math.PI / 180;

@@ -14,7 +14,6 @@
               PointerCaptureLost="Surface_PointerCaptureLost"
               PointerWheelChanged="Surface_PointerWheelChanged">
             <Image x:Name="SliceImage" Stretch="Fill" HorizontalAlignment="Left" VerticalAlignment="Top" />
-            <Canvas x:Name="Overlay" HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
         </Grid>
 
         <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Padding="8,3" CornerRadius="4" Background="#99000000" IsHitTestVisible="False">

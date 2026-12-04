@@ -23,7 +23,14 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How long to wait for a job beyond the time the server expects it to be done (or, with no estimate, at all)
+    /// before giving up.
+    /// </summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>The current time; replaceable for tests.</summary>
+    public Func<DateTimeOffset> Clock { get; init; } = () => DateTimeOffset.UtcNow;
 
     public async Task<SegmentationResult> SegmentAsync(SegmentationRequest request, IProgress<SegmentationProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -56,7 +63,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
                 progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Sent. Waiting for the server…", jobId));
             }
 
-            await WaitForJobAsync(jobId, progress, cancellationToken).ConfigureAwait(false);
+            await WaitForJobAsync(jobId, request.ResumeEstimatedSince, progress, cancellationToken).ConfigureAwait(false);
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the results…"));
             var records = await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false);
@@ -134,12 +141,25 @@ public sealed class RemoteSegmentationService : ISegmentationService
         _ => error.Message,
     };
 
-    private async Task WaitForJobAsync(string jobId, IProgress<SegmentationProgress>? progress, CancellationToken cancellationToken)
+    /// <summary>
+    /// Polls the job until it is done. Gives up (<see cref="TimeoutException"/>) <see cref="Timeout"/> after the time
+    /// the server expects the job to be done. While queued that time follows the server's latest estimate, since the
+    /// queue really can grow; once the job runs it is fixed by the first running estimate, because a running job's
+    /// estimate only counts down (to 1 s, never 0) and would otherwise keep a job that has hung waiting for ever.
+    /// The job still runs on the server after a timeout.
+    /// </summary>
+    private async Task WaitForJobAsync(string jobId, DateTimeOffset? estimatedSince, IProgress<SegmentationProgress>? progress,
+        CancellationToken cancellationToken)
     {
-        var started = DateTime.UtcNow;
+        var deadline = Clock() + Timeout;
+        bool runningDeadline = false;
+        var bar = new JobProgress(estimatedSince);
         while (true)
         {
             var status = await _api.GetJobStatusAsync(jobId, cancellationToken).ConfigureAwait(false);
+            var now = Clock();
+            double? fraction = bar.Update(now, status.EtaSeconds);
+            string? detail = DescribeWait(status);
             switch (status.Status)
             {
                 case ApiJobState.Done:
@@ -149,17 +169,40 @@ public sealed class RemoteSegmentationService : ISegmentationService
                         ? "The server could not process this scan."
                         : $"The server could not process this scan: {status.Msg}");
                 case ApiJobState.InQueue:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId, fraction, detail,
+                        bar.EstimatedSince));
                     break;
                 default:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…", jobId));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…", jobId,
+                        fraction, detail, bar.EstimatedSince));
                     break;
             }
 
-            if (DateTime.UtcNow - started > Timeout)
-                throw new TimeoutException("The server is taking too long. Please try again later.");
+            if (status.EtaSeconds is int eta)
+            {
+                var expected = now + TimeSpan.FromSeconds(eta) + Timeout;
+                if (status.Status == ApiJobState.InQueue)
+                {
+                    if (expected > deadline) deadline = expected;
+                }
+                else if (!runningDeadline)
+                {
+                    deadline = expected;
+                    runningDeadline = true;
+                }
+            }
+            if (now > deadline)
+                throw new TimeoutException("The server is taking longer than expected.");
             await _delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>The time left and the scans ahead, as far as the server can tell; null when it can't tell either.</summary>
+    internal static string? DescribeWait(ApiJobStatus status)
+    {
+        string? left = status.EtaSeconds is int eta ? JobProgress.DescribeTimeLeft(eta) : null;
+        string? queue = status.Status == ApiJobState.InQueue ? JobProgress.DescribeQueue(status.QueuePosition) : null;
+        return left is null && queue is null ? null : string.Join(" · ", new[] { left, queue }.OfType<string>());
     }
 
     /// <summary>

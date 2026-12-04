@@ -33,7 +33,9 @@ public enum ApiMeshStyle
 
 public sealed record ApiJob(string Id);
 
-public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null);
+/// <param name="QueuePosition">While queued: the jobs the server runs before this one (the one running included).</param>
+/// <param name="EtaSeconds">While queued or running: the server's estimate of the seconds until this job is done.</param>
+public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null, int? QueuePosition = null, int? EtaSeconds = null);
 
 /// <summary>A file in a record. <see cref="MeshStyle"/> is set for mz3 files only.</summary>
 public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle? MeshStyle = null);

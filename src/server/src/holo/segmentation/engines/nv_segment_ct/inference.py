@@ -113,16 +113,29 @@ def stream(
     report(0, total)
     for i, row in enumerate(rows):
         with timer("inference"):
-            for first in range(0, len(row.windows), n):
+            first = 0
+            while first < len(row.windows):
                 batch = row.windows[first : first + n]
-                crops = torch.stack([image[0, :, x, y, z] for x, y, z in batch])  # [n, 1, 128, 128, 128]
-                coords: list[Sequence[slice]] = [(slice(0, 1), slice(None), x, y, z) for x, y, z in batch]
-                scores = forward(model, crops, coords, device)
+                try:
+                    scores = _forward_windows(model, image, batch, device)
+                except torch.OutOfMemoryError:
+                    if n == 1:
+                        raise
+                    scores = None
+                if scores is None:  # after the handler: its traceback holds the failed pass's memory until it ends
+                    # The driver's free memory overstates what it will hand out (Intel Arc: memory shared with
+                    # every other program), so the plan can ask for too many: halve it, rounding up (3 → 2, not 1),
+                    # for the rest of the job.
+                    n = (n + 1) // 2
+                    log.warning("Device out of memory: running %d window(s) per pass", n)
+                    device.empty_cache()
+                    continue
                 for window_scores, (x, y, z) in zip(scores, batch, strict=True):
                     in_buffer = slice(z.start - base, z.stop - base)
                     score_buffer[:, x, y, in_buffer] += window_scores.to(where)  # fp16 on CUDA: added as float32
                     count_buffer[x, y, in_buffer] += 1
-                del crops, scores
+                del scores
+                first += len(batch)
             device.sync()
         done += len(row.windows)
         if done < total:
@@ -146,6 +159,15 @@ def stream(
                 _shift(score_buffer, end - base)
                 _shift(count_buffer, end - base)
             base = end
+
+
+def _forward_windows(
+    model: VISTA3D, image: torch.Tensor, batch: list[tuple[slice, slice, slice]], device: Device
+) -> torch.Tensor:
+    """The model's scores for these windows of the padded image, in one pass."""
+    crops = torch.stack([image[0, :, x, y, z] for x, y, z in batch])  # [n, 1, 128, 128, 128]
+    coords: list[Sequence[slice]] = [(slice(0, 1), slice(None), x, y, z) for x, y, z in batch]
+    return forward(model, crops, coords, device)
 
 
 class ScanTooWideError(RuntimeError):

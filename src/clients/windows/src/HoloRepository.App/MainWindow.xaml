@@ -48,16 +48,6 @@
                         <SymbolIcon Symbol="View" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Consultation" Tag="consultation">
-                    <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Video" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Content="Clinical notes" Tag="notes">
-                    <NavigationViewItem.Icon>
-                        <SymbolIcon Symbol="Document" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
             </NavigationView.MenuItems>
 
             <Frame x:Name="ContentFrame" />
