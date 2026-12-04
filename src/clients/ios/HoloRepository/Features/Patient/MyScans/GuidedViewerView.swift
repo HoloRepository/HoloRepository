@@ -113,10 +113,14 @@ struct GuidedViewerView: View {
 
     private func explanationCard(scan: PatientScan, tapped: Structure?) -> some View {
         let title = tapped?.patientName ?? "What you're looking at"
+        let isExample = viewerModel?.bridge.isShowingPlaceholder == true
         let text = tapped?.patientDescription
             ?? scan.study.patientDescription
-            ?? "This is a 3D picture made from your scan."
+            ?? (isExample ? "This shows where the parts of your body are." : "This is a 3D picture made from your scan.")
         let content = VStack(alignment: .leading, spacing: Theme.Spacing.s) {
+            if isExample {
+                PlaceholderModelNote(text: "This is an example picture, not your own scan.")
+            }
             Text(title)
                 .font(.headline)
             Text(text)

@@ -5,19 +5,19 @@ Native iOS client for HoloRepository 2027 (UCL IXN). Clinicians review 3D medica
 ## Current goal: December viewer
 The team plan (confirmed 24 Nov 2026) sets mobile's December target to **viewing only**: the 3D viewer. Later mobile reporting and collaboration are undecided, not committed. Work comes from these issues:
 - **MOB-01 / SYS-5:** agree what viewing covers, the supported devices and iOS versions, and sample versus live data.
-- **MOB-02 / SYS-13:** the viewer itself, working from sample meshes.
-- **MOB-03 / SYS-14:** showing the server's real mesh output (`.mz3`), only if MOB-01 says December needs it.
+- **MOB-02 / SYS-13:** the viewer itself (NiiVue in a web view).
+- **MOB-03 / SYS-14:** showing the server's real mesh output (`.mz3`). Started: the doctor's Scans tab has "Scans from the server".
 - **MOB-04 / SYS-15:** testing on the agreed devices and packaging the demo.
 
 The role screens (sign-in, doctor and patient tabs, reports, tasks, MDT sessions, notes, appointments) are a **mock-data prototype waiting on scope**. Keep them building and working, but don't extend them; put new work into the viewer. Don't delete them or the mock data either: they're evidence for the later scope decision, and the shared mock data is also used by Android.
 
 The shared AI/reporting (ClinicAVT, Granite 4.1, SNOMED-CT, NICE) and Webex/collaboration work runs on the on-premise server for every client, in January–February. It isn't built inside this app.
 
-Everything stays on **mock data**: no real backend, network calls or authentication, until MOB-01 agrees a live viewer (MOB-03).
+Everything else stays on **mock data**. The only network calls are the viewer's reads from the HoloRepository server (`GET /records`, `GET /files/{id}`); no uploads and no authentication.
 
 **Do not build yet (later, or not committed):**
 - Real authentication, MFA, biometric login, lockout, invitations by SMS or email
-- Network calls to the server (keep everything behind `MockDataService`), except the viewer's mesh download once MOB-03 is agreed
+- Any other network calls (patients, reports and the rest stay behind `MockDataService`), and uploading scans from the app
 - New reporting, task, MDT, notes or appointment features
 - Live marker sync, Webex, AI transcription, SNOMED-CT or NICE lookups
 - Notifications, family/caregiver access
@@ -64,9 +64,15 @@ HoloRepository/
 - Patient identity is linked to a verified clinical record, not just an email.
 
 ## 3D viewer
-The 3D model is the team's shared web viewer inside a `WKWebView`. Never rebuild 3D natively. Talk to it only through `ViewerBridge`:
+The 3D model is the shared web viewer (`../shared/viewer/holo_viewer.html`) inside a `WKWebView`. Never rebuild 3D natively. Talk to it only through `ViewerBridge`:
 - Swift → JS: `HoloViewer.loadCase(case)`, `HoloViewer.setVisible(ids)`, `HoloViewer.resetView()`, `HoloViewer.setOpacity(group, value)`
-- JS → Swift: `{type: "ready"}`, `{type: "tap", id}`
+- JS → Swift: `{type: "ready"}`, `{type: "tap", id}`, `{type: "loaded", id, renderer}`, `{type: "error", message}`
+- **NiiVue** (0.69.0, the same copy as the Windows client) draws `.mz3` surface meshes: a case's whole `mesh` (the server's coloured mesh, in its own colours), or one `mesh` per structure once meshes come per organ. Mock studies have no meshes and get the placeholder drawing (`holo_viewer_placeholder.js`), as does a device without WebGL 2.
+- The placeholder is always labelled as an example (`PlaceholderModelNote`, shown while `ViewerBridge.isShowingPlaceholder`), as the Windows client labels its offline demo: doctors see "Sample shapes, not this patient's scan", patients "This is an example picture, not your own scan." The label goes away by itself when a real mesh loads.
+- The app makes no meshes itself: they come from the HoloRepository server.
+- The page loads through `ViewerSchemeHandler` (`holo-viewer://app/…`): the page and NiiVue from the app bundle (flat, so viewer file names must be unique), and downloaded meshes as `server/<name>` from `ServerFileCache` (the app's caches folder). The page itself never uses the network.
+- Tapping casts a ray through NiiVue's camera matrix in the page (`holo_viewer.js`) and names the structure hit. A whole server mesh isn't split into structures, so taps on it name nothing. Structures faded below half opacity are tapped through.
+- Debug builds (Xcode scheme arguments, or `xcrun simctl launch <device> uk.ac.ucl.holorepository <args>`): `-demoViewer s-001` opens that mock study's viewer, `-demoViewer server` the newest server scan, `-demoServerScans YES` the server scan list. Each skips sign-in.
 - **CT only.** The daemon segments CT with NVIDIA NV-Segment-CT. Every study is 3D-ready: no modality filter, no modality icons, no "no 3D model" state. Keep the `Modality` type (just `.ct`) so other modalities can be added later.
 - Structure IDs are NV-Segment-CT label names exactly as the model outputs them (e.g. `"kidney mass"`, `"right kidney"`, `"left rib 9"`); `name` is the display name. Don't invent IDs for structures the model doesn't segment.
 - Structure groups: lesions, organs, vessels, bones, muscles. Lesions are always #FF2D95 (`Theme.lesion`) and nothing else uses that colour.
@@ -77,9 +83,10 @@ The 3D model is the team's shared web viewer inside a `WKWebView`. Never rebuild
 ### The team's server and other clients
 - The HoloRepository server is in `src/server`. Its API is `src/server/API contract.md` (generated from the code, so don't edit it). You upload a CT, poll the job, then download the record's files, including one `.mz3` mesh holding every organ, in a `coloured` or `textured` style. The server has no accounts, and nothing for patients, users, reports or MDT sessions.
 - Organ names come from the server's `src/server/src/holo/segmentation/labels.json`.
-- Windows (`src/clients/windows`), the server's own test viewer and the macOS branches all show those meshes with NiiVue in a web view. Whether iOS moves to NiiVue for MOB-02/03 is still to be decided; either way, Swift talks to the page only through `ViewerBridge`.
-- If the app talks to the server, its Swift types copy the API contract's names and values exactly, with a comment naming the contract version, and stay separate from the app's own models.
-- Mesh files from public test scans need the team's agreement on licence and size before they go in the repo.
+- Windows (`src/clients/windows`), the server's own test viewer and the macOS branches all show those meshes with NiiVue in a web view, as iOS does. The server sends every organ in one mesh with no label per vertex, so iOS shows it as one whole model: no organ show/hide or tap-to-name for server scans until the server sends a mesh per organ (or a label per vertex), or the app splits it as the Windows client's `ServerMeshSplitter` does.
+- **iOS server code** is in `Core/Services/HoloServerAPI.swift`: `API…` types copy the contract (v0.1.0) exactly and stay separate from the app's own models; `HoloServerClient` reads only; `HoloServerSettings` keeps the address (default `http://127.0.0.1:8000`, for the Simulator with the server on the same Mac; a phone needs the Mac's network address, and the server listening on the network). Screens: `Features/Doctor/Imaging/ServerScansView.swift` and `ServerScanViewerView.swift`.
+- Server records have no patient, name or date, so they're listed by short id, newest first, and aren't linked to the mock patients.
+- Plain `http://` to 127.0.0.1 works in the Simulator. A real iPhone reaching the Mac over Wi-Fi may need App Transport Security's "Allow Local Networking" and a Local Network usage description, added in Xcode (target › Info); never by hand-editing the project.
 
 ## Design
 - Minimal native iOS: standard SwiftUI components, white space, no gradients or heavy shadows.
