@@ -119,6 +119,29 @@ enum RenderPreset: String, CaseIterable, Identifiable {
     }
 }
 
+/// One structure the server found in a scan, as listed in the inspector.
+struct Organ: Identifiable, Hashable {
+    /// The server's label id.
+    let id: Int
+    let name: String
+    /// The structure this is part of (a liver's vessels are part of the liver), if any.
+    let parent: Int?
+    /// Its colour on the slices.
+    let colour: Color
+    let millilitres: Double
+
+    /// From the page's description: `{ id, name, parent, rgb: [r, g, b], millilitres }`.
+    init?(_ object: [String: Any]) {
+        guard let id = object["id"] as? Int, let name = object["name"] as? String else { return nil }
+        self.id = id
+        self.name = name
+        parent = object["parent"] as? Int
+        let rgb = (object["rgb"] as? [Double] ?? [128, 128, 128]).map { $0 / 255 }
+        colour = Color(red: rgb[0], green: rgb[1], blue: rgb[2])
+        millilitres = object["millilitres"] as? Double ?? 0
+    }
+}
+
 /// Owns the WKWebView that runs NiiVue and is the only place that talks to it.
 ///
 /// Swift → JavaScript: `callAsyncJavaScript("window.holo.<function>(…)")`
@@ -146,6 +169,27 @@ final class ViewerController {
     private(set) var lighting: Double = 0.6
     private(set) var cutaway = false
 
+    // Server result (a finished job, shown instead of a scan)
+    private(set) var loadedResult: ServerJob?
+    /// The structures in the result's label map, by name.
+    private(set) var organs: [Organ] = []
+    /// Organs hidden on the slices.
+    private(set) var hiddenOrgans: Set<Int> = []
+    /// The style picked for 3D models; kept for the next result.
+    private(set) var meshStyle: MeshStyle = .textured
+    /// The style of the model on screen; nil when the result has no model.
+    private(set) var shownMeshStyle: MeshStyle?
+    /// The style the picker shows: the one being switched to, else the one on screen.
+    var pickedMeshStyle: MeshStyle { meshProgress != nil ? meshStyle : shownMeshStyle ?? meshStyle }
+    /// While the model is being switched to the other style: what is happening.
+    private(set) var meshProgress: String?
+    private(set) var meshError: String?
+    private(set) var labelOpacity = 0.5
+    private(set) var meshOpacity = 1.0
+
+    /// True while a scan or a server result is shown, or being opened.
+    var isShowingSomething: Bool { loadedScan != nil || loadedResult != nil }
+
     /// Called with the files the user drops onto the viewer.
     @ObservationIgnored var onDropFiles: (([URL]) -> Void)? {
         get { webView.onDropFiles }
@@ -154,7 +198,12 @@ final class ViewerController {
 
     @ObservationIgnored let webView: ViewerWebView
     @ObservationIgnored private let fileServer = ViewerSchemeHandler()
-    @ObservationIgnored private var pendingScan: Scan?
+    /// What to show once the page is ready (it isn't yet, or is restarting).
+    @ObservationIgnored private var pending: Pending?
+    private enum Pending {
+        case scan(Scan)
+        case result(ServerJob)
+    }
     /// Number of the newest load. Messages from older loads (replaced or closed) are ignored,
     /// so a slow scan can never show up after the user has moved on.
     @ObservationIgnored private var loadID = 0
@@ -190,13 +239,14 @@ final class ViewerController {
 
     func load(_ scan: Scan) {
         guard pageReady else {
-            pendingScan = scan // viewer page not ready yet; load once it is
+            pending = .scan(scan) // viewer page not ready yet; load once it is
             errorAfterRestart = nil // the user has moved on from the scan that stopped the page
             return
         }
         loadID += 1
         loadRunning = true
         loadedScan = scan
+        clearResult()
         locationText = "" // the old scan's position means nothing for this one
         status = .loading(scan.format == .dicom ? "Reading \(scan.imageFiles.count) DICOM files…" : "Reading NIfTI file…")
         volumeInfo = ""
@@ -208,6 +258,100 @@ final class ViewerController {
               "urls": urls, "names": names], load: loadID)
     }
 
+    // MARK: - Server results
+
+    /// Shows a finished job's results: the CT the server read, its organs over it on the slices, and
+    /// the 3D model in the 3D view. They are downloaded from the server into memory, never saved.
+    func loadResult(_ job: ServerJob) {
+        guard pageReady else {
+            pending = .result(job)
+            errorAfterRestart = nil
+            return
+        }
+        loadID += 1
+        loadRunning = true
+        loadedScan = nil
+        clearResult()
+        loadedResult = job
+        locationText = ""
+        volumeInfo = ""
+        windowCenter = nil
+        windowWidth = nil
+        guard let ct = job.ctFile else {
+            loadRunning = false
+            status = .failed("The server didn't list this job's files. It may be a different version of the server.")
+            return
+        }
+        status = .loading("Downloading the results…")
+        let client = ServerClient(baseURL: job.server)
+        // The picked style, or the coloured one for results that only have that.
+        let style = [meshStyle, .coloured].first { job.meshFile($0) != nil }
+        shownMeshStyle = style
+        var kinds = ["ct"]
+        var sources = [client.fileURL(ct.id)]
+        if let labels = job.labelsFile {
+            kinds.append("labels")
+            sources.append(client.fileURL(labels.id))
+        }
+        if let style, let mesh = job.meshFile(style) {
+            kinds.append("mesh")
+            sources.append(client.fileURL(mesh.id))
+        }
+        let urls = fileServer.publish(sources).map(\.absoluteString)
+        call("return await window.holo.loadResult(id, files, style, options)",
+             ["id": loadID, "files": Dictionary(uniqueKeysWithValues: zip(kinds, urls)),
+              "style": style?.rawValue ?? "", "options": ["labelOpacity": labelOpacity, "meshOpacity": meshOpacity]],
+             load: loadID)
+    }
+
+    func setMeshStyle(_ style: MeshStyle) {
+        meshStyle = style
+        meshError = nil
+        guard let job = loadedResult, status == .ready, style != shownMeshStyle, let file = job.meshFile(style) else { return }
+        let url = fileServer.publish([ServerClient(baseURL: job.server).fileURL(file.id)], group: "mesh")[0]
+        meshProgress = "Loading the model…"
+        call("window.holo.setMeshStyle(id, url, style)", ["id": loadID, "url": url.absoluteString, "style": style.rawValue])
+    }
+
+    func setLabelOpacity(_ value: Double) {
+        labelOpacity = value
+        call("window.holo.setLabelOpacity(value)", ["value": value])
+    }
+
+    func setMeshOpacity(_ value: Double) {
+        meshOpacity = value
+        call("window.holo.setMeshOpacity(value)", ["value": value])
+    }
+
+    func setHidden(_ organ: Organ, _ hidden: Bool) {
+        if hidden { hiddenOrgans.insert(organ.id) } else { hiddenOrgans.remove(organ.id) }
+        sendHiddenOrgans()
+    }
+
+    func setAllOrgansHidden(_ hidden: Bool) {
+        hiddenOrgans = hidden ? Set(organs.map(\.id)) : []
+        sendHiddenOrgans()
+    }
+
+    private func sendHiddenOrgans() {
+        call("window.holo.setHiddenOrgans(ids)", ["ids": hiddenOrgans.sorted()])
+    }
+
+    /// Moves the crosshair into the organ, so the slice views show it.
+    func goTo(_ organ: Organ) {
+        call("window.holo.goToOrgan(id)", ["id": organ.id])
+    }
+
+    private func clearResult() {
+        loadedResult = nil
+        organs = []
+        hiddenOrgans = []
+        shownMeshStyle = nil
+        meshProgress = nil
+        meshError = nil
+        fileServer.unpublish(group: "mesh")
+    }
+
     /// Takes the previous scan off screen and shows that this one is being opened, while the app
     /// checks its files are still there (which can take a moment on a network drive).
     func showOpening(_ scan: Scan) {
@@ -216,6 +360,7 @@ final class ViewerController {
         loadRunning = false
         fileServer.unpublish(group: "scan")
         loadedScan = scan
+        clearResult()
         status = .loading("Opening \(scan.name)…")
         volumeInfo = ""
         windowCenter = nil
@@ -238,10 +383,11 @@ final class ViewerController {
     func unload() {
         loadID += 1 // drops any load still running
         loadRunning = false
-        pendingScan = nil
+        pending = nil
         errorAfterRestart = nil
         fileServer.unpublish(group: "scan")
         loadedScan = nil
+        clearResult()
         status = pageReady ? .idle : .starting
         volumeInfo = ""
         windowCenter = nil
@@ -322,7 +468,7 @@ final class ViewerController {
 
     fileprivate func handle(_ body: [String: Any]) {
         let type = body["type"] as? String
-        if ["progress", "loaded", "error"].contains(type), (body["id"] as? Int) != loadID {
+        if ["progress", "loaded", "error", "meshProgress", "meshStyle"].contains(type), (body["id"] as? Int) != loadID {
             return // from a load that was replaced or closed
         }
         switch type {
@@ -335,9 +481,12 @@ final class ViewerController {
             if let message = errorAfterRestart {
                 errorAfterRestart = nil
                 status = .failed(message)
-            } else if let pending = pendingScan {
-                pendingScan = nil
-                load(pending)
+            } else if let next = pending {
+                pending = nil
+                switch next {
+                case .scan(let scan): load(scan)
+                case .result(let job): loadResult(job)
+                }
             }
         case "progress":
             status = .loading(body["message"] as? String ?? "Loading…")
@@ -346,6 +495,9 @@ final class ViewerController {
             status = .ready
             volumeInfo = body["info"] as? String ?? ""
             looksLikeCT = body["looksLikeCT"] as? Bool ?? false
+            if loadedResult != nil {
+                organs = (body["organs"] as? [[String: Any]] ?? []).compactMap(Organ.init)
+            }
             fileServer.unpublish(group: "scan")
             setRenderPreset(renderPreset == .standard || looksLikeCT ? renderPreset : .standard, showIn3D: false)
             setCutaway(cutaway)
@@ -353,6 +505,17 @@ final class ViewerController {
             loadRunning = false
             status = .failed(body["message"] as? String ?? "Unknown viewer error")
             fileServer.unpublish(group: "scan")
+        case "meshProgress":
+            meshProgress = body["message"] as? String
+        case "meshStyle":
+            meshProgress = nil
+            fileServer.unpublish(group: "mesh")
+            if let error = body["error"] as? String {
+                meshError = error
+                meshStyle = shownMeshStyle ?? meshStyle // the picker goes back to what is shown
+            } else {
+                shownMeshStyle = MeshStyle(rawValue: body["style"] as? String ?? "")
+            }
         case "renderPreset":
             // The page left Bone or Skin itself (the user dragged the brightness in the 3D view).
             renderPreset = RenderPreset(rawValue: body["value"] as? String ?? "") ?? .standard
@@ -379,23 +542,28 @@ final class ViewerController {
     /// instead, and can try again.
     fileprivate func pageProcessEnded() {
         viewerLog.error("Viewer page stopped; reloading it")
-        var scan = loadedScan
-        if loadRunning, scan != nil {
-            scan = nil
+        var next: Pending? = loadedScan.map { .scan($0) } ?? loadedResult.map { .result($0) }
+        if loadRunning, next != nil {
+            next = nil
+            errorAfterRestart = loadedResult != nil
+                ? "The viewer stopped while opening these results. They may be too large to show on this Mac."
+                : "The viewer stopped while opening this scan. The scan may be too large to show on this Mac."
             loadedScan = nil
-            errorAfterRestart = "The viewer stopped while opening this scan. The scan may be too large to show on this Mac."
         }
         loadRunning = false
         pageReady = false
         pageNumber += 1
         loadID += 1
         fileServer.unpublish(group: "scan")
+        let result = loadedResult
+        clearResult()
+        loadedResult = errorAfterRestart == nil ? nil : result // keeps the title on the error
         status = .starting
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
         locationText = ""
-        pendingScan = scan
+        pending = next
         webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
     }
 }
