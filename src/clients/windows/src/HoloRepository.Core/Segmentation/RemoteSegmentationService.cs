@@ -23,7 +23,13 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// How long to wait for a job beyond the server's latest estimate (or, with no estimate, at all) before giving up.
+    /// </summary>
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(30);
+
+    /// <summary>The current time; replaceable for tests.</summary>
+    public Func<DateTimeOffset> Clock { get; init; } = () => DateTimeOffset.UtcNow;
 
     public async Task<SegmentationResult> SegmentAsync(SegmentationRequest request, IProgress<SegmentationProgress>? progress = null,
         CancellationToken cancellationToken = default)
@@ -56,7 +62,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
                 progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Sent. Waiting for the server…", jobId));
             }
 
-            await WaitForJobAsync(jobId, progress, cancellationToken).ConfigureAwait(false);
+            await WaitForJobAsync(jobId, request.ResumeEstimatedSince, progress, cancellationToken).ConfigureAwait(false);
 
             progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the results…"));
             var records = await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false);
@@ -134,14 +140,21 @@ public sealed class RemoteSegmentationService : ISegmentationService
         _ => error.Message,
     };
 
-    private async Task WaitForJobAsync(string jobId, IProgress<SegmentationProgress>? progress, CancellationToken cancellationToken)
+    /// <summary>
+    /// Polls the job until it is done. Gives up (<see cref="TimeoutException"/>) after <see cref="Timeout"/> beyond the
+    /// server's latest estimate, so a long queue the server can account for does not time out; the job then still runs
+    /// on the server.
+    /// </summary>
+    private async Task WaitForJobAsync(string jobId, DateTimeOffset? estimatedSince, IProgress<SegmentationProgress>? progress,
+        CancellationToken cancellationToken)
     {
-        var started = DateTime.UtcNow;
-        var bar = new JobProgress();
+        var deadline = Clock() + Timeout;
+        var bar = new JobProgress(estimatedSince);
         while (true)
         {
             var status = await _api.GetJobStatusAsync(jobId, cancellationToken).ConfigureAwait(false);
-            double? fraction = bar.Update(DateTime.UtcNow - started, status.EtaSeconds);
+            var now = Clock();
+            double? fraction = bar.Update(now, status.EtaSeconds);
             string? detail = DescribeWait(status);
             switch (status.Status)
             {
@@ -152,16 +165,19 @@ public sealed class RemoteSegmentationService : ISegmentationService
                         ? "The server could not process this scan."
                         : $"The server could not process this scan: {status.Msg}");
                 case ApiJobState.InQueue:
-                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId, fraction, detail));
+                    progress?.Report(new SegmentationProgress(SegmentationStage.Queued, "Waiting for the server…", jobId, fraction, detail,
+                        bar.EstimatedSince));
                     break;
                 default:
                     progress?.Report(new SegmentationProgress(SegmentationStage.Processing, status.Msg ?? "Analysing the scan…", jobId,
-                        fraction, detail));
+                        fraction, detail, bar.EstimatedSince));
                     break;
             }
 
-            if (DateTime.UtcNow - started > Timeout)
-                throw new TimeoutException("The server is taking too long. Please try again later.");
+            if (status.EtaSeconds is int eta && now + TimeSpan.FromSeconds(eta) + Timeout > deadline)
+                deadline = now + TimeSpan.FromSeconds(eta) + Timeout;
+            if (now > deadline)
+                throw new TimeoutException("The server is taking longer than expected.");
             await _delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
     }

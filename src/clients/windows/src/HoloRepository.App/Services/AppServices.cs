@@ -176,8 +176,12 @@ public sealed class AppServices
 
     // ---- Jobs left running on the server --------------------------------------------------------
 
-    /// <summary>A job the server accepted that the user stopped waiting for; Find organs picks it up again.</summary>
-    public sealed record PendingJob(string JobId, Uri Server, SegmentationModelInfo Model, IReadOnlyList<SegmentationAddonInfo> Addons);
+    /// <summary>
+    /// A job the server accepted that the user stopped waiting for; Find organs picks it up again.
+    /// <paramref name="EstimatedSince"/> keeps the progress bar's place (see <see cref="JobProgress"/>).
+    /// </summary>
+    public sealed record PendingJob(string JobId, Uri Server, SegmentationModelInfo Model, IReadOnlyList<SegmentationAddonInfo> Addons,
+        DateTimeOffset? EstimatedSince = null);
 
     private readonly Dictionary<string, PendingJob> _pendingJobs = new();
 

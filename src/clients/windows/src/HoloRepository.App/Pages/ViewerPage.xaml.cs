@@ -539,7 +539,7 @@ public sealed partial class ViewerPage : Page
         {
             var (resumeService, resumeLease) = _services.BeginSegmentation();
             using (resumeLease)
-                await RunSegmentationAsync(pending.Model, pending.Addons, resumeService, pending.JobId);
+                await RunSegmentationAsync(pending.Model, pending.Addons, resumeService, pending.JobId, pending.EstimatedSince);
             return;
         }
         var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
@@ -621,7 +621,7 @@ public sealed partial class ViewerPage : Page
     }
 
     private async Task RunSegmentationAsync(SegmentationModelInfo model, IReadOnlyList<SegmentationAddonInfo> addons,
-        ISegmentationService service, string? resumeJobId = null)
+        ISegmentationService service, string? resumeJobId = null, DateTimeOffset? resumeEstimatedSince = null)
     {
         if (_seriesId is null) return;
         string seriesId = _seriesId;
@@ -638,21 +638,33 @@ public sealed partial class ViewerPage : Page
         // whatever this app does, so the action only stops waiting; the job id is kept so Find organs resumes it.
         CancelSegmentButton.Content = resumeJobId is null ? "Cancel" : "Stop waiting";
         string? jobId = resumeJobId;
+        var estimatedSince = resumeEstimatedSince;
         var progress = new Progress<SegmentationProgress>(p =>
         {
             SegmentProgressText.Text = p.Message;
             ShowSegmentProgress(p.Fraction, p.Detail);
-            if (p.JobId is null || p.JobId == jobId || server is null) return;
-            jobId = p.JobId;
-            _services.SetPendingJob(seriesId, new AppServices.PendingJob(jobId, server, model, addons));
-            CancelSegmentButton.Content = "Stop waiting";
+            bool newJob = p.JobId is not null && p.JobId != jobId;
+            bool newEstimate = p.EstimatedSince is not null && p.EstimatedSince != estimatedSince;
+            if (server is null || !(newJob || newEstimate)) return;
+            if (newJob)
+            {
+                jobId = p.JobId;
+                CancelSegmentButton.Content = "Stop waiting";
+            }
+            estimatedSince = p.EstimatedSince ?? estimatedSince;
+            if (jobId is not null)
+                _services.SetPendingJob(seriesId, new AppServices.PendingJob(jobId, server, model, addons, estimatedSince));
         });
         if (resumeJobId is not null && server is not null)
-            _services.SetPendingJob(seriesId, new AppServices.PendingJob(resumeJobId, server, model, addons));
+            _services.SetPendingJob(seriesId, new AppServices.PendingJob(resumeJobId, server, model, addons, estimatedSince));
 
         try
         {
-            var request = new SegmentationRequest(seriesId, series, model, addons) { ResumeJobId = resumeJobId };
+            var request = new SegmentationRequest(seriesId, series, model, addons)
+            {
+                ResumeJobId = resumeJobId,
+                ResumeEstimatedSince = resumeEstimatedSince,
+            };
             var result = await service.SegmentAsync(request, progress, _segmentCts.Token);
             _services.SetPendingJob(seriesId, null);
             _services.SetSegmentation(result);
@@ -662,6 +674,11 @@ public sealed partial class ViewerPage : Page
             SegmentNoteText.Text = jobId is null
                 ? "Cancelled."
                 : "Stopped waiting. The server is still working on this scan; press Find organs to pick up the result.";
+        }
+        catch (TimeoutException) when (jobId is not null)
+        {
+            // This app stopped waiting, but the job still runs on the server: keep it so Find organs picks it up.
+            SegmentNoteText.Text = "The server is taking longer than expected. It is still working on this scan; press Find organs to check again.";
         }
         catch (OperationCanceledException)
         {
