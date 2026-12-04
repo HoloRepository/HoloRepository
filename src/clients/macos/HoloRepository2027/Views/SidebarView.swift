@@ -40,7 +40,7 @@ struct SidebarView: View {
     }
 
     private var list: some View {
-        List(selection: Binding(get: { model.selectedScanID }, set: { model.select($0) })) {
+        List(selection: Binding(get: { model.selectedID }, set: { model.select($0) })) {
             if !model.openedScans.isEmpty {
                 Section {
                     ForEach(model.openedScans) { scan in
@@ -77,13 +77,15 @@ struct SidebarView: View {
             if !serverJobs.jobs.isEmpty {
                 Section("Server jobs") {
                     ForEach(serverJobs.jobs) { job in
+                        // A finished job opens its results; the others can't be selected.
                         ServerJobRow(job: job)
-                            .selectionDisabled()
+                            .tag(job.id)
+                            .selectionDisabled(!job.hasResults)
                             .contextMenu {
                                 if case .uploading = job.state {
                                     Button("Stop Sending") { serverJobs.cancelUpload(job) }
                                 } else {
-                                    Button("Remove from List") { serverJobs.remove(job) }
+                                    Button("Remove from List") { model.removeJob(job) }
                                         .help("The results stay on the server")
                                 }
                             }
@@ -92,6 +94,10 @@ struct SidebarView: View {
             }
         }
         .onDeleteCommand {
+            if let job = model.selectedJob {
+                model.removeJob(job)
+                return
+            }
             guard let scan = model.selectedScan else { return }
             if scan.isRecent { model.removeFromRecents(scan) } else { model.close(scan) }
         }
@@ -108,7 +114,14 @@ struct SidebarView: View {
 
             Spacer()
 
-            if let scan = model.selectedScan {
+            if let job = model.selectedJob {
+                Button {
+                    model.removeJob(job)
+                } label: {
+                    Label("Remove", systemImage: "minus.circle")
+                }
+                .help("Remove from the list. The results stay on the server.")
+            } else if let scan = model.selectedScan {
                 if scan.isRecent {
                     Button {
                         model.removeFromRecents(scan)
