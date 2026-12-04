@@ -26,7 +26,7 @@ struct ContentView: View {
             model.importItems(urls)
             return true
         }
-        .sheet(item: $model.importChoice) { result in
+        .sheet(item: $model.importChoice, onDismiss: model.finishChoice) { result in
             ScanPickerSheet(result: result)
         }
         .alert(item: $model.message) { message in
@@ -54,11 +54,19 @@ private struct ViewerPane: View {
             Divider()
             StatusBar()
         }
-        .navigationTitle(viewer.loadedScan?.name ?? "HoloRepository 2027")
+        .navigationTitle(viewer.loadedScan?.name ?? "HoloRepository2027")
         .navigationSubtitle(viewer.loadedScan.map { "\($0.format.title) · \($0.summary)" } ?? "")
     }
 
     @ViewBuilder private var overlay: some View {
+        if let scan = model.selectedScan, scan.id == model.notFoundScanID {
+            ScanNotFoundView(scan: scan)
+        } else {
+            statusOverlay
+        }
+    }
+
+    @ViewBuilder private var statusOverlay: some View {
         switch viewer.status {
         case .starting:
             ProgressView("Starting viewer…").padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
@@ -67,13 +75,41 @@ private struct ViewerPane: View {
         case .loading(let message):
             ProgressView(message).padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
         case .failed(let message):
-            ContentUnavailableView("Couldn't show this scan", systemImage: "exclamationmark.triangle",
-                                   description: Text(message))
-                .padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
-                .frame(maxWidth: 480)
+            ContentUnavailableView {
+                Label("Couldn't show this scan", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Try Again") { model.retrySelected() }
+            }
+            .padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
+            .frame(maxWidth: 480)
         default:
             EmptyView()
         }
+    }
+}
+
+/// Shown when the selected Recent scan's files can't be found.
+private struct ScanNotFoundView: View {
+    @Environment(AppModel.self) private var model
+    let scan: Scan
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Scan not found", systemImage: "questionmark.folder")
+        } description: {
+            Text("“\(scan.name)” is no longer where it was. It may have been moved, renamed or deleted, or its drive isn't connected.")
+        } actions: {
+            Button("Try Again") { model.retrySelected() }
+                .help("Look for the scan's files again, for example after reconnecting its drive")
+            Button("Remove from Recent Scans") { model.removeFromRecents(scan) }
+                .help("The scan's files are not touched.")
+        }
+        .padding()
+        .background(.regularMaterial, in: .rect(cornerRadius: 10))
+        .frame(maxWidth: 480)
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -96,7 +132,7 @@ private struct WelcomeView: View {
             }
             .controlSize(.large)
             .buttonStyle(.borderedProminent)
-            .disabled(model.isImporting)
+            .disabled(!model.canImport)
             if model.isImporting { ProgressView("Looking for scans…").controlSize(.small) }
         }
         .padding(30)
@@ -138,9 +174,18 @@ private struct MainToolbar: ToolbarContent {
             } label: {
                 Label("Open…", systemImage: "folder").labelStyle(.titleAndIcon)
             }
+            .disabled(!model.canImport)
             .help("Open a NIfTI file, DICOM files or a DICOM folder from this Mac (⌘O)")
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            if let scan = model.selectedScan, !scan.isRecent {
+                Button {
+                    model.addToRecents(scan)
+                } label: {
+                    Label("Add to Recent", systemImage: "clock.arrow.circlepath").labelStyle(.titleAndIcon)
+                }
+                .help("Remember where this scan is so you can reopen it quickly. Nothing is copied. (⌘S)")
+            }
             Button {
                 showInspector.toggle()
             } label: {

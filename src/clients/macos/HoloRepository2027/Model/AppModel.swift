@@ -1,12 +1,13 @@
 import AppKit
 import Observation
 
-/// Coordinates opening files and the viewer. Views call into this.
+/// Coordinates opening files, Recent scans and the viewer. Views call into this.
 @Observable
 final class AppModel {
+    let recents = RecentScans()
     let viewer = ViewerController()
 
-    /// Scans opened this session. They disappear when the app quits.
+    /// Scans opened this session and not kept in Recent scans. They disappear when the app quits.
     private(set) var openedScans: [Scan] = []
     private(set) var selectedScanID: Scan.ID?
 
@@ -14,6 +15,14 @@ final class AppModel {
     var importChoice: ImportResult?
     private(set) var isImporting = false
     var message: UserMessage?
+    /// The selected Recent scan whose files couldn't be found, so the viewer can say so.
+    private(set) var notFoundScanID: Scan.ID?
+
+    /// Read access to files the user picked, for scans that aren't in Recent scans (those read
+    /// through their own bookmarks). Several scans from one folder share the same access.
+    @ObservationIgnored private var access: [Scan.ID: PickedFiles] = [:]
+    /// Access for the scans shown in the picker sheet, until it closes.
+    @ObservationIgnored private var choiceAccess: PickedFiles?
 
     struct UserMessage: Identifiable {
         let id = UUID()
@@ -22,13 +31,21 @@ final class AppModel {
     }
 
     var selectedScan: Scan? {
-        openedScans.first { $0.id == selectedScanID }
+        recents.scan(withID: selectedScanID) ?? openedScans.first { $0.id == selectedScanID }
+    }
+
+    /// False while files are being read or the user is choosing from several scans.
+    var canImport: Bool { !isImporting && importChoice == nil }
+
+    init() {
+        viewer.onDropFiles = { [weak self] urls in self?.importItems(urls) }
     }
 
     // MARK: - Opening
 
     /// Shows the Open panel. Files and folders are both allowed.
     func showOpenPanel() {
+        guard canImport else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -40,10 +57,11 @@ final class AppModel {
     }
 
     func importItems(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        // One import at a time: a second one could replace the scan list the user is choosing from.
+        guard !urls.isEmpty, canImport else { return }
         isImporting = true
+        let picked = PickedFiles(picking: urls)
         Task {
-            for url in urls { _ = url.startAccessingSecurityScopedResource() }
             let result = await Task.detached(priority: .userInitiated) { ScanImporter.importItems(at: urls) }.value
             isImporting = false
             if !result.warnings.isEmpty && result.scans.isEmpty {
@@ -52,18 +70,48 @@ final class AppModel {
                 message = UserMessage(title: "No scans found",
                                       detail: "Couldn't find any NIfTI (.nii, .nii.gz) or DICOM (.dcm) files in what you picked.")
             } else if result.scans.count == 1 {
-                open(result.scans[0])
+                open(result.scans[0], access: picked)
                 if !result.warnings.isEmpty {
                     message = UserMessage(title: "Opened with warnings", detail: result.warnings.joined(separator: "\n\n"))
                 }
             } else {
+                choiceAccess = picked
                 importChoice = result
             }
+            releaseIfUnused(picked) // nothing was opened
         }
     }
 
-    /// Shows a scan the importer found.
+    /// Called when the picker sheet closes. Gives up access to the scans the user didn't open.
+    func finishChoice() {
+        guard let picked = choiceAccess else { return }
+        choiceAccess = nil
+        releaseIfUnused(picked)
+    }
+
+    /// Shows a scan the importer found. It isn't added to Recent scans until the user asks.
     func open(_ scan: Scan) {
+        open(scan, access: choiceAccess)
+    }
+
+    private func open(_ scan: Scan, access picked: PickedFiles?) {
+        // The same files are already listed: show that entry rather than a second copy.
+        let files = Scan.fileSet(scan.imageFiles)
+        // A Recent scan shown as missing whose files the user has just found: point it at them.
+        if let lost = recents.missingScan(like: scan), (try? recents.relocate(lost.id, to: scan.imageFiles)) != nil {
+            if lost.id != selectedScanID { select(lost.id) } else { retrySelected() }
+            return
+        }
+        if let existing = recents.scan(matchingFiles: scan.imageFiles)
+            ?? openedScans.first(where: { Scan.fileSet($0.imageFiles) == files }) {
+            if existing.id != selectedScanID {
+                select(existing.id)
+            } else if viewer.loadedScan?.id != existing.id {
+                retrySelected()
+            }
+            return
+        }
+        if let picked, access[scan.id] == nil { access[scan.id] = picked }
         if !openedScans.contains(where: { $0.id == scan.id }) {
             openedScans.insert(scan, at: 0)
         }
@@ -73,16 +121,153 @@ final class AppModel {
     func select(_ id: Scan.ID?) {
         guard id != selectedScanID else { return }
         selectedScanID = id
+        notFoundScanID = nil
         guard let scan = selectedScan else {
             viewer.unload()
             return
         }
-        viewer.load(scan)
+        guard scan.isRecent else {
+            viewer.load(scan)
+            return
+        }
+        // Look the files up again: they may have been moved or deleted since the app started,
+        // or a drive that was missing may be connected now.
+        guard let (found, complete) = recents.reresolve(scan.id), complete else {
+            showNotFound(scan)
+            return
+        }
+        // Checking every file can be slow on a network drive, so it runs in the background.
+        // Meanwhile the previous scan is taken off screen, so it isn't mistaken for this one.
+        viewer.showOpening(found)
+        let files = found.imageFiles
+        Task {
+            let exist = await Task.detached(priority: .userInitiated) { RecentScans.filesExist(files) }.value
+            guard selectedScanID == found.id else { return } // the user has moved on
+            recents.setMissing(found.id, !exist)
+            if exist { viewer.load(found) } else { showNotFound(found) }
+        }
     }
 
-    /// Removes an opened scan from the sidebar.
+    /// Opens the selected scan again, for example after reconnecting its drive.
+    func retrySelected() {
+        guard let id = selectedScanID else { return }
+        selectedScanID = nil
+        select(id)
+    }
+
+    private func showNotFound(_ scan: Scan) {
+        recents.setMissing(scan.id, true)
+        viewer.unload()
+        notFoundScanID = scan.id
+    }
+
+    /// Removes an opened scan (not in Recent scans) from the sidebar.
     func close(_ scan: Scan) {
         openedScans.removeAll { $0.id == scan.id }
         if selectedScanID == scan.id { select(nil) }
+        viewer.forget(scan)
+        releaseAccess(for: scan.id)
+    }
+
+    // MARK: - Recent scans
+
+    /// Remembers where a scan is so it can be reopened quickly. Nothing is copied.
+    func addToRecents(_ scan: Scan) {
+        guard !scan.isRecent else { return }
+        do {
+            let kept = try recents.add(scan)
+            openedScans.removeAll { $0.id == scan.id }
+            if kept.id != scan.id {
+                // These files were already in Recent scans; show that entry instead.
+                if selectedScanID == scan.id { select(kept.id) }
+            } else {
+                viewer.updateLoadedScan(kept)
+            }
+            releaseAccess(for: scan.id) // Recent scans now has its own access
+        } catch {
+            message = UserMessage(title: "Couldn't add to Recent scans", detail: error.localizedDescription)
+        }
+    }
+
+    func addAllToRecents(_ scans: [Scan]) {
+        for scan in scans where recents.scan(withID: scan.id) == nil {
+            do {
+                _ = try recents.add(scan)
+                // Already open from earlier: list it once, under Recent scans.
+                if let opened = openedScans.first(where: { Scan.fileSet($0.imageFiles) == Scan.fileSet(scan.imageFiles) }) {
+                    if selectedScanID == opened.id {
+                        addToRecents(opened)
+                    } else {
+                        openedScans.removeAll { $0.id == opened.id }
+                        viewer.forget(opened)
+                        releaseAccess(for: opened.id)
+                    }
+                }
+                releaseAccess(for: scan.id)
+            } catch {
+                message = UserMessage(title: "Couldn't add \(scan.name) to Recent scans", detail: error.localizedDescription)
+                return
+            }
+        }
+    }
+
+    /// Changes the name shown in the app. The scan's files are not renamed.
+    func rename(_ scan: Scan, to newName: String) {
+        recents.rename(scan, to: newName)
+        if let renamed = recents.scan(withID: scan.id) { viewer.updateLoadedScan(renamed) }
+    }
+
+    /// Forgets a scan. Its files are not touched. If it's open, it stays open for this session.
+    func removeFromRecents(_ scan: Scan) {
+        let wasMissing = recents.isMissing(scan.id)
+        let stillShown = selectedScanID == scan.id && !wasMissing
+        // A scan that stays open keeps reading its files, so take over its access instead of ending it.
+        let kept = recents.remove(scan, keepAccess: stillShown)
+        guard selectedScanID == scan.id else { return }
+        if !stillShown {
+            select(nil)
+        } else {
+            access[scan.id] = PickedFiles(alreadyAccessing: kept)
+            var opened = scan
+            opened.isRecent = false
+            openedScans.insert(opened, at: 0)
+            viewer.updateLoadedScan(opened)
+        }
+    }
+
+    // MARK: - File access
+
+    /// The scan no longer needs its picked files. Access ends once no other scan shares it.
+    private func releaseAccess(for id: Scan.ID) {
+        guard let picked = access.removeValue(forKey: id) else { return }
+        releaseIfUnused(picked)
+    }
+
+    private func releaseIfUnused(_ picked: PickedFiles) {
+        guard picked !== choiceAccess, !access.values.contains(where: { $0 === picked }) else { return }
+        picked.release()
+    }
+}
+
+/// Read access to files outside the sandbox (from the Open panel, a drag or a bookmark).
+/// macOS counts each start; every start must be matched by one stop, or the access leaks
+/// until the app quits.
+private final class PickedFiles {
+    private var urls: [URL]
+
+    /// Starts access to what the user picked. URLs that need no access (start returns false)
+    /// must not be stopped, so they aren't kept.
+    init(picking urls: [URL]) {
+        self.urls = urls.filter { $0.startAccessingSecurityScopedResource() }
+    }
+
+    /// Takes over access that was already started elsewhere.
+    init(alreadyAccessing urls: [URL]) {
+        self.urls = urls
+    }
+
+    func release() {
+        urls.forEach { $0.stopAccessingSecurityScopedResource() }
+        urls = []
     }
 }
