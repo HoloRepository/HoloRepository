@@ -79,6 +79,11 @@ nonisolated struct ServerClient: Sendable {
         return try decode([Record].self, from: try await send(request))
     }
 
+    /// Where to download one of a finished job's files (`GET /files/{id}`).
+    func fileURL(_ fileID: String) -> URL {
+        url("files").appending(path: fileID)
+    }
+
     // MARK: - Helpers
 
     private func url(_ path: String) -> URL {
