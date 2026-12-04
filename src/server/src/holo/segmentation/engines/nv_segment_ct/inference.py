@@ -124,8 +124,9 @@ def stream(
                     scores = None
                 if scores is None:  # after the handler: its traceback holds the failed pass's memory until it ends
                     # The driver's free memory overstates what it will hand out (Intel Arc: memory shared with
-                    # every other program), so the plan can ask for too many: halve it for the rest of the job.
-                    n //= 2
+                    # every other program), so the plan can ask for too many: halve it, rounding up (3 → 2, not 1),
+                    # for the rest of the job.
+                    n = (n + 1) // 2
                     log.warning("Device out of memory: running %d window(s) per pass", n)
                     device.empty_cache()
                     continue

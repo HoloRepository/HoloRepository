@@ -270,6 +270,16 @@ def test_out_of_memory_runs_fewer_windows_per_pass(small, monkeypatch):
     assert model.passes[:3] == [4, 2, 1] and set(model.passes[3:]) == {1}
 
 
+def test_out_of_memory_halves_rounding_up(small, monkeypatch):
+    """3 windows that don't fit become 2, not 1: the job runs no slower than it has to."""
+    monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 3)
+    padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
+    rows = plan_rows(tuple(padded.shape[2:]))
+    model = Tight(fits=2)
+    list(stream(cast(VISTA3D, model), padded, padding, rows, CPU, None, StageTimer()))
+    assert model.passes[:2] == [3, 2] and max(model.passes[1:]) == 2
+
+
 def test_out_of_memory_on_one_window_fails_the_job(small, monkeypatch):
     monkeypatch.setattr(inference, "windows_per_pass", lambda *_: 2)
     padded, padding = pad(torch.rand(1, 1, 33, 17, 45))
