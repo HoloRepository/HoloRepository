@@ -29,6 +29,9 @@ struct ContentView: View {
         .sheet(item: $model.importChoice, onDismiss: model.finishChoice) { result in
             ScanPickerSheet(result: result)
         }
+        .sheet(item: $model.scanToSegment) { scan in
+            SendToServerSheet(scan: scan)
+        }
         .alert(item: $model.message) { message in
             Alert(title: Text(message.title), message: Text(message.detail))
         }
@@ -178,6 +181,16 @@ private struct MainToolbar: ToolbarContent {
             .help("Open a NIfTI file, DICOM files or a DICOM folder from this Mac (⌘O)")
         }
         ToolbarItemGroup(placement: .primaryAction) {
+            if let scan = model.selectedScan {
+                let problem = model.whyCantSegment(scan)
+                Button {
+                    model.segmentSelectedScan()
+                } label: {
+                    Label("Segment", systemImage: "square.3.layers.3d").labelStyle(.titleAndIcon)
+                }
+                .disabled(problem != nil)
+                .help(problem ?? "Send this scan to the HoloRepository server to find its organs (⇧⌘U)")
+            }
             if let scan = model.selectedScan, !scan.isRecent {
                 Button {
                     model.addToRecents(scan)

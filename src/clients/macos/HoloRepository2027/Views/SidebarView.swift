@@ -7,12 +7,13 @@ import SwiftUI
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(RecentScans.self) private var recents
+    @Environment(ServerJobs.self) private var serverJobs
     @State private var scanBeingRenamed: Scan?
     @State private var newName = ""
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.openedScans.isEmpty && recents.scans.isEmpty {
+            if model.openedScans.isEmpty && recents.scans.isEmpty && serverJobs.jobs.isEmpty {
                 ContentUnavailableView {
                     Label("No scans yet", systemImage: "tray")
                 } description: {
@@ -71,6 +72,22 @@ struct SidebarView: View {
                             Divider()
                             Button("Remove from Recent Scans") { model.removeFromRecents(scan) }
                         }
+                }
+            }
+            if !serverJobs.jobs.isEmpty {
+                Section("Server jobs") {
+                    ForEach(serverJobs.jobs) { job in
+                        ServerJobRow(job: job)
+                            .selectionDisabled()
+                            .contextMenu {
+                                if case .uploading = job.state {
+                                    Button("Stop Sending") { serverJobs.cancelUpload(job) }
+                                } else {
+                                    Button("Remove from List") { serverJobs.remove(job) }
+                                        .help("The results stay on the server")
+                                }
+                            }
+                    }
                 }
             }
         }
