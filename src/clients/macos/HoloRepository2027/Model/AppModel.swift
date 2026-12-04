@@ -1,11 +1,15 @@
 import AppKit
 import Observation
 
-/// Coordinates opening files, Recent scans and the viewer. Views call into this.
+/// Coordinates opening files, Recent scans, the viewer and server jobs. Views call into this.
 @Observable
 final class AppModel {
     let recents = RecentScans()
     let viewer = ViewerController()
+    let serverJobs = ServerJobs()
+
+    /// The scan to confirm sending to the server (shows the Segment on Server sheet).
+    var scanToSegment: Scan?
 
     /// Scans opened this session and not kept in Recent scans. They disappear when the app quits.
     private(set) var openedScans: [Scan] = []
@@ -36,6 +40,33 @@ final class AppModel {
 
     /// False while files are being read or the user is choosing from several scans.
     var canImport: Bool { !isImporting && importChoice == nil }
+
+    // MARK: - Server
+
+    /// The server segments CT only: DICOM files that say CT, or a scan the viewer has shown and
+    /// whose values look like CT (Hounsfield units), for NIfTI files that don't say.
+    func canSegment(_ scan: Scan?) -> Bool {
+        guard let scan else { return false }
+        return whyCantSegment(scan) == nil
+    }
+
+    /// Why a scan can't be sent to the server, or nil if it can.
+    func whyCantSegment(_ scan: Scan) -> String? {
+        if recents.isMissing(scan.id) { return "This scan's files can't be found" }
+        if scan.modality == "CT" { return nil }
+        if !scan.modality.isEmpty { return "The server segments CT scans only" }
+        // NIfTI files don't say what kind of scan they are, so the values decide, once shown.
+        guard viewer.loadedScan?.id == scan.id, viewer.status == .ready else {
+            if case .failed = viewer.status { return "The scan couldn't be opened, so it can't be checked" }
+            return "Wait for the scan to finish opening"
+        }
+        return viewer.looksLikeCT ? nil : "The server segments CT scans only, and this scan's values don't look like CT"
+    }
+
+    func segmentSelectedScan() {
+        guard let scan = selectedScan, canSegment(scan) else { return }
+        scanToSegment = scan
+    }
 
     init() {
         viewer.onDropFiles = { [weak self] urls in self?.importItems(urls) }
