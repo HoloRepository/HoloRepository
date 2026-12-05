@@ -275,6 +275,11 @@ struct ServerJobRow: View {
         var parts = ["Sent \(job.sentAt.formatted(date: .abbreviated, time: .shortened)) to \(job.server.absoluteString)"]
         if let problem = job.problem, job.isActive { parts.append(problem) }
         if !job.addons.isEmpty { parts.append("Also finding: " + job.addons.map(\.title).joined(separator: ", ")) }
+        if job.hasResults {
+            parts.append("Select to see the organs the server found")
+        } else if job.state == .done {
+            parts.append("The server's list of results couldn't be read yet. The app keeps trying.")
+        }
         return parts.joined(separator: "\n")
     }
 

@@ -13,7 +13,9 @@ final class AppModel {
 
     /// Scans opened this session and not kept in Recent scans. They disappear when the app quits.
     private(set) var openedScans: [Scan] = []
-    private(set) var selectedScanID: Scan.ID?
+    /// The selected sidebar row: a scan, or a finished server job whose results are shown.
+    /// (Scans and jobs both have UUIDs, so one List selection covers both.)
+    private(set) var selectedID: UUID?
 
     /// Set when a picked folder contained several scans, so the user can choose.
     var importChoice: ImportResult?
@@ -35,7 +37,11 @@ final class AppModel {
     }
 
     var selectedScan: Scan? {
-        recents.scan(withID: selectedScanID) ?? openedScans.first { $0.id == selectedScanID }
+        recents.scan(withID: selectedID) ?? openedScans.first { $0.id == selectedID }
+    }
+
+    var selectedJob: ServerJob? {
+        serverJobs.jobs.first { $0.id == selectedID }
     }
 
     /// False while files are being read or the user is choosing from several scans.
@@ -66,6 +72,12 @@ final class AppModel {
     func segmentSelectedScan() {
         guard let scan = selectedScan, canSegment(scan) else { return }
         scanToSegment = scan
+    }
+
+    /// Takes a job off the list (its results stay on the server), and off screen if it's shown.
+    func removeJob(_ job: ServerJob) {
+        if selectedID == job.id { select(nil) }
+        serverJobs.remove(job)
     }
 
     init() {
@@ -130,12 +142,12 @@ final class AppModel {
         let files = Scan.fileSet(scan.imageFiles)
         // A Recent scan shown as missing whose files the user has just found: point it at them.
         if let lost = recents.missingScan(like: scan), (try? recents.relocate(lost.id, to: scan.imageFiles)) != nil {
-            if lost.id != selectedScanID { select(lost.id) } else { retrySelected() }
+            if lost.id != selectedID { select(lost.id) } else { retrySelected() }
             return
         }
         if let existing = recents.scan(matchingFiles: scan.imageFiles)
             ?? openedScans.first(where: { Scan.fileSet($0.imageFiles) == files }) {
-            if existing.id != selectedScanID {
+            if existing.id != selectedID {
                 select(existing.id)
             } else if viewer.loadedScan?.id != existing.id {
                 retrySelected()
@@ -149,10 +161,14 @@ final class AppModel {
         select(scan.id)
     }
 
-    func select(_ id: Scan.ID?) {
-        guard id != selectedScanID else { return }
-        selectedScanID = id
+    func select(_ id: UUID?) {
+        guard id != selectedID else { return }
+        selectedID = id
         notFoundScanID = nil
+        if let job = selectedJob {
+            if job.hasResults { viewer.loadResult(job) } else { viewer.unload() }
+            return
+        }
         guard let scan = selectedScan else {
             viewer.unload()
             return
@@ -173,7 +189,7 @@ final class AppModel {
         let files = found.imageFiles
         Task {
             let exist = await Task.detached(priority: .userInitiated) { RecentScans.filesExist(files) }.value
-            guard selectedScanID == found.id else { return } // the user has moved on
+            guard selectedID == found.id else { return } // the user has moved on
             recents.setMissing(found.id, !exist)
             if exist { viewer.load(found) } else { showNotFound(found) }
         }
@@ -181,8 +197,8 @@ final class AppModel {
 
     /// Opens the selected scan again, for example after reconnecting its drive.
     func retrySelected() {
-        guard let id = selectedScanID else { return }
-        selectedScanID = nil
+        guard let id = selectedID else { return }
+        selectedID = nil
         select(id)
     }
 
@@ -195,7 +211,7 @@ final class AppModel {
     /// Removes an opened scan (not in Recent scans) from the sidebar.
     func close(_ scan: Scan) {
         openedScans.removeAll { $0.id == scan.id }
-        if selectedScanID == scan.id { select(nil) }
+        if selectedID == scan.id { select(nil) }
         viewer.forget(scan)
         releaseAccess(for: scan.id)
     }
@@ -210,7 +226,7 @@ final class AppModel {
             openedScans.removeAll { $0.id == scan.id }
             if kept.id != scan.id {
                 // These files were already in Recent scans; show that entry instead.
-                if selectedScanID == scan.id { select(kept.id) }
+                if selectedID == scan.id { select(kept.id) }
             } else {
                 viewer.updateLoadedScan(kept)
             }
@@ -226,7 +242,7 @@ final class AppModel {
                 _ = try recents.add(scan)
                 // Already open from earlier: list it once, under Recent scans.
                 if let opened = openedScans.first(where: { Scan.fileSet($0.imageFiles) == Scan.fileSet(scan.imageFiles) }) {
-                    if selectedScanID == opened.id {
+                    if selectedID == opened.id {
                         addToRecents(opened)
                     } else {
                         openedScans.removeAll { $0.id == opened.id }
@@ -251,10 +267,10 @@ final class AppModel {
     /// Forgets a scan. Its files are not touched. If it's open, it stays open for this session.
     func removeFromRecents(_ scan: Scan) {
         let wasMissing = recents.isMissing(scan.id)
-        let stillShown = selectedScanID == scan.id && !wasMissing
+        let stillShown = selectedID == scan.id && !wasMissing
         // A scan that stays open keeps reading its files, so take over its access instead of ending it.
         let kept = recents.remove(scan, keepAccess: stillShown)
-        guard selectedScanID == scan.id else { return }
+        guard selectedID == scan.id else { return }
         if !stillShown {
             select(nil)
         } else {

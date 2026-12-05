@@ -4,8 +4,9 @@
 // WebView2 control in the Windows WinUI 3 app). Native code drives it through the
 // `window.holo` API below and listens for events posted with `native(...)`.
 
-import { Niivue, SLICE_TYPE, SHOW_RENDER, DRAG_MODE } from './vendor/niivue/niivue.js'
+import { Niivue, NVMesh, SLICE_TYPE, SHOW_RENDER, DRAG_MODE } from './vendor/niivue/niivue.js'
 import { Dcm2niix } from './vendor/dcm2niix/index.jpeg.js'
+import { addTissueShader } from './tissueShader.js'
 
 // ---- Native bridge -------------------------------------------------------
 // macOS: window.webkit.messageHandlers.holo   Windows (WebView2): window.chrome.webview
@@ -32,7 +33,25 @@ const nv = new Niivue({
   measureLineColor: [1, 0.85, 0.2, 1],
   measureTextColor: [1, 0.92, 0.4, 1],
   measureTextHeight: 0.075,
+  // The server's 3D models show in the 3D view only. On slices, the coloured label overlay shows the organs.
+  meshThicknessOn2D: 0,
+  // NiiVue's own keys (V: layout, C and P: cut planes) would change the view behind the app's
+  // back, so its controls would show the wrong layout. The app's controls do these instead.
+  viewModeHotKey: '',
+  clipPlaneHotKey: '',
+  cycleClipPlaneHotKey: '',
 })
+
+// Double-clicking a slice makes NiiVue reset the brightness to its own automatic range, which
+// is easy to do by accident and differs from the app's (Reset goes back to that). Only its 3D
+// use is kept: double-click the 3D view to put the crosshair on the surface there.
+const niivueDoubleClick = nv.resetBriCon.bind(nv)
+nv.resetBriCon = (event) => {
+  const dpr = nv.uiData.dpr ?? 1
+  const in3D = state.layout === SLICE_TYPE.RENDER ||
+    (event?.offsetX !== undefined && nv.inRenderTile(event.offsetX * dpr, event.offsetY * dpr) >= 0)
+  if (in3D) niivueDoubleClick(event)
+}
 
 const state = {
   looksLikeCT: false,
@@ -44,20 +63,27 @@ const state = {
   lighting: 0.6,
   cutaway: false,
   tool: 'crosshair',
+  result: null,       // while a server result is shown: see `loadResult`
 }
 
 nv.onLocationChange = (data) => {
   native({ type: 'location', text: describeLocation(data) })
 }
 
-/** "x 12.3  y −45.6  z 78.9 mm · −983 HU": the crosshair position and the value under it. */
+/**
+ * "x 12.3  y −45.6  z 78.9 mm · −983 HU": the crosshair position and the value under it.
+ * In a server result, followed by the organ there ("· Liver").
+ */
 function describeLocation(data) {
   const mm = data?.mm
   const value = data?.values?.[0]?.value
   if (!mm || value === undefined) return ''
   const n = (v, digits = 1) => Number(v).toFixed(digits).replace('-', '\u2212')
   const valueText = Number.isInteger(value) ? n(value, 0) : n(value, 2)
-  return `x ${n(mm[0])}  y ${n(mm[1])}  z ${n(mm[2])} mm · ${valueText}${state.looksLikeCT ? ' HU' : ''}`
+  let text = `x ${n(mm[0])}  y ${n(mm[1])}  z ${n(mm[2])} mm · ${valueText}${state.looksLikeCT ? ' HU' : ''}`
+  const label = Math.round(data.values?.[1]?.value ?? 0)
+  if (state.result && label > 0) text += ` · ${labelName(label)}`
+  return text
 }
 
 // Zoom in 2D: pinch on a trackpad (any tool), or scroll with the Pan tool. NiiVue only zooms
@@ -95,7 +121,7 @@ nv.onIntensityChange = (volume) => {
   if (state.layout === SLICE_TYPE.RENDER) {
     state.win3D = win
     // Dragging the brightness replaces a Bone or Skin preset; tell the app so its picker shows Standard.
-    if (state.preset !== 'standard') {
+    if (state.preset !== 'standard' && !state.result) {
       state.preset = 'standard'
       native({ type: 'renderPreset', value: 'standard' })
     }
@@ -194,7 +220,10 @@ async function dicomToNifti(urls, names, job) {
 
 function clearVolumes() {
   while (nv.volumes.length > 0) nv.removeVolumeByIndex(0)
+  for (const mesh of [...nv.meshes]) nv.removeMesh(mesh)
   state.win2D = state.win3D = state.winLoaded = null
+  state.result = null
+  delete nv.drawImage3D // back to NiiVue's own 3D rendering of the scan (see `loadResult`)
 }
 
 // Only the newest load may change the volumes. Loads run one after another (NiiVue can't
@@ -297,6 +326,411 @@ async function runLoad(job, key, name, format, urls, names) {
   }
 }
 
+// ---- Server results ------------------------------------------------------
+//
+// A finished server job: the CT as the server read it, its label map (one id per organ, on the same
+// grid) and a 3D model of the organs, in a coloured and a textured style. The app downloads them
+// from the server into memory as the page asks; nothing is saved on this Mac.
+//
+// Slices show the CT with the labels over it, each organ in its own colour. The 3D view shows only
+// the model: a 3D rendering of the CT would hide it (and NiiVue would draw it every frame even when
+// fully transparent, which is slow for a big CT).
+
+// The server's label names, the same for every model (copied from src/server/src/holo/segmentation/labels.json).
+let labelNames = {}
+const labelTable = fetch('labels.json').then((r) => r.json()).then((table) => { labelNames = table }).catch(() => {})
+
+function labelName(id) {
+  const name = labelNames[id]?.name ?? `Structure ${id}`
+  return name.charAt(0).toUpperCase() + name.slice(1)
+}
+
+/** A clear colour for each label id, the same in every result: hues spread round the wheel by the golden angle. */
+function labelColour(id) {
+  const h = (id * 137.508) % 360 / 60
+  const s = 0.7, l = id % 3 === 0 ? 0.62 : 0.52
+  const c = (1 - Math.abs(2 * l - 1)) * s
+  const x = c * (1 - Math.abs((h % 2) - 1))
+  const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x]
+  return [r, g, b].map((v) => Math.round((v + l - c / 2) * 255))
+}
+
+/**
+ * Downloads one result file from the server, through the app. `report` gets progress messages.
+ * Stops (and stops the download) as soon as the load is no longer wanted.
+ */
+async function download(url, what, job, report) {
+  report(`Downloading ${what}…`)
+  // WebKit reports a lost connection only as "Load failed", which says nothing useful.
+  const lost = () => new Error(`The download of ${what} stopped: the connection to the server was lost. Check that the server is still running, then try again.`)
+  let response
+  try {
+    response = await fetch(url)
+  } catch {
+    throw lost()
+  }
+  if (!response.ok) throw new Error((await response.text()) || `Couldn't download ${what} (error ${response.status}).`)
+  const total = Number(response.headers.get('Content-Length')) || 0
+  const reader = response.body.getReader()
+  // With the size known, the pieces go straight into one buffer, so a big file isn't held twice.
+  let bytes = new Uint8Array(total)
+  const parts = []
+  let received = 0, written = 0, shown = 0
+  for (;;) {
+    if (job.id !== currentLoad) {
+      reader.cancel()
+      throw new Superseded()
+    }
+    let chunk
+    try {
+      chunk = await reader.read()
+    } catch {
+      if (job.id !== currentLoad) throw new Superseded()
+      throw lost()
+    }
+    const { done, value } = chunk
+    if (done) break
+    if (!parts.length && written + value.length <= bytes.length) {
+      bytes.set(value, written)
+      written += value.length
+    } else {
+      parts.push(value)
+    } // more than announced (or no size given): joined at the end
+    received += value.length
+    if (total) {
+      const percent = Math.min(100, Math.floor((received / total) * 100))
+      if (percent >= shown + 5) {
+        shown = percent
+        report(`Downloading ${what}… ${percent}%`)
+      }
+    } else if (received - shown >= 10_000_000) {
+      shown = received
+      report(`Downloading ${what}… ${Math.round(received / 1_000_000)} MB`)
+    }
+  }
+  if (parts.length) {
+    const joined = new Uint8Array(received)
+    joined.set(bytes.subarray(0, written))
+    let offset = written
+    for (const part of parts) {
+      joined.set(part, offset)
+      offset += part.length
+    }
+    bytes = joined
+  }
+  // fewer bytes than announced: only what arrived
+  return received === bytes.length ? bytes.buffer : bytes.slice(0, received).buffer
+}
+
+/**
+ * The organs in a label map: for each label id, its name, colour, volume, and a point inside it
+ * that "go to" moves the crosshair to (its centre, or the nearest voxel of it for curved ones).
+ */
+function findOrgans(vol) {
+  const [, nx, ny, nz] = vol.hdr.dims
+  const img = vol.img
+  // The highest label, read from the voxels: NiiVue's global_max can fall short of it, which would
+  // leave that organ out of the list, uncoloured on the slices and impossible to hide.
+  let highest = 0
+  for (let j = 0; j < img.length; j++) if (img[j] > highest) highest = img[j]
+  const size = Math.round(highest) + 1
+  const count = new Float64Array(size), sumX = new Float64Array(size), sumY = new Float64Array(size), sumZ = new Float64Array(size)
+  let i = 0
+  for (let z = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) {
+      for (let x = 0; x < nx; x++) {
+        const v = Math.round(img[i++])
+        if (v > 0 && v < size) {
+          count[v]++
+          sumX[v] += x
+          sumY[v] += y
+          sumZ[v] += z
+        }
+      }
+    }
+  }
+  const centre = new Map() // id → voxel [x, y, z]
+  const offCentre = new Set() // ids whose centre isn't inside them
+  for (let id = 1; id < size; id++) {
+    if (!count[id]) continue
+    const c = [sumX[id] / count[id], sumY[id] / count[id], sumZ[id] / count[id]].map(Math.round)
+    centre.set(id, c)
+    if (Math.round(img[c[0] + nx * (c[1] + ny * c[2])]) !== id) offCentre.add(id)
+  }
+  if (offCentre.size) {
+    const best = new Map()
+    i = 0
+    for (let z = 0; z < nz; z++) {
+      for (let y = 0; y < ny; y++) {
+        for (let x = 0; x < nx; x++) {
+          const v = Math.round(img[i++])
+          if (!offCentre.has(v)) continue
+          const [cx, cy, cz] = centre.get(v)
+          const d = (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2
+          if (!(best.get(v)?.d <= d)) best.set(v, { d, at: [x, y, z] })
+        }
+      }
+    }
+    for (const [id, { at }] of best) centre.set(id, at)
+  }
+  // voxel → mm with the file's own affine (the voxel order above is the file's)
+  const a = vol.hdr.affine
+  const toMM = ([x, y, z]) => [0, 1, 2].map((r) => a[r][0] * x + a[r][1] * y + a[r][2] * z + a[r][3])
+  const [, sx, sy, sz] = vol.hdr.pixDims
+  const voxelML = Math.abs(sx * sy * sz) / 1000
+  const organs = [...centre.keys()].map((id) => ({
+    id,
+    name: labelName(id),
+    parent: labelNames[id]?.parent ?? null,
+    rgb: labelColour(id),
+    millilitres: count[id] * voxelML,
+    mm: toMM(centre.get(id)),
+  }))
+  // Numbers in order: "Right rib 5" before "Right rib 10".
+  organs.sort((p, q) => p.name.localeCompare(q.name, undefined, { numeric: true }))
+  return { organs, maxId: size - 1 }
+}
+
+/** Colours the label overlay: each organ in its colour, hidden ones and the background clear. */
+function applyLabelColours() {
+  const vol = nv.volumes[1]
+  const result = state.result
+  if (!vol || !result) return
+  const n = Math.max(result.maxId, 1) + 1 // NiiVue needs at least two entries
+  const R = new Array(n).fill(0), G = new Array(n).fill(0), B = new Array(n).fill(0), A = new Array(n).fill(0)
+  for (const organ of result.organs) {
+    ;[R[organ.id], G[organ.id], B[organ.id]] = organ.rgb
+    A[organ.id] = result.hidden.has(organ.id) ? 0 : 255
+  }
+  vol.setColormapLabel({ R, G, B, A })
+  vol.opacity = result.labelOpacity
+  nv.updateGLVolume()
+}
+
+// Opacity is read when the model is drawn, so changing it needs only a redraw. (NiiVue's
+// setMeshProperty would rebuild the whole model and re-upload the scan, for every slider step.)
+function applyMeshOpacity() {
+  const mesh = nv.meshes[0]
+  if (!mesh || !state.result) return
+  mesh.opacity = state.result.meshOpacity
+  nv.drawScene()
+}
+
+// NiiVue bakes the overlay's opacity in when it uploads the volumes to the GPU, which takes a
+// moment for a big scan. While the slider moves, only its latest value is applied, once per frame.
+let labelOpacityFrame = 0
+function applyLabelOpacitySoon() {
+  if (labelOpacityFrame) return
+  labelOpacityFrame = requestAnimationFrame(() => {
+    labelOpacityFrame = 0
+    if (state.result && nv.volumes[1]) nv.setOpacity(1, state.result.labelOpacity)
+  })
+}
+
+let tissueShader = null
+
+// Every triangle of each model, as read. Hiding organs draws a shorter list; this one stays whole.
+const allTriangles = new WeakMap()
+
+/**
+ * Reads the server's table of where each organ is in the model (`GET /viewer/mesh-parts/{job}`):
+ * one entry per label, `{label, first_vertex, vertex_count, first_face, face_count}`, in the order the
+ * organs were joined. Returns null when the server has none (an older server, say), so the 3D model
+ * then always shows every organ.
+ */
+async function fetchMeshParts(url) {
+  try {
+    const response = await fetch(url)
+    if (!response.ok) return null
+    const parts = await response.json()
+    const whole = (n) => Number.isInteger(n) && n >= 0
+    const valid = Array.isArray(parts) && parts.length > 0 && parts.every((part) =>
+      whole(part?.label) && whole(part.first_face) && whole(part.face_count))
+    return valid ? parts : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether the table matches the model: its organs' faces, one after another, cover every face. */
+function partsFit(parts, triangles) {
+  let next = 0
+  for (const { first_face, face_count } of parts) {
+    if (first_face !== next) return false
+    next += face_count
+  }
+  return next * 3 === triangles.length
+}
+
+// Rebuilding the model takes a moment for a big one, so quick clicks are drawn once, on the next frame.
+let organVisibilityFrame = 0
+function applyOrganVisibilitySoon() {
+  if (organVisibilityFrame) return
+  organVisibilityFrame = requestAnimationFrame(() => {
+    organVisibilityFrame = 0
+    applyOrganVisibility()
+  })
+}
+
+/** Draws the model without the hidden organs' faces. */
+function applyOrganVisibility() {
+  const mesh = nv.meshes[0]
+  const result = state.result
+  const triangles = mesh && allTriangles.get(mesh)
+  if (!triangles || !result) return
+  let shown = triangles
+  // Both styles share the same geometry; the check keeps a mismatched model whole all the same.
+  if (result.parts && result.hidden.size && partsFit(result.parts, triangles)) {
+    const visible = result.parts.filter(({ label }) => !result.hidden.has(label))
+    shown = new Uint32Array(visible.reduce((sum, part) => sum + part.face_count * 3, 0))
+    let offset = 0
+    for (const { first_face, face_count } of visible) {
+      shown.set(triangles.subarray(first_face * 3, (first_face + face_count) * 3), offset)
+      offset += face_count * 3
+    }
+  }
+  if (mesh.tris === shown) return
+  mesh.tris = shown
+  mesh.updateMesh(nv.gl)
+  nv.drawScene()
+}
+
+/** Shows a downloaded model in the given style, replacing the one on screen. */
+async function showMesh(buffer, style) {
+  tissueShader ??= addTissueShader(nv)
+  // NiiVue may keep the buffer it reads; the kept copy stays untouched.
+  const mesh = await NVMesh.readMesh(buffer.slice(0), `${style}.mz3`, nv.gl)
+  for (const old of [...nv.meshes]) nv.removeMesh(old)
+  tissueShader.setTextured(style === 'textured')
+  allTriangles.set(mesh, mesh.tris)
+  nv.addMesh(mesh)
+  nv.setMeshShader(mesh.id, tissueShader.index)
+  applyMeshOpacity()
+  applyOrganVisibility()
+  if (style === 'textured') {
+    tissueShader.loadTextures().catch((error) => log(`Tissue textures not loaded, so the model is drawn in flat colours: ${error}`))
+  }
+}
+
+/**
+ * Opens a server result. `files` holds the URLs to download: `ct`, and `labels` and `mesh` when the
+ * result has them; `style` is the mesh style `files.mesh` is in. `options` holds the overlay settings.
+ */
+function loadResult(id, files, style, options) {
+  currentLoad = id
+  stopConversion?.()
+  return enqueue(() => runResultLoad(loadJob(id), files, style, options))
+}
+
+async function runResultLoad(job, files, style, options) {
+  try {
+    job.check()
+    const started = performance.now()
+    clearVolumes()
+    nv.updateGLVolume()
+    const report = (message) => job.send({ type: 'progress', message })
+    // The organ table is small; it is fetched alongside the other files. It never fails the load.
+    const partsTable = files.mesh && files.parts ? fetchMeshParts(files.parts) : null
+    const ct = await download(files.ct, 'the scan', job, report)
+    const labels = files.labels ? await download(files.labels, 'the organ labels', job, report) : null
+    const mesh = files.mesh ? await download(files.mesh, 'the 3D model', job, report) : null
+    const parts = mesh ? await partsTable : null
+    await labelTable
+    job.check()
+
+    report('Uploading to GPU…')
+    await nv.loadFromArrayBuffer(ct, 'ct.nii')
+    if (labels && job.id === currentLoad) {
+      await nv.loadFromArrayBuffer(labels, 'labels.nii')
+      // Marked as a label map, NiiVue looks each id up exactly (and leaves 0 clear). Otherwise it
+      // treats the ids as brightness and the background picks up the first organ's colour.
+      if (nv.volumes[1]) nv.volumes[1].hdr.intent_code = 1002 // NIFTI_INTENT_LABEL
+    }
+    if (job.id !== currentLoad) {
+      clearVolumes()
+      nv.updateGLVolume()
+      return
+    }
+    const vol = nv.volumes[0]
+    if (!vol) throw new Error("NiiVue could not read the server's scan.")
+    report('Finding the organs…')
+    const found = nv.volumes[1] ? findOrgans(nv.volumes[1]) : { organs: [], maxId: 0 }
+    state.result = {
+      ...found,
+      hidden: new Set(options.hidden ?? []),
+      labelOpacity: options.labelOpacity ?? 0.5,
+      meshOpacity: options.meshOpacity ?? 1,
+      meshes: new Map(), // style → downloaded model, so switching back is quick
+      parts: null, // where each organ is in the model, so organs can be hidden in 3D
+    }
+    if (mesh) {
+      state.result.meshes.set(style, mesh)
+      await showMesh(mesh, style)
+      job.check()
+      const triangles = allTriangles.get(nv.meshes[0])
+      if (parts && triangles && partsFit(parts, triangles)) {
+        state.result.parts = parts
+        applyOrganVisibility()
+      } else if (parts) {
+        log("The server's table of organs doesn't match its 3D model, so organs can't be hidden in 3D")
+      }
+    }
+    applyLabelColours()
+    // The 3D view shows the model only (see above). A result without one shows the scan there.
+    if (mesh) nv.drawImage3D = () => {}
+
+    const [, x, y, z] = vol.hdr.dims
+    const [, sx, sy, sz] = vol.hdr.pixDims
+    state.looksLikeCT = vol.global_min < -500 && vol.global_max > 300
+    // Soft tissue (level 40, width 400), where the organs are easiest to tell apart.
+    state.win2D = state.looksLikeCT ? { min: -160, max: 240 } : { min: vol.cal_min, max: vol.cal_max }
+    state.winLoaded = state.win2D
+    state.win3D = null
+    resetCamera()
+    applyView()
+
+    const seconds = ((performance.now() - started) / 1000).toFixed(1)
+    job.send({
+      type: 'loaded',
+      looksLikeCT: state.looksLikeCT,
+      info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
+      organs: state.result.organs.map(({ id, name, parent, rgb, millilitres }) => ({ id, name, parent, rgb, millilitres })),
+      hidesIn3D: state.result.parts !== null,
+    })
+    reportWindow()
+    log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? `, ${style} model` : ''}${state.result.parts ? `, ${state.result.parts.length} organ parts` : ''}`)
+  } catch (error) {
+    if (error instanceof Superseded || job.id !== currentLoad) return
+    job.send({ type: 'error', message: String(error?.message ?? error) })
+  }
+}
+
+/**
+ * Shows the result's model in the other style. Queued behind any load still running; the old
+ * model stays on screen until the new one is ready. Reports `meshStyle` when done (or failed).
+ */
+function setMeshStyle(id, url, style) {
+  return enqueue(async () => {
+    const job = loadJob(id)
+    try {
+      job.check()
+      const result = state.result
+      if (!result) return
+      let buffer = result.meshes.get(style)
+      if (!buffer) {
+        buffer = await download(url, 'the 3D model', job, (message) => job.send({ type: 'meshProgress', message }))
+        job.check()
+        result.meshes.set(style, buffer)
+      }
+      await showMesh(buffer, style)
+      job.send({ type: 'meshStyle', style })
+    } catch (error) {
+      if (error instanceof Superseded || job.id !== currentLoad) return
+      job.send({ type: 'meshStyle', style, error: String(error?.message ?? error) })
+    }
+  })
+}
+
 // ---- View state ----------------------------------------------------------
 
 // NiiVue camera: azimuth 180° looks at the patient's front (anterior).
@@ -314,8 +748,10 @@ function applyView() {
   const in3DOnly = state.layout === SLICE_TYPE.RENDER
   let win = state.win2D
   if (in3DOnly) {
-    if (state.preset === 'standard') win = state.win3D ?? state.win2D
-    else if (RENDER_PRESETS[state.preset] && state.looksLikeCT) win = RENDER_PRESETS[state.preset]
+    // Bone and Skin are for showing a scan in 3D; a result's 3D view shows its model instead.
+    const preset = state.result ? null : RENDER_PRESETS[state.preset]
+    if (preset && state.looksLikeCT) win = preset
+    else if (state.preset === 'standard' || state.result) win = state.win3D ?? state.win2D
   }
   vol.cal_min = win.min
   vol.cal_max = win.max
@@ -388,6 +824,39 @@ window.holo = {
   setCutaway(enabled) {
     state.cutaway = enabled
     applyCutaway()
+  },
+
+  // Server results
+  loadResult,
+  setMeshStyle,
+
+  setLabelOpacity(value) {
+    if (!state.result) return
+    state.result.labelOpacity = value
+    applyLabelOpacitySoon()
+  },
+
+  setMeshOpacity(value) {
+    if (!state.result) return
+    state.result.meshOpacity = value
+    applyMeshOpacity()
+  },
+
+  /** Hides these organs on the slices, and in the 3D model when the server says where they are in it. */
+  setHiddenOrgans(ids) {
+    if (!state.result) return
+    state.result.hidden = new Set(ids)
+    applyLabelColours()
+    applyOrganVisibilitySoon()
+  },
+
+  /** Moves the crosshair into an organ, so every slice view shows it. */
+  goToOrgan(id) {
+    const organ = state.result?.organs.find((o) => o.id === id)
+    if (!organ || !nv.volumes.length) return
+    nv.scene.crosshairPos = nv.mm2frac(organ.mm)
+    nv.drawScene()
+    nv.createOnLocationChange()
   },
 }
 

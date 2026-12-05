@@ -43,6 +43,49 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
     }
 }
 
+extension ServerJob {
+    /// The CT as the server read it. The label map and models are on its grid.
+    var ctFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti" } }
+    /// One label id per voxel: which organ each voxel is.
+    var labelsFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti_segmented" } }
+
+    /// The 3D model of the organs in a style, if the server made one.
+    func meshFile(_ style: MeshStyle) -> ServerClient.FileRecord? {
+        resultFiles.first { $0.fileType == "mz3" && $0.meshStyle == style.rawValue }
+    }
+
+    /// True when the job finished and its files are known, so its results can be shown.
+    var hasResults: Bool { state == .done && ctFile != nil }
+
+    /// True when the job finished but its list of files couldn't be fetched yet (the server was
+    /// busy or out of reach), so the app keeps asking.
+    var needsResults: Bool { state == .done && resultFiles.isEmpty && serverID != nil }
+
+    /// Waiting, running, or finished without its list of files: the server still has to be asked.
+    var needsChecking: Bool { serverID != nil && (isActive || needsResults) }
+}
+
+/// How the server's 3D model of the organs is drawn. Raw values are the server's `mesh_style`.
+nonisolated enum MeshStyle: String, CaseIterable, Identifiable, Sendable {
+    case textured, coloured
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .textured: "Textures"
+        case .coloured: "Colours"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .textured: "Draws each organ with the look of its tissue"
+        case .coloured: "Draws each kind of tissue in one plain colour"
+        }
+    }
+}
+
 /// Scans sent to the server and what became of them. The list is saved, so jobs that finish while
 /// the app is closed are still found:
 ///
@@ -59,12 +102,16 @@ final class ServerJobs {
     @ObservationIgnored private var poller: Task<Void, Never>?
     /// Jobs whose status is being checked right now (a check is never started twice).
     @ObservationIgnored private var checking: Set<UUID> = []
+    /// When each finished job without its list of files was last asked about.
+    @ObservationIgnored private var lastResultsCheck: [UUID: ContinuousClock.Instant] = [:]
 
     /// The server's only model so far.
     static let model = "nv-segment-ct"
     static let modelTitle = "NV-Segment-CT"
     /// How often a waiting or running job's status is checked.
     static let pollInterval: Duration = .seconds(2)
+    /// How often a finished job's list of files is asked for again, when it couldn't be fetched.
+    static let resultsRetryInterval: Duration = .seconds(15)
 
     init(storeURL: URL? = nil) {
         let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
@@ -73,7 +120,6 @@ final class ServerJobs {
         UploadPackage.removeLeftovers()
         load()
         pollIfNeeded()
-        fetchMissingResults()
     }
 
     var hasActiveJobs: Bool { jobs.contains(where: \.isActive) }
@@ -141,17 +187,23 @@ final class ServerJobs {
 
     // MARK: - Following jobs
 
-    /// Checks waiting and running jobs every few seconds until none are left.
+    /// Checks waiting and running jobs every few seconds until none are left. Finished jobs whose
+    /// list of files couldn't be fetched are asked about again, less often.
     ///
     /// Each job is checked on its own: a server that doesn't answer (switched off, or out of
     /// reach) takes a while to time out, and must not hold up jobs on other servers.
     private func pollIfNeeded() {
-        guard poller == nil, jobs.contains(where: { $0.serverID != nil && $0.isActive }) else { return }
+        guard poller == nil, jobs.contains(where: \.needsChecking) else { return }
         poller = Task {
             while !Task.isCancelled {
-                let active = jobs.filter { $0.serverID != nil && $0.isActive }
-                if active.isEmpty { break }
-                for job in active where !checking.contains(job.id) {
+                let waiting = jobs.filter(\.needsChecking)
+                if waiting.isEmpty { break }
+                let now = ContinuousClock.now
+                for job in waiting where !checking.contains(job.id) {
+                    if job.needsResults {
+                        if let last = lastResultsCheck[job.id], now - last < Self.resultsRetryInterval { continue }
+                        lastResultsCheck[job.id] = now
+                    }
                     checking.insert(job.id)
                     Task {
                         await refresh(job)
@@ -185,7 +237,10 @@ final class ServerJobs {
                 }
             }
             if finished { await fetchResults(job.id, serverID: serverID, client: client) }
-            if !(jobs.first { $0.id == job.id }?.isActive ?? false) { save() }
+            if !(jobs.first { $0.id == job.id }?.needsChecking ?? false) {
+                lastResultsCheck[job.id] = nil
+                save()
+            }
         } catch let error as ServerError where error.status == 404 {
             update(job.id) { $0.state = .failed("The server no longer has this job. Its data may have been cleared.") }
             save()
@@ -193,19 +248,6 @@ final class ServerJobs {
             // Keep trying: the server may be restarting, or the network back soon.
             let reason = (error as? ServerError)?.message ?? error.localizedDescription
             update(job.id) { $0.problem = reason }
-        }
-    }
-
-    /// Finished jobs whose file list couldn't be fetched when they finished (the server was busy
-    /// or briefly unreachable) get another try at launch.
-    private func fetchMissingResults() {
-        let missing = jobs.filter { $0.state == .done && $0.resultFiles.isEmpty && $0.serverID != nil }
-        guard !missing.isEmpty else { return }
-        Task {
-            for job in missing {
-                await fetchResults(job.id, serverID: job.serverID!, client: ServerClient(baseURL: job.server))
-            }
-            save()
         }
     }
 
@@ -231,6 +273,7 @@ final class ServerJobs {
 
     private func remove(_ id: UUID) {
         jobs.removeAll { $0.id == id }
+        lastResultsCheck[id] = nil
         save()
     }
 
