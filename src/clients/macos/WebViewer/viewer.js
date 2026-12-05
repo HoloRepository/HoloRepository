@@ -429,7 +429,11 @@ async function download(url, what, job, report) {
 function findOrgans(vol) {
   const [, nx, ny, nz] = vol.hdr.dims
   const img = vol.img
-  const size = Math.max(0, Math.round(vol.global_max)) + 1
+  // The highest label, read from the voxels: NiiVue's global_max can fall short of it, which would
+  // leave that organ out of the list, uncoloured on the slices and impossible to hide.
+  let highest = 0
+  for (let j = 0; j < img.length; j++) if (img[j] > highest) highest = img[j]
+  const size = Math.round(highest) + 1
   const count = new Float64Array(size), sumX = new Float64Array(size), sumY = new Float64Array(size), sumZ = new Float64Array(size)
   let i = 0
   for (let z = 0; z < nz; z++) {
@@ -482,7 +486,8 @@ function findOrgans(vol) {
     millilitres: count[id] * voxelML,
     mm: toMM(centre.get(id)),
   }))
-  organs.sort((p, q) => p.name.localeCompare(q.name))
+  // Numbers in order: "Right rib 5" before "Right rib 10".
+  organs.sort((p, q) => p.name.localeCompare(q.name, undefined, { numeric: true }))
   return { organs, maxId: size - 1 }
 }
 
