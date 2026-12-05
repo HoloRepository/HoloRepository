@@ -84,6 +84,12 @@ nonisolated struct ServerClient: Sendable {
         url("files").appending(path: fileID)
     }
 
+    /// Where each organ is in a finished job's 3D model (`GET /viewer/mesh-parts/{job}`), so single
+    /// organs can be hidden in 3D. Older servers don't have it.
+    func meshPartsURL(_ jobID: String) -> URL {
+        url("viewer/mesh-parts").appending(path: jobID)
+    }
+
     // MARK: - Helpers
 
     private func url(_ path: String) -> URL {

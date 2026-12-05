@@ -173,8 +173,10 @@ final class ViewerController {
     private(set) var loadedResult: ServerJob?
     /// The structures in the result's label map, by name.
     private(set) var organs: [Organ] = []
-    /// Organs hidden on the slices.
+    /// Organs hidden on the slices, and in the 3D model when `hidesOrgansIn3D`.
     private(set) var hiddenOrgans: Set<Int> = []
+    /// Whether the server said where each organ is in the 3D model, so hidden organs leave it too.
+    private(set) var hidesOrgansIn3D = false
     /// The style picked for 3D models; kept for the next result.
     private(set) var meshStyle: MeshStyle = .textured
     /// The style of the model on screen; nil when the result has no model.
@@ -296,6 +298,10 @@ final class ViewerController {
         if let style, let mesh = job.meshFile(style) {
             kinds.append("mesh")
             sources.append(client.fileURL(mesh.id))
+            if let serverID = job.serverID {
+                kinds.append("parts")
+                sources.append(client.meshPartsURL(serverID))
+            }
         }
         let urls = fileServer.publish(sources).map(\.absoluteString)
         call("return await window.holo.loadResult(id, files, style, options)",
@@ -333,6 +339,12 @@ final class ViewerController {
         sendHiddenOrgans()
     }
 
+    /// Hides every organ but this one.
+    func showOnly(_ organ: Organ) {
+        hiddenOrgans = Set(organs.map(\.id)).subtracting([organ.id])
+        sendHiddenOrgans()
+    }
+
     private func sendHiddenOrgans() {
         call("window.holo.setHiddenOrgans(ids)", ["ids": hiddenOrgans.sorted()])
     }
@@ -346,6 +358,7 @@ final class ViewerController {
         loadedResult = nil
         organs = []
         hiddenOrgans = []
+        hidesOrgansIn3D = false
         shownMeshStyle = nil
         meshProgress = nil
         meshError = nil
@@ -497,6 +510,7 @@ final class ViewerController {
             looksLikeCT = body["looksLikeCT"] as? Bool ?? false
             if loadedResult != nil {
                 organs = (body["organs"] as? [[String: Any]] ?? []).compactMap(Organ.init)
+                hidesOrgansIn3D = body["hidesIn3D"] as? Bool ?? false
             }
             fileServer.unpublish(group: "scan")
             setRenderPreset(renderPreset == .standard || looksLikeCT ? renderPreset : .standard, showIn3D: false)

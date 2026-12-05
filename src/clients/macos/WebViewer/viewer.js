@@ -529,6 +529,72 @@ function applyLabelOpacitySoon() {
 
 let tissueShader = null
 
+// Every triangle of each model, as read. Hiding organs draws a shorter list; this one stays whole.
+const allTriangles = new WeakMap()
+
+/**
+ * Reads the server's table of where each organ is in the model (`GET /viewer/mesh-parts/{job}`):
+ * one entry per label, `{label, first_vertex, vertex_count, first_face, face_count}`, in the order the
+ * organs were joined. Returns null when the server has none (an older server, say), so the 3D model
+ * then always shows every organ.
+ */
+async function fetchMeshParts(url) {
+  try {
+    const response = await fetch(url)
+    if (!response.ok) return null
+    const parts = await response.json()
+    const whole = (n) => Number.isInteger(n) && n >= 0
+    const valid = Array.isArray(parts) && parts.length > 0 && parts.every((part) =>
+      whole(part?.label) && whole(part.first_face) && whole(part.face_count))
+    return valid ? parts : null
+  } catch {
+    return null
+  }
+}
+
+/** Whether the table matches the model: its organs' faces, one after another, cover every face. */
+function partsFit(parts, triangles) {
+  let next = 0
+  for (const { first_face, face_count } of parts) {
+    if (first_face !== next) return false
+    next += face_count
+  }
+  return next * 3 === triangles.length
+}
+
+// Rebuilding the model takes a moment for a big one, so quick clicks are drawn once, on the next frame.
+let organVisibilityFrame = 0
+function applyOrganVisibilitySoon() {
+  if (organVisibilityFrame) return
+  organVisibilityFrame = requestAnimationFrame(() => {
+    organVisibilityFrame = 0
+    applyOrganVisibility()
+  })
+}
+
+/** Draws the model without the hidden organs' faces. */
+function applyOrganVisibility() {
+  const mesh = nv.meshes[0]
+  const result = state.result
+  const triangles = mesh && allTriangles.get(mesh)
+  if (!triangles || !result) return
+  let shown = triangles
+  // Both styles share the same geometry; the check keeps a mismatched model whole all the same.
+  if (result.parts && result.hidden.size && partsFit(result.parts, triangles)) {
+    const visible = result.parts.filter(({ label }) => !result.hidden.has(label))
+    shown = new Uint32Array(visible.reduce((sum, part) => sum + part.face_count * 3, 0))
+    let offset = 0
+    for (const { first_face, face_count } of visible) {
+      shown.set(triangles.subarray(first_face * 3, (first_face + face_count) * 3), offset)
+      offset += face_count * 3
+    }
+  }
+  if (mesh.tris === shown) return
+  mesh.tris = shown
+  mesh.updateMesh(nv.gl)
+  nv.drawScene()
+}
+
 /** Shows a downloaded model in the given style, replacing the one on screen. */
 async function showMesh(buffer, style) {
   tissueShader ??= addTissueShader(nv)
@@ -536,9 +602,11 @@ async function showMesh(buffer, style) {
   const mesh = await NVMesh.readMesh(buffer.slice(0), `${style}.mz3`, nv.gl)
   for (const old of [...nv.meshes]) nv.removeMesh(old)
   tissueShader.setTextured(style === 'textured')
+  allTriangles.set(mesh, mesh.tris)
   nv.addMesh(mesh)
   nv.setMeshShader(mesh.id, tissueShader.index)
   applyMeshOpacity()
+  applyOrganVisibility()
   if (style === 'textured') {
     tissueShader.loadTextures().catch((error) => log(`Tissue textures not loaded, so the model is drawn in flat colours: ${error}`))
   }
@@ -561,9 +629,12 @@ async function runResultLoad(job, files, style, options) {
     clearVolumes()
     nv.updateGLVolume()
     const report = (message) => job.send({ type: 'progress', message })
+    // The organ table is small; it is fetched alongside the other files. It never fails the load.
+    const partsTable = files.mesh && files.parts ? fetchMeshParts(files.parts) : null
     const ct = await download(files.ct, 'the scan', job, report)
     const labels = files.labels ? await download(files.labels, 'the organ labels', job, report) : null
     const mesh = files.mesh ? await download(files.mesh, 'the 3D model', job, report) : null
+    const parts = mesh ? await partsTable : null
     await labelTable
     job.check()
 
@@ -590,11 +661,19 @@ async function runResultLoad(job, files, style, options) {
       labelOpacity: options.labelOpacity ?? 0.5,
       meshOpacity: options.meshOpacity ?? 1,
       meshes: new Map(), // style → downloaded model, so switching back is quick
+      parts: null, // where each organ is in the model, so organs can be hidden in 3D
     }
     if (mesh) {
       state.result.meshes.set(style, mesh)
       await showMesh(mesh, style)
       job.check()
+      const triangles = allTriangles.get(nv.meshes[0])
+      if (parts && triangles && partsFit(parts, triangles)) {
+        state.result.parts = parts
+        applyOrganVisibility()
+      } else if (parts) {
+        log("The server's table of organs doesn't match its 3D model, so organs can't be hidden in 3D")
+      }
     }
     applyLabelColours()
     // The 3D view shows the model only (see above). A result without one shows the scan there.
@@ -616,9 +695,10 @@ async function runResultLoad(job, files, style, options) {
       looksLikeCT: state.looksLikeCT,
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
       organs: state.result.organs.map(({ id, name, parent, rgb, millilitres }) => ({ id, name, parent, rgb, millilitres })),
+      hidesIn3D: state.result.parts !== null,
     })
     reportWindow()
-    log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? `, ${style} model` : ''}`)
+    log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? `, ${style} model` : ''}${state.result.parts ? `, ${state.result.parts.length} organ parts` : ''}`)
   } catch (error) {
     if (error instanceof Superseded || job.id !== currentLoad) return
     job.send({ type: 'error', message: String(error?.message ?? error) })
@@ -762,11 +842,12 @@ window.holo = {
     applyMeshOpacity()
   },
 
-  /** Hides these organs on the slices (the 3D model is one piece, so it can't hide them). */
+  /** Hides these organs on the slices, and in the 3D model when the server says where they are in it. */
   setHiddenOrgans(ids) {
     if (!state.result) return
     state.result.hidden = new Set(ids)
     applyLabelColours()
+    applyOrganVisibilitySoon()
   },
 
   /** Moves the crosshair into an organ, so every slice view shows it. */

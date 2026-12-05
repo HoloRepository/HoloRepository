@@ -15,7 +15,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 - Show the 3D view as Standard, Bone or Skin.
 - Keep a list of recent scans for quick access. The app remembers where each scan is and never copies it.
 - Send a CT scan to the HoloRepository server for segmentation, and follow its progress.
-- See the organs the server found: coloured in on the slices, and as a 3D model with tissue textures. Find an organ, jump to it, or hide it.
+- See the organs the server found: coloured in on the slices, and as a 3D model with tissue textures. Find an organ, jump to it, hide it on the slices and in 3D, or show it on its own.
 
 ![The app showing a liver CT](docs/screenshots/viewer.jpg)
 
@@ -52,7 +52,7 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
 4. The job appears under **Server jobs** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
 5. When it's done, select the job to see the results. The slices show the scan with each organ coloured in, and the 3D view shows the server's 3D model of the organs. Click an organ on a slice to see its name in the status bar.
 
-The panel on the right lists the organs found, with their volumes. Click one to move the crosshair to it, or untick it to take its colour off the slices. You can also switch the 3D model between **Textures** and **Colours**, and change how see-through the model and the organ colours are.
+The panel on the right lists the organs found, with their volumes. Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. You can also switch the 3D model between **Textures** and **Colours**, and change how see-through the model and the organ colours are.
 
 ![The server's 3D model with tissue textures](docs/screenshots/results-3d.jpg)
 
@@ -72,7 +72,7 @@ The app uses the server's API (`src/server/API contract.md`):
 2. **Send to Server** uploads the scan with `POST /new-job`: DICOM files as one ZIP, or the NIfTI file as it is, with the model and any add-ons.
 3. The app checks `GET /job-status` every few seconds for the queue place and the time left, until the job is done or has failed.
 4. It then finds the job's files with `GET /records`: the scan as the server read it, the label map (one organ number per voxel) and the 3D model in two styles.
-5. Selecting the job downloads those files with `GET /files/{id}`. The organ names come from the server's label table, kept in the app as `WebViewer/labels.json`. The 3D model is drawn with the server viewer's own shader and tissue textures, so it looks the same as on the server.
+5. Selecting the job downloads those files with `GET /files/{id}`, and the table of where each organ is in the 3D model with `GET /viewer/mesh-parts/{id}`, so single organs can be hidden in 3D. The organ names come from the server's label table, kept in the app as `WebViewer/labels.json`. The 3D model is drawn with the server viewer's own shader and tissue textures, so it looks the same as on the server.
 
 ## Folder layout
 
@@ -107,5 +107,4 @@ Results are downloaded from the server each time you open them and are kept in m
 
 ## Coming next
 
-- Show and hide single organs in the 3D model.
 - Unit tests.
