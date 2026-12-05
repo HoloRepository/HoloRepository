@@ -244,7 +244,9 @@ private struct OrgansSection: View {
             }
         } footer: {
             if !viewer.organs.isEmpty {
-                Text("Click an organ to move the crosshair to it. Hiding an organ takes its colour off the slices; the 3D model always shows every organ.")
+                Text(viewer.hidesOrgansIn3D
+                     ? "Click an organ to move the crosshair to it. Untick an organ to hide it on the slices and in the 3D model. Right-click an organ to show only that one."
+                     : "Click an organ to move the crosshair to it. Untick an organ to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ.")
                     .font(.caption2)
             }
         }
@@ -262,7 +264,7 @@ private struct OrganRow: View {
             Toggle(organ.name, isOn: Binding(get: { !hidden }, set: { viewer.setHidden(organ, !$0) }))
                 .toggleStyle(.checkbox)
                 .labelsHidden()
-                .help(hidden ? "Show \(organ.name) on the slices" : "Hide \(organ.name) on the slices")
+                .help("\(hidden ? "Show" : "Hide") \(organ.name) \(viewer.hidesOrgansIn3D ? "on the slices and in 3D" : "on the slices")")
             Button {
                 viewer.goTo(organ)
             } label: {
@@ -284,6 +286,13 @@ private struct OrganRow: View {
             }
             .buttonStyle(.plain)
             .help("Move the crosshair to \(organ.name)")
+        }
+        .contextMenu {
+            Button("Show Only \(organ.name)") { viewer.showOnly(organ) }
+            Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
+                .disabled(viewer.hiddenOrgans.isEmpty)
+            Divider()
+            Button("Go to \(organ.name)") { viewer.goTo(organ) }
         }
     }
 
