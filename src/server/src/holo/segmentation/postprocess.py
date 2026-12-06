@@ -6,11 +6,18 @@
 3. limb-girdle pieces on the wrong side of the spine take the other side's label;
 4. pieces far from the rest of their structure are dropped (after 3, so a swapped piece is relabelled, not dropped).
 
-`missing_organs` then says which major organs are missing though the scan covers them."""
+`missing_organs` then says which major organs are missing though the scan covers them.
+
+Each step judges its structures (a left/right pair together) on a thread pool: a structure's check reads and edits
+only its own voxels (a pair's, its two structures'), so the order they run in can't change the map. The slow parts
+(scipy's labelling and erosion, numpy's comparisons and indexing) let go of the GIL."""
 
 import itertools
 import json
 import logging
+import os
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple, cast
 
@@ -28,13 +35,30 @@ CONNECTIVITY = np.ones((3, 3, 3), bool)  # 26-connected: thin organs touch diago
 
 def _pieces(region: np.ndarray, label_id: int) -> tuple[np.ndarray, int, np.ndarray]:
     """The structure's pieces in `region` (0 elsewhere), their count, and their sizes in voxels (index 0: 0)."""
-    pieces, count = cast(tuple[np.ndarray, int], ndimage.label(region == label_id, structure=CONNECTIVITY))
-    sizes = np.bincount(pieces.ravel())
-    sizes[0] = 0  # background
-    return pieces, count, sizes
+    mask = region == label_id
+    pieces, count = cast(tuple[np.ndarray, int], ndimage.label(mask, structure=CONNECTIVITY))
+    return pieces, count, np.bincount(pieces[mask], minlength=count + 1)  # its own voxels: often few in the box
 
 
 Box = tuple[slice, ...]
+
+THREADS = min(8, os.cpu_count() or 1)  # more gives little: one large structure takes most of a step's time
+_pool: ThreadPoolExecutor | None = None
+
+
+def _each[T, R](check: Callable[[T], R], items: Sequence[T], size: Callable[[T], int]) -> list[R]:
+    """`check` on each item on the thread pool, the largest (`size`) first; the results in `items`' order."""
+    if THREADS == 1 or len(items) <= 1:
+        return [check(item) for item in items]
+    global _pool
+    if _pool is None:
+        _pool = ThreadPoolExecutor(THREADS, thread_name_prefix="clean-up")
+    futures = {i: _pool.submit(check, items[i]) for i in sorted(range(len(items)), key=lambda i: -size(items[i]))}
+    return [futures[i].result() for i in range(len(items))]
+
+
+def _volume(box: Box) -> int:
+    return int(np.prod([s.stop - s.start for s in box]))
 
 
 def _union(boxes: list[Box]) -> Box:
@@ -105,6 +129,10 @@ class Pieces:
         self._found.pop(label_id, None)
         self.boxes[label_id] = _union([self.boxes.get(label_id, box), box])
 
+    def size(self, label_id: int) -> int:
+        """Voxels in the structure's box: how long checking it takes, roughly."""
+        return _volume(self.boxes[label_id])
+
     def forget(self, label_ids: frozenset[int]) -> None:
         """Let go of these structures' pieces (memory): found again if asked for."""
         for label_id in label_ids:
@@ -135,6 +163,15 @@ def _corners(box: tuple[slice, ...], inner: list[tuple[slice, ...]] | None = Non
     return np.where(_CORNER, last[:, None], first[:, None])
 
 
+def _centres(pieces: np.ndarray, count: int) -> np.ndarray:
+    """Each piece's centre [count, 3] (numpy index in `pieces`): `ndimage.center_of_mass` over the pieces' own
+    voxels, not the whole box (a structure may fill a thousandth of its box), with the same sums in the same order."""
+    where = np.nonzero(pieces)
+    piece = pieces[where]
+    voxels = np.bincount(piece, minlength=count + 1)[1:]
+    return np.stack([np.bincount(piece, axis, count + 1)[1:] for axis in where], axis=1) / voxels[:, None]
+
+
 def height_axes(image: sitk.Image) -> tuple[np.ndarray, float]:
     """Height (mm along the patient's superior axis) = coefficients · numpy index [z, y, x] + offset."""
     return _world_axis(image, 2)
@@ -155,14 +192,17 @@ STRAY_FRACTION = 0.2  # pieces smaller than this fraction of the organ's largest
 def remove_stray_pieces(array: np.ndarray, found: Pieces | None = None) -> None:
     """Stray pieces of single-piece organs set to background, in place (`found`: the map's pieces, kept up to date)."""
     found = found or Pieces(array)
-    for label_id in sorted(SINGLE_PIECE_IDS & found.boxes.keys()):
+
+    def check(label_id: int) -> None:
         _, _, count, sizes = found(label_id)
         if count <= 1:
-            continue
+            return
         stray = sizes < STRAY_FRACTION * sizes.max()
         stray[0] = False
         if stray.any():
             found.drop(label_id, stray)
+
+    _each(check, sorted(SINGLE_PIECE_IDS & found.boxes.keys()), found.size)
 
 
 # ---------------------------------------------------------------- height check
@@ -211,16 +251,21 @@ def spine_scale(label_map: sitk.Image) -> SpineScale | str:
     axes, offset = height_axes(label_map)
     min_voxels = MIN_VERTEBRA_ML * 1000 / np.prod(label_map.GetSpacing())
     boxes = ndimage.find_objects(array, max_label=max(SPINE))
-    points = []
-    for level, vertebra in enumerate(SPINE):
+
+    def height(level: int) -> float | None:
+        """The vertebra's height (its largest piece's centre); None when it's missing or a fragment."""
+        vertebra = SPINE[level]
         box = boxes[vertebra - 1]
-        if box is None:
-            continue
+        assert box is not None
         pieces, _, sizes = _pieces(array[box], vertebra)
         if sizes.max() < min_voxels:
-            continue
+            return None
         centre = np.array(ndimage.center_of_mass(pieces == sizes.argmax())) + [s.start for s in box]
-        points.append((float(axes @ centre + offset), level))
+        return float(axes @ centre + offset)
+
+    present = [level for level, vertebra in enumerate(SPINE) if boxes[vertebra - 1] is not None]
+    measured = _each(height, present, lambda level: _volume(cast(Box, boxes[SPINE[level] - 1])))
+    points = [(h, level) for h, level in zip(measured, present, strict=True) if h is not None]
     if len(points) < MIN_VERTEBRAE:
         return f"{len(points)} vertebrae to measure from, fewer than {MIN_VERTEBRAE}"
     points.sort()
@@ -278,37 +323,54 @@ def remove_out_of_place_pieces(
     `found`: the map's pieces, kept up to date."""
     found = found or Pieces(array)
     axes, offset = height_axes(grid)
-    dropped: dict[int, int] = {}
-    moved = []  # (box, voxels) of the dropped pieces
-    for label_id in sorted(HEIGHTS.keys() & found.boxes.keys()):
+
+    def reaches_out(label_id: int) -> bool:
+        """Whether its box reaches past the range (plus the margin); if not, no piece can lie wholly outside, so its
+        pieces needn't be found (most structures)."""
         low, high = HEIGHTS[label_id]
-        box = found.boxes[label_id]
-        reach = to_level(scale, _corners(box) @ axes + offset)
-        if reach.min() >= low - MARGIN_LEVELS and reach.max() <= high + MARGIN_LEVELS:
-            continue  # no piece can lie wholly outside: skip finding them (most structures)
-        _, pieces, count, sizes = found(label_id)
+        reach = to_level(scale, _corners(found.boxes[label_id]) @ axes + offset)
+        return bool(reach.min() < low - MARGIN_LEVELS or reach.max() > high + MARGIN_LEVELS)
+
+    def check(label_id: int) -> tuple[int, Box, np.ndarray] | None:
+        """The voxels it loses, as a mask over their own box; None when none."""
+        low, high = HEIGHTS[label_id]
+        box, pieces, count, sizes = found(label_id)
         # each piece's height range, from its box corners (voxel centres): exact when the grid isn't tilted
         parts = ndimage.find_objects(pieces)
         levels = to_level(scale, _corners(box, parts) @ axes + offset)
         margin = np.full(count, MARGIN_LEVELS)
         margin[sizes.argmax() - 1] = MARGIN_LARGEST
         out = np.r_[False, (levels.max(axis=1) < low - margin) | (levels.min(axis=1) > high + margin)]
-        if out.any():
-            dropped[label_id] = int(sizes[out].sum())
-            moved.append((box, found.drop(label_id, out, parts)))
+        if not out.any():
+            return None
+        sub = _union([part for part, gone in zip(parts, out[1:], strict=True) if gone])
+        return int(sizes[out].sum()), _within(box, sub), found.drop(label_id, out, parts)[sub]
+
+    def give(lost: tuple[Box, np.ndarray]) -> tuple[np.ndarray, list[tuple[int, Box]]]:
+        """Second labels for one structure's dropped voxels: voxels given per label, and each label's box gained."""
+        box, voxels = lost
+        new = second[box][voxels]
+        array[box][voxels] = new
+        given = np.zeros(voxels.shape, new.dtype)
+        given[voxels] = new
+        gained = [(i + 1, _within(box, sub)) for i, sub in enumerate(ndimage.find_objects(given)) if sub]
+        return np.bincount(new), gained
+
+    checked = [label_id for label_id in sorted(HEIGHTS.keys() & found.boxes.keys()) if reaches_out(label_id)]
+    dropped: dict[int, int] = {}
+    lost = []  # (box, voxels) of each structure's dropped pieces
+    for label_id, result in zip(checked, _each(check, checked, found.size), strict=True):
+        if result is not None:
+            dropped[label_id] = result[0]
+            lost.append(result[1:])
     relabelled: dict[int, int] = {}
-    if second is not None:
-        for box, voxels in moved:
-            new = second[box][voxels]
-            array[box][voxels] = new
-            for i, n in enumerate(np.bincount(new)[1:], start=1):
+    if second is not None:  # given after every structure is judged; each structure's voxels are its own
+        for counts, gained in _each(give, lost, lambda item: item[1].size):
+            for i, n in enumerate(counts[1:], start=1):
                 if n:
                     relabelled[i] = relabelled.get(i, 0) + int(n)
-            given = np.zeros(voxels.shape, new.dtype)
-            given[voxels] = new
-            for index, sub in enumerate(ndimage.find_objects(given)):
-                if sub:
-                    found.gained(index + 1, _within(box, sub))
+            for label_id, box in gained:
+                found.gained(label_id, box)
     if dropped:
         log.info("Height check: mL dropped %s; given as %s", _ml(grid, dropped), _ml(grid, relabelled))
     return _ml(grid, dropped)
@@ -326,14 +388,18 @@ MIDLINE_IDS = (*SPINE, labels.id_of("sacrum"))
 def spine_midline(array: np.ndarray, grid: sitk.Image, found: Pieces | None = None) -> float | None:
     """The patient's midline: LPS x (mm, left +) of the centre of the vertebrae and sacrum; None without any."""
     boxes = (found or Pieces(array)).boxes
-    total, count = np.zeros(3), 0
-    for label_id in MIDLINE_IDS:
-        box = boxes.get(label_id)
-        if box is None:
-            continue
+
+    def weighted(label_id: int) -> tuple[np.ndarray, int]:
+        """Its voxels' count, and their centre times it."""
+        box = boxes[label_id]
         mask = array[box] == label_id
         n = int(np.count_nonzero(mask))
-        total += n * (np.array(ndimage.center_of_mass(mask)) + [s.start for s in box])
+        return n * (np.array(ndimage.center_of_mass(mask)) + [s.start for s in box]), n
+
+    present = [label_id for label_id in MIDLINE_IDS if label_id in boxes]
+    total, count = np.zeros(3), 0
+    for centre, n in _each(weighted, present, lambda label_id: _volume(boxes[label_id])):  # summed in order
+        total += centre
         count += n
     if not count:
         return None
@@ -348,40 +414,41 @@ def swap_sides(array: np.ndarray, grid: sitk.Image, midline: float, found: Piece
     found = found or Pieces(array)
     boxes = found.boxes
     axes, offset = _world_axis(grid, 0)
-    swapped: dict[int, int] = {}
-    centred: dict[int, np.ndarray] = {}  # id → piece centres (mm left of the midline)
 
     def reach(label_id: int) -> tuple[float, float]:
         """The structure's extent (mm left of the midline): its piece centres lie within it."""
         x = _corners(boxes[label_id]) @ axes + offset - midline
         return x.min(), x.max()
 
-    def pieces_of(label_id: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Only when needed, before any of its pair's flips: pieces, sizes, centres."""
-        box, pieces, count, sizes = found(label_id)
-        if label_id not in centred:
-            centres = ndimage.center_of_mass(pieces > 0, pieces, range(1, count + 1))
-            centred[label_id] = (np.array(centres) + [s.start for s in box]) @ axes + offset - midline
-        return pieces, sizes, centred[label_id]
+    def check(pair: tuple[int, int]) -> dict[int, int]:
+        """One pair: its swaps made; the voxels each structure gave the other."""
+        centred: dict[int, np.ndarray] = {}  # id → piece centres (mm left of the midline)
 
-    def on_side(label_id: int, side_left: bool) -> bool:
-        """Whether the structure has a piece centred on that side."""
-        low, high = reach(label_id)
-        if (low > 0) if side_left else (high <= 0):
-            return True
-        if (high <= 0) if side_left else (low > 0):
-            return False
-        return bool(np.any((pieces_of(label_id)[2] > 0) == side_left))
+        def pieces_of(label_id: int) -> tuple[np.ndarray, np.ndarray]:
+            """Only when needed, before any of the pair's flips: sizes, centres."""
+            box, pieces, count, sizes = found(label_id)
+            if label_id not in centred:
+                centred[label_id] = (_centres(pieces, count) + [s.start for s in box]) @ axes + offset - midline
+            return sizes, centred[label_id]
 
-    for left, right in SIDE_PAIRS:
-        flips = []  # applied once both are judged, on the pieces as they were
+        def on_side(label_id: int, side_left: bool) -> bool:
+            """Whether the structure has a piece centred on that side."""
+            low, high = reach(label_id)
+            if (low > 0) if side_left else (high <= 0):
+                return True
+            if (high <= 0) if side_left else (low > 0):
+                return False
+            return bool(np.any((pieces_of(label_id)[1] > 0) == side_left))
+
+        left, right = pair
+        flips, swapped = [], {}  # flips applied once both are judged, on the pieces as they were
         for label_id, partner, is_left in ((left, right, True), (right, left, False)):
             if label_id not in boxes:
                 continue
             low, high = reach(label_id)
             if (low >= -SIDE_MM) if is_left else (high <= SIDE_MM):
                 continue  # no piece centred that far on the other side
-            _, sizes, x = pieces_of(label_id)
+            sizes, x = pieces_of(label_id)
             wrong = x < -SIDE_MM if is_left else x > SIDE_MM
             if not wrong.any():
                 continue
@@ -391,6 +458,12 @@ def swap_sides(array: np.ndarray, grid: sitk.Image, midline: float, found: Piece
             flips.append((label_id, flip, partner))
             swapped[label_id] = int(sizes[flip].sum())
         found.relabel(flips)
+        return swapped
+
+    def size(pair: tuple[int, int]) -> int:
+        return sum(found.size(label_id) for label_id in pair if label_id in boxes)
+
+    swapped = {k: v for part in _each(check, SIDE_PAIRS, size) for k, v in part.items()}
     if swapped:
         log.info("Left/right: mL given the other side's label %s", _ml(grid, swapped))
     return _ml(grid, swapped)
@@ -416,16 +489,19 @@ def remove_distant_pieces(
     skip = SINGLE_PIECE_IDS | SEVERAL_PIECES | exempt
     found.forget(frozenset(found.boxes) & skip)
     spacing = np.array(grid.GetSpacing())[::-1]  # numpy axes; distances are the same in any (orthonormal) direction
-    dropped: dict[int, int] = {}
-    for label_id in sorted(found.boxes.keys() - skip):
+
+    def wide(label_id: int) -> bool:
+        """Whether two of its voxels can be that far apart; if not, its pieces needn't be found."""
         box = found.boxes[label_id]
-        if np.linalg.norm([(s.stop - s.start - 1) * mm for s, mm in zip(box, spacing, strict=True)]) <= DISTANT_MM:
-            found.forget(frozenset({label_id}))
-            continue  # no two voxels that far apart: skip finding the pieces
+        return bool(
+            np.linalg.norm([(s.stop - s.start - 1) * mm for s, mm in zip(box, spacing, strict=True)]) > DISTANT_MM
+        )
+
+    def check(label_id: int) -> int:
+        """The voxels it loses."""
         _, pieces, count, sizes = found(label_id)
         if count <= 1:
-            found.forget(frozenset({label_id}))
-            continue
+            return 0
         main = int(sizes.argmax())
         inside = pieces > 0
         where = np.nonzero(inside & ~ndimage.binary_erosion(inside, structure=CONNECTIVITY))  # surface voxels
@@ -437,10 +513,21 @@ def remove_distant_pieces(
         np.minimum.at(nearest, piece[~on_main], gap)
         far = nearest > DISTANT_MM
         far[0] = far[main] = False
-        if far.any():
-            dropped[label_id] = int(sizes[far].sum())
-            found.drop(label_id, far)
-        found.forget(frozenset({label_id}))
+        if not far.any():
+            return 0
+        found.drop(label_id, far)
+        return int(sizes[far].sum())
+
+    def check_and_let_go(label_id: int) -> int:
+        try:
+            return check(label_id)
+        finally:
+            found.forget(frozenset({label_id}))
+
+    checked = [label_id for label_id in sorted(found.boxes.keys() - skip) if wide(label_id)]
+    found.forget(frozenset(found.boxes.keys() - skip - set(checked)))  # never that far apart: not needed either
+    lost = _each(check_and_let_go, checked, found.size)
+    dropped = {label_id: n for label_id, n in zip(checked, lost, strict=True) if n}
     if dropped:
         log.info("Distant pieces: mL dropped %s", _ml(grid, dropped))
     return _ml(grid, dropped)

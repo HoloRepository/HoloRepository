@@ -626,3 +626,50 @@ def test_a_structure_with_no_pieces_left_has_no_box():
     found = Pieces(array)
     found.drop(AORTA, np.array([False, True, True]))
     assert AORTA not in found.boxes and not array.any()
+
+
+# ---------------------------------------------------------------- threads
+
+
+def busy_map() -> tuple[np.ndarray, np.ndarray]:
+    """Random blobs of structures every step judges (single-piece organs, limb-girdle pairs, the distance rule's), on
+    a spine, 10 mm voxels; and second labels for the height check's drops."""
+    rng = np.random.default_rng(11)
+    names = ["liver", "spleen", "left kidney", "aorta", "left femur", "right femur", "left humerus", "right humerus"]
+    ids = np.array([labels.id_of(name) for name in names], np.uint16)
+    blobs, count = ndimage.label(ndimage.uniform_filter(rng.random((20, 16, 40)), 3) > 0.56)
+    array = np.zeros(blobs.shape, np.uint16)
+    array[blobs > 0] = rng.choice(ids, count + 1)[blobs[blobs > 0]]
+    for vertebra, z in VERTEBRAE.items():
+        array[z, 8, 20] = vertebra
+    second = np.where(array > 0, AORTA, 0).astype(np.uint16)
+    return array, second
+
+
+def test_threads_give_the_same_map_as_one(monkeypatch):
+    array, second = busy_map()
+    image, second_image = image_of(array), image_of(second)
+    scale = spine_scale(image)
+    assert isinstance(scale, SpineScale)
+    monkeypatch.setattr(postprocess, "THREADS", 1)
+    one = clean_up(image, scale, None, second_image)
+    monkeypatch.setattr(postprocess, "THREADS", 8)
+    eight = clean_up(image, scale, None, second_image)
+    expected = sitk.GetArrayFromImage(one.image)
+    assert (expected != array).sum() > 50  # every step had work to do
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(eight.image), expected)
+    assert (eight.dropped_ml, eight.midline) == (one.dropped_ml, one.midline)
+
+
+def test_each_gives_results_in_the_items_order():
+    assert postprocess._each(lambda n: n * 2, [3, 1, 2], size=lambda n: n) == [6, 2, 4]
+
+
+def test_each_raises_what_a_check_raises():
+    def check(n: int) -> int:
+        if n == 2:
+            raise ValueError("bad")
+        return n
+
+    with pytest.raises(ValueError, match="bad"):
+        postprocess._each(check, [1, 2, 3], size=lambda n: n)
