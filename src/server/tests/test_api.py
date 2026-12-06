@@ -240,8 +240,11 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     assert [(f["id"], f["file_type"], f["mesh_style"]) for f in record["files"]] == [
         (f"{job_id}-ct", "nifti", None),
         (f"{job_id}-labels", "nifti_segmented", None),
+        (f"{job_id}-label-table", "label_table", None),
         (f"{job_id}-mesh-coloured", "mz3", "coloured"),
     ]
+    table = server.client.get(f"/files/{job_id}-label-table").json()
+    assert table == json.loads((folder_of(job_id, tmp_path) / "labels.json").read_text(encoding="utf-8"))
     assert server.client.get(f"/files/{job_id}-mesh-coloured").content == b"mesh"
     ct = server.client.get(f"/files/{job_id}-ct").content
     assert ct == (folder_of(job_id, tmp_path) / "ct.nii").read_bytes()

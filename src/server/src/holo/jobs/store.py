@@ -14,7 +14,6 @@ from holo.settings import data_dir
 
 JOB_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex
 RUN = "run.json"
-LABEL_TABLE = "labels.json"
 MESH_PARTS = "mesh-parts.json"
 MSG_CHARS = 200
 
@@ -22,9 +21,11 @@ MSG_CHARS = 200
 FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
     "ct": ("ct.nii", FileType.nifti, None),
     "labels": ("labels.nii", FileType.nifti_segmented, None),
+    "label-table": ("labels.json", FileType.label_table, None),
     "mesh-coloured": ("mesh-coloured.mz3", FileType.mz3, MeshStyle.coloured),
     "mesh-textured": ("mesh-textured.mz3", FileType.mz3, MeshStyle.textured),
 }
+LABEL_TABLE = FILES["label-table"][0]
 
 
 class AddonOutcome(BaseModel):

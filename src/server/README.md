@@ -46,7 +46,7 @@ Each job writes to `jobs/<id>/` in the data folder:
 |---|---|
 | `ct.nii` | the CT as read (Int16 HU, original grid) |
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
-| `labels.json` | `{"<id>": {"name", "parent", "ml"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL) |
+| `labels.json` | `{"<id>": {"name", "parent", "ml"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL); listed in `/records` as `label_table` |
 | `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`); not written when there are no labels |
 | `run.json` | status, versions, model settings, add-on outcomes, label clean-up, `warnings` (a result that may be incomplete: the height check skipped, a major organ missing though the scan covers it), time and memory per stage; on failure the error and traceback |
 

@@ -86,7 +86,11 @@ A single file. Download it with `GET /files/{file_id}`.
 
 Kind of file stored on the server.
 
-Values: `nifti`, `nifti_segmented`, `mz3`
+`label_table` is JSON: `{"<label id>": {"name", "parent", "ml"}}` for every structure in the label map.
+`parent` is the id of the organ a part belongs to (a kidney cyst's kidney) or null; `ml` is its volume in mL.
+Clients should ignore file types they don't know.
+
+Values: `nifti`, `nifti_segmented`, `label_table`, `mz3`
 
 ### `Job`
 
