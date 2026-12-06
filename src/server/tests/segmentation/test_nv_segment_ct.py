@@ -501,3 +501,17 @@ def test_segment_end_to_end():
     )
     assert labels.GetPixelIDValue() == sitk.sitkUInt16
     assert {"preprocessing", "inference", "mapping back"} <= set(timer.report()["stages"])
+
+
+def test_cuda_runs_give_the_same_labels_every_time(monkeypatch):
+    """cudnn's autotuning picks algorithms per run: the labels would differ between runs by a few voxels."""
+    import holo.segmentation.engines.nv_segment_ct as engine_module
+
+    monkeypatch.setattr(torch.backends.cudnn, "benchmark", True)
+    monkeypatch.setattr(torch.backends.cudnn, "deterministic", False)
+    monkeypatch.setattr(engine_module, "ensure_weights", lambda: {engine_module.WEIGHTS: None})
+    monkeypatch.setattr(engine_module.model, "build", lambda weights, device: object())
+    monkeypatch.setattr(engine_module.model, "warm_up", lambda model, device: None)
+    NVSegmentCT().load(devices.Device(torch.device("cuda"), "NVIDIA GeForce RTX 5060", None, None, True))
+    assert torch.backends.cudnn.benchmark is False
+    assert torch.backends.cudnn.deterministic is True
