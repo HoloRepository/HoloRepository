@@ -13,6 +13,7 @@ public sealed partial class MainWindow : Window
     {
         ["studies"] = typeof(StudiesPage),
         ["viewer"] = typeof(ViewerPage),
+        ["server"] = typeof(ServerPage),
         ["settings"] = typeof(SettingsPage),
     };
 
@@ -41,7 +42,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Selects a navigation item by tag (studies, viewer, settings).</summary>
+    /// <summary>Selects a navigation item by tag (studies, viewer, server, settings).</summary>
     public void Navigate(string tag)
     {
         if (tag == "settings")

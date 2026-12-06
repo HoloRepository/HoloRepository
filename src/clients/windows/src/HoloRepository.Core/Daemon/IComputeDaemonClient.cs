@@ -73,6 +73,12 @@ public interface IComputeDaemonClient
     Task<DicomScanResult> ScanDicomAsync(IEnumerable<string> paths, IProgress<double>? progress = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Opens a series already in memory (e.g. a scan downloaded from the server).</summary>
+    SeriesInfo AddSeries(LoadedSeries series);
+
+    /// <summary>Loads a NIfTI scan (.nii or .nii.gz).</summary>
+    Task<SeriesInfo> LoadNiftiAsync(string path, CancellationToken cancellationToken = default);
+
     /// <summary>Loads one series from a previous scan.</summary>
     Task<SeriesInfo> LoadDicomSeriesAsync(DicomScanResult scan, string seriesInstanceUid, IProgress<double>? progress = null,
         CancellationToken cancellationToken = default);

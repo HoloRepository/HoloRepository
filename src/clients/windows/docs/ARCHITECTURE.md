@@ -49,16 +49,20 @@ Pages never touch voxel data directly. They ask `IComputeDaemonClient` for slice
 **Segmentation comes from the HoloRepository server (FR-10).**
 `ISegmentationService` has two implementations. `RemoteSegmentationService` follows the server's API contract (`HoloRepositoryApiClient`):
 
-1. Zip the series as DICOM.
+1. Prepare the upload: a NIfTI scan's own file (`file_type` `nifti`), otherwise the series zipped as DICOM.
 2. `POST /new-job` with the chosen `SegmentationModel`.
 3. Poll `GET /job-status`. `JobProgress` turns the job's `eta_seconds` into the Viewer's progress bar: the time waited against the time left, held from going back when the server's estimate grows, and never full until the job is done.
 4. Find the new record with `GET /records`.
 5. Download the `nifti_segmented` and `mz3` files.
 
+The Server page's *Scans* list is `GET /records` (the records holding a `nifti` scan). Opening one downloads that scan, then reads its labels and meshes the same way (`RemoteSegmentationService.OpenScanAsync`), so it opens with its organs without running the model again.
+
+The Viewer lists a result's structures in body groups from `StructureGroups`, which places each of the server's label names (the label table has no groups of its own). A group can be hidden at once or opened to hide single organs.
+
 `DemoSegmentationService` is an offline stand-in that uses CT thresholds. Both return a `SegmentationResult` whose label map is aligned voxel-for-voxel with the open series. The Viewer tints slices with it, and `MeshRenderer` draws its surfaces over the volume render, blending up to four translucent layers per pixel so lungs do not hide what is inside them.
 
 **Everything lines up through patient coordinates.**
-Each `Volume` carries a `PatientFrame` (DICOM LPS origin and axis directions) taken from `ImagePositionPatient` and `ImageOrientationPatient`. NIfTI images (RAS affines) are resampled onto the series through that frame, and `.mz3` meshes from the server (RAS millimetres, as NiiVue expects) are converted with `PatientFrame.RasToLps` and `Volume.FromPatient`. NIfTI volumes opened for viewing are re-ordered into the same LPS axis order as DICOM, so anatomy is the right way up.
+Each `Volume` carries a `PatientFrame` (DICOM LPS origin and axis directions) taken from `ImagePositionPatient` and `ImageOrientationPatient`. NIfTI images (RAS affines) are resampled onto the series through that frame, and `.mz3` meshes from the server (RAS millimetres, as NiiVue expects) are converted with `PatientFrame.RasToLps` and `Volume.FromPatient`. NIfTI scans opened for viewing (`NiftiImage.LoadSeries`) are re-ordered into the same LPS axis order as DICOM, so anatomy is the right way up.
 
 **Notes for the server team.**
 - `JobStatus` does not say which record a job produced. The client compares `GET /records` before and after the job, which works for one user at a time. Returning a `record_id` with a finished job would make this exact.

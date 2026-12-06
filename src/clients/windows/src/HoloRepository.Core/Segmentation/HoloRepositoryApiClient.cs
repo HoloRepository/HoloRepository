@@ -42,6 +42,12 @@ public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle
 
 public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files);
 
+/// <summary>
+/// Where one label's surface sits in a job's combined meshes (both styles share the geometry): its vertices and its
+/// faces, as runs in mesh order. From the server's mesh-parts.json (GET /viewer/mesh-parts/{job_id}).
+/// </summary>
+public sealed record ApiMeshPart(int Label, int FirstVertex, int VertexCount, int FirstFace, int FaceCount);
+
 public sealed class HoloRepositoryApiException(HttpStatusCode status, string message) : Exception(message)
 {
     public HttpStatusCode Status { get; } = status;
@@ -161,6 +167,18 @@ public sealed class HoloRepositoryApiClient : IDisposable
     {
         using var response = await SendAsync(HttpMethod.Get, "records", null, cancellationToken).ConfigureAwait(false);
         return await ReadAsync<List<ApiRecord>>(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Which part of the job's meshes is which label, or null when the server has no table for the job (older
+    /// servers and older jobs). This is the route the server's own viewer reads; it is not in the API contract.
+    /// </summary>
+    public async Task<IReadOnlyList<ApiMeshPart>?> GetMeshPartsAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"viewer/mesh-parts/{Uri.EscapeDataString(jobId)}", null, cancellationToken)
+            .ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound) return null;
+        return await ReadAsync<List<ApiMeshPart>>(response, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<byte[]> DownloadFileAsync(string fileId, CancellationToken cancellationToken = default)

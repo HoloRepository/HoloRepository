@@ -49,6 +49,11 @@ public sealed class InProcessDaemonClient : IComputeDaemonClient
     public Task<SeriesInfo> LoadSampleAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => Register(PhantomGenerator.CreateChestSeries(), Array.Empty<string>()), cancellationToken);
 
+    public SeriesInfo AddSeries(LoadedSeries series) => Register(series, Array.Empty<string>());
+
+    public Task<SeriesInfo> LoadNiftiAsync(string path, CancellationToken cancellationToken = default) =>
+        Task.Run(() => Register(NiftiImage.LoadSeries(path), Array.Empty<string>()), cancellationToken);
+
     public async Task<SeriesInfo> LoadDicomDirectoryAsync(string directory, IProgress<double>? progress = null,
         CancellationToken cancellationToken = default)
     {
