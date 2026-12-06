@@ -66,7 +66,9 @@ class NVSegmentCT(Engine):
             with timer("mapping back"):
                 label_map.add(slab)
         with timer("mapping back"):
-            segmentation = Segmentation(label_map.image(), label_map.model_grid_image())
+            segmentation = Segmentation(
+                label_map.image(), label_map.model_grid_image(), label_map.image(True), label_map.model_grid_image(True)
+            )
         if progress:  # the end: after the last slabs' mapping back, which the ETA counts as inference
             windows = sum(len(row.windows) for row in rows)
             progress(windows, windows)

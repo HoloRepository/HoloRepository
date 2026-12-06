@@ -1,6 +1,7 @@
 """NV-Segment-CT engine without the real model: preprocessing, window plan, streaming and mapping back.
 
-Streaming and mapping run with a small window and 5 classes (patched), so MONAI's whole-volume references stay tiny.
+Streaming and mapping run with a small window and 5 channels (patched: 4 classes and the airway), so MONAI's whole-volume
+references stay tiny.
 """
 
 import dataclasses
@@ -21,6 +22,7 @@ from monai.transforms.io.array import LoadImage
 
 from holo import devices
 from holo.models import SegmentationModel
+from holo.segmentation import labels as label_list
 from holo.segmentation.engines.nv_segment_ct import NVSegmentCT, inference, mapping
 from holo.segmentation.engines.nv_segment_ct.inference import (
     Slab,
@@ -31,7 +33,7 @@ from holo.segmentation.engines.nv_segment_ct.inference import (
     windows_per_pass,
 )
 from holo.segmentation.engines.nv_segment_ct.mapping import LabelMap, choose
-from holo.segmentation.engines.nv_segment_ct.model import EVERYTHING
+from holo.segmentation.engines.nv_segment_ct.model import AIRWAY, CHANNELS, EVERYTHING
 from holo.segmentation.engines.nv_segment_ct.preprocess import (
     CROP_SCALE_ORIENT,
     RESAMPLE_WITH_MONAI,
@@ -137,16 +139,17 @@ def test_windows_per_pass(free, window, expected):
     assert windows_per_pass(free, window) == expected
 
 
-# ---------------------------------------------------------------- streaming and mapping (small window, 5 classes)
+# ---------------------------------------------------------------- streaming and mapping (small window, 5 channels)
 
 SMALL = 16
-CLASSES = EVERYTHING[:5]
+CLASSES = EVERYTHING[:4]
+SMALL_CHANNELS = (*CLASSES, AIRWAY)
 
 
 @pytest.fixture
 def small(monkeypatch):
     monkeypatch.setattr(inference, "WINDOW", SMALL)
-    monkeypatch.setattr(inference, "EVERYTHING", CLASSES)
+    monkeypatch.setattr(inference, "CHANNELS", SMALL_CHANNELS)
     monkeypatch.setattr(mapping, "EVERYTHING", CLASSES)
 
 
@@ -154,7 +157,7 @@ class Fake(torch.nn.Module):
     """5 channels from the voxel values and each window's position, so a misplaced window changes the result."""
 
     def forward(self, x, patch_coords, class_vector=None, transpose=True):
-        k = torch.arange(1, len(CLASSES) + 1, dtype=x.dtype, device=x.device).view(1, -1, 1, 1, 1)
+        k = torch.arange(1, len(SMALL_CHANNELS) + 1, dtype=x.dtype, device=x.device).view(1, -1, 1, 1, 1)
         where = [c[4].start + 3 * c[3].start + 7 * c[2].start for c in patch_coords]
         where = torch.tensor(where, dtype=x.dtype, device=x.device)
         return torch.sin(x * 7 + k) + k * x + where.view(-1, 1, 1, 1, 1) / 1000
@@ -178,7 +181,7 @@ def test_streaming_equals_whole_volume(small, monkeypatch, shape, per_pass):
         overlap=0.25, mode="constant", padding_mode="replicate", with_coord=True,
     )[0]  # fmt: skip
     assert torch.allclose(ours, whole, atol=1e-5)
-    assert torch.equal(choose(ours), choose(whole))
+    assert all(torch.equal(a, b) for a, b in zip(choose(ours), choose(whole), strict=True))
 
 
 def test_stream_reports_progress_after_each_row_but_the_last(small, monkeypatch):
@@ -213,12 +216,15 @@ def test_segment_reports_the_end_after_the_last_mapping_back(small, monkeypatch)
     engine.device, engine.model = CPU, cast(VISTA3D, Fake())
     events: list[object] = []
     image = LabelMap.image
-    monkeypatch.setattr(LabelMap, "image", lambda self: events.append("mapped") or image(self))
-    engine.segment(make_ct(AXIAL, size=(40, 36, 30)), StageTimer(), lambda *a: events.append(a))
+    monkeypatch.setattr(LabelMap, "image", lambda self, *a: events.append("mapped") or image(self, *a))
+    result = engine.segment(make_ct(AXIAL, size=(40, 36, 30)), StageTimer(), lambda *a: events.append(a))
 
     done, total = events[-1]  # type: ignore[misc]
     assert done == total > 0 and events[-2] == "mapped"
     assert events[0] == (0, total)
+    assert result.second is not None and result.second.GetSize() == result.labels.GetSize()
+    assert result.model_grid is not None and result.model_grid_second is not None
+    assert result.model_grid_second.GetSize() == result.model_grid.GetSize()
 
 
 @pytest.mark.parametrize(
@@ -354,11 +360,43 @@ def test_buffer_in_ram_gives_the_same_scores(small, monkeypatch):
 
 
 def test_label_rule():
-    scores = torch.full((5, 4), -1.0)
-    scores[:, 1] = torch.tensor([0.1, 0.5, 0.2, -2.0, 0.0])  # best: channel 1
-    scores[:, 2] = torch.tensor([0.3, 0.3, 0.0, 0.0, 0.0])  # tie: argmax keeps the first
+    scores = torch.full((len(CHANNELS), 4), -1.0)
+    scores[:3, 1] = torch.tensor([0.1, 0.5, 0.2])  # best: channel 1
+    scores[:2, 2] = 0.3  # tie: argmax keeps the first
     scores[:, 3] = 0.0  # all ≤ 0: background
-    assert choose(scores).tolist() == [0, EVERYTHING[1], EVERYTHING[0], 0]
+    labels, _ = choose(scores)
+    assert labels.tolist() == [0, EVERYTHING[1], EVERYTHING[0], 0]
+
+
+def test_second_label_is_the_next_best_channel_scored_above_0():
+    scores = torch.full((len(CHANNELS), 4), -1.0)
+    scores[:3, 0] = torch.tensor([0.1, 0.5, 0.2])  # second: channel 2
+    scores[:2, 1] = 0.3  # tie: the other of the two
+    scores[:2, 2] = torch.tensor([0.4, -0.1])  # the next best ≤ 0: none
+    before = scores.clone()
+    labels, second = choose(scores)
+    assert second.tolist() == [EVERYTHING[2], EVERYTHING[1], 0, 0]
+    assert labels.tolist() == [EVERYTHING[1], EVERYTHING[0], EVERYTHING[0], 0]
+    assert torch.equal(scores, before)  # put back as it was
+
+
+LUNG = EVERYTHING.index(label_list.id_of("left lung upper lobe"))
+
+
+@pytest.mark.parametrize(
+    ("best", "airway", "expected"),
+    [(None, 0.2, AIRWAY), (LUNG, 0.2, AIRWAY), (0, 0.2, EVERYTHING[0]), (LUNG, 0.0, EVERYTHING[LUNG]), (None, -1, 0)],
+)  # over background or lung only, where its score is > 0
+def test_the_airway_is_laid_over_background_and_lung(best, airway, expected):
+    scores = torch.full((len(CHANNELS), 1), -1.0)
+    if best is not None:
+        scores[best] = 2.0  # far above the airway's score: it isn't chosen among the others
+    scores[-1] = airway
+    assert choose(scores)[0].item() == expected
+
+
+def test_the_model_is_asked_for_the_airway_after_the_117_classes():
+    assert len(EVERYTHING) == 117 and AIRWAY not in EVERYTHING and CHANNELS == (*EVERYTHING, AIRWAY)
 
 
 def tilted_prepared(shape=(14, 12, 20)) -> tuple[sitk.Image, Prepared, torch.Tensor]:
@@ -368,7 +406,7 @@ def tilted_prepared(shape=(14, 12, 20)) -> tuple[sitk.Image, Prepared, torch.Ten
     affine[:3, :3] = torch.diag(torch.tensor([1.5, 1.5, 1.5], dtype=torch.float64))
     affine[:3, 3] = torch.tensor([30.0, 25.0, 95.0], dtype=torch.float64)
     torch.manual_seed(0)
-    scores = F.interpolate(torch.randn(1, len(CLASSES), 4, 4, 4), size=shape, mode="trilinear")[0]
+    scores = F.interpolate(torch.randn(1, len(SMALL_CHANNELS), 4, 4, 4), size=shape, mode="trilinear")[0]
     return ct, Prepared(image=torch.zeros(1, 1, *shape), affine=affine), scores
 
 
@@ -384,10 +422,11 @@ def test_original_in_streaming_equals_whole_volume(small, cuts):
     ijk = torch.stack(torch.meshgrid(*[torch.arange(n) for n in ct.GetSize()], indexing="ij"), -1).reshape(-1, 3)
     xyz = label_map._to_model(ijk)
     inside = ((xyz >= -0.5) & (xyz < torch.tensor(scores.shape[1:]) - 0.5)).all(-1)
-    expected = torch.zeros(len(ijk), dtype=torch.uint8)
-    expected[inside] = choose(mapping._interpolate(scores, xyz[inside]))
+    expected, second = torch.zeros(len(ijk), dtype=torch.uint8), torch.zeros(len(ijk), dtype=torch.uint8)
+    expected[inside], second[inside] = choose(mapping._interpolate(scores, xyz[inside]))
     assert 0 < inside.sum() < len(ijk)  # part of the CT is outside the grid
     assert torch.equal(label_map.labels.reshape(-1), expected)
+    assert torch.equal(label_map.second.reshape(-1), second) and second.any()
 
 
 @pytest.mark.parametrize("choice", ["original", "nvidia"])
@@ -395,7 +434,7 @@ def test_mapping_back_on_oblique_ct(small, choice):
     """The body comes back in place for both label choices; outside the cropped box stays 0; CT geometry kept."""
     ct = make_ct(TILTED, radii=(30, 25, 15))
     prepared = preprocess(ct, CPU)
-    scores = torch.full((len(CLASSES), *prepared.image.shape[2:]), -1.0)
+    scores = torch.full((len(SMALL_CHANNELS), *prepared.image.shape[2:]), -1.0)
     scores[0] = prepared.image[0, 0] - 0.25  # positive inside the body: halfway between air (0) and 40 HU (0.50)
     label_map = LabelMap(ct, prepared, CPU, choice)
     cuts = list(range(0, scores.shape[-1], 7)) + [scores.shape[-1]]
@@ -421,6 +460,14 @@ def test_mapping_back_on_oblique_ct(small, choice):
     everything = sitk.GetArrayFromImage(label_map.image())
     assert everything[body_mask(ct)].min() > 0
     assert everything[0, 0, 0] == everything[-1, -1, -1] == 0
+    # Second labels: the next channel on a tie, with the labels' geometry on both grids.
+    second = label_map.image(second=True)
+    assert (second.GetSize(), second.GetOrigin()) == (ct.GetSize(), ct.GetOrigin())
+    assert second.GetPixelID() == sitk.sitkUInt8 and out.GetPixelID() == sitk.sitkUInt16
+    assert set(np.unique(sitk.GetArrayViewFromImage(second)[body_mask(ct)])) == {CLASSES[1]}
+    model_second = label_map.model_grid_image(second=True)
+    assert model_second.GetOrigin() == label_map.model_grid_image().GetOrigin()
+    assert np.all(sitk.GetArrayViewFromImage(model_second) == CLASSES[1])
 
 
 # ---------------------------------------------------------------- real model (opt-in)
