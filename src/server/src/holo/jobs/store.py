@@ -55,6 +55,7 @@ class RunRecord(BaseModel):
     addons: AddonOutcome | None = None
     engine: dict[str, Any] | None = None
     height_check: HeightCheck | None = None
+    warnings: list[str] = Field(default_factory=list)  # a result that may be incomplete: worth a look
     status: Status = Status.error
     error: str | None = None
     traceback: str | None = None

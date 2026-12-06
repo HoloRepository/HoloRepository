@@ -209,6 +209,7 @@ def test_run_json_records_the_job(server, tmp_path):
     stages = record["timing"]["stages"]
     assert {"writing ct", "inference", "post-processing", "writing labels", "meshing"} <= set(stages)
     assert {"peak_device_gb", "peak_ram_gb"} <= set(record["timing"]) and record["seconds"] >= 0
+    assert record["warnings"] == ["Height check skipped: 0 vertebrae to measure from, fewer than 3"]  # no spine
 
 
 def test_done_job_listed_with_downloadable_files(server, tmp_path):

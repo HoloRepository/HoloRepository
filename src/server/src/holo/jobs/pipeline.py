@@ -28,7 +28,7 @@ from holo.processing.occlusion import Occlusion
 from holo.segmentation import labels
 from holo.segmentation.addons import ADDONS, AddOn
 from holo.segmentation.engines import ENGINES, Engine
-from holo.segmentation.postprocess import remove_out_of_place_pieces, remove_stray_pieces, spine_scale
+from holo.segmentation.postprocess import clean_up, missing_organs, spine_scale
 from holo.timing import StageTimer
 
 log = logging.getLogger(__name__)
@@ -101,7 +101,13 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         model_grid = _finer(segmentation.model_grid, label_map)
         with timer("post-processing"):
             from_addons = _written_by_addons(segmentation.labels, label_map)
-            label_map, model_grid, record.height_check = _clean_up(label_map, model_grid)
+            label_map, model_grid, record.height_check, record.warnings = _clean_up(
+                label_map,
+                model_grid,
+                segmentation.second,
+                segmentation.model_grid_second if model_grid is not None else None,
+                frozenset(from_addons),
+            )
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
@@ -159,24 +165,30 @@ def _run_addons(
 
 
 def _clean_up(
-    label_map: sitk.Image, model_grid: sitk.Image | None
-) -> tuple[sitk.Image, sitk.Image | None, store.HeightCheck]:
-    """Out-of-place pieces dropped, then stray ones: the other way round, a misplaced piece larger than the real organ
-    would get the organ dropped as stray. Both maps use one height scale, from the finer map, so that the slices and the
-    mesh agree; each map's pieces are still judged on that map."""
+    label_map: sitk.Image,
+    model_grid: sitk.Image | None,
+    second: sitk.Image | None = None,
+    model_grid_second: sitk.Image | None = None,
+    from_addons: frozenset[int] = frozenset(),
+) -> tuple[sitk.Image, sitk.Image | None, store.HeightCheck, list[str]]:
+    """Both maps cleaned (postprocess.clean_up), with one height scale and one midline, from the finer map, so that
+    the slices and the mesh agree; each map's pieces are still judged on that map. Add-on labels are left to the
+    add-ons' own rules. Also the warnings for run.json: the height check skipped, major organs missing."""
     scale = spine_scale(model_grid if model_grid is not None else label_map)
-    check = store.HeightCheck()
+    check, warnings = store.HeightCheck(), []
     if isinstance(scale, str):
         log.info("Height check skipped: %s", scale)
         check.skipped = scale
-    else:
-        label_map, check.dropped_ml = remove_out_of_place_pieces(label_map, scale)
-        if model_grid is not None:
-            model_grid, _ = remove_out_of_place_pieces(model_grid, scale)
-    label_map = remove_stray_pieces(label_map)
+        warnings.append(f"Height check skipped: {scale}")
+    judged = None if isinstance(scale, str) else scale
+    midline = None
     if model_grid is not None:
-        model_grid = remove_stray_pieces(model_grid)
-    return label_map, model_grid, check
+        model_grid, _, midline = clean_up(model_grid, judged, None, model_grid_second)
+    label_map, check.dropped_ml, _ = clean_up(label_map, judged, midline, second, from_addons)
+    if judged is not None and (missing := missing_organs(label_map, judged)):
+        log.warning("Major organs missing though the scan covers them: %s", missing)
+        warnings += [f"No {organ} found, though the scan covers it" for organ in missing]
+    return label_map, model_grid, check, warnings
 
 
 def _finer(model_grid: sitk.Image | None, label_map: sitk.Image) -> sitk.Image | None:

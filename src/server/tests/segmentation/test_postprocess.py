@@ -3,14 +3,21 @@ import json
 import numpy as np
 import pytest
 import SimpleITK as sitk
+from scipy import ndimage
 
 from holo.jobs.pipeline import _clean_up
 from holo.segmentation import labels, postprocess
 from holo.segmentation.postprocess import (
+    Pieces,
     SpineScale,
+    clean_up,
+    missing_organs,
+    remove_distant_pieces,
     remove_out_of_place_pieces,
     remove_stray_pieces,
+    spine_midline,
     spine_scale,
+    swap_sides,
     to_level,
 )
 
@@ -18,7 +25,9 @@ LIVER, SPLEEN, AORTA = labels.id_of("liver"), labels.id_of("spleen"), labels.id_
 
 
 def clean(array: np.ndarray) -> np.ndarray:
-    return sitk.GetArrayFromImage(remove_stray_pieces(sitk.GetImageFromArray(array)))
+    array = array.copy()
+    remove_stray_pieces(array)
+    return array
 
 
 def map_with(label_id: int, small_voxels: int) -> np.ndarray:
@@ -73,7 +82,7 @@ def test_geometry_and_type_kept():
     image.SetSpacing((0.7, 0.8, 2.5))
     image.SetOrigin((-100.0, 20.0, 35.5))
     image.SetDirection((0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0))
-    out = remove_stray_pieces(image)
+    out = clean_up(image, None).image
     assert (out.GetSize(), out.GetSpacing(), out.GetOrigin(), out.GetDirection()) == (
         image.GetSize(), image.GetSpacing(), image.GetOrigin(), image.GetDirection()
     )  # fmt: skip
@@ -105,11 +114,13 @@ def image_of(array: np.ndarray, flip: bool = False, spacing: float = 10.0) -> si
     return image
 
 
-def check(array: np.ndarray, flip: bool = False) -> np.ndarray:
+def check(array: np.ndarray, flip: bool = False, second: np.ndarray | None = None) -> np.ndarray:
     image = image_of(array, flip)
     scale = spine_scale(image)
     assert isinstance(scale, SpineScale)
-    return sitk.GetArrayFromImage(remove_out_of_place_pieces(image, scale)[0])
+    array = array.copy()
+    remove_out_of_place_pieces(array, image, scale, second)
+    return array
 
 
 @pytest.fixture(autouse=True)
@@ -179,7 +190,7 @@ def test_the_mL_dropped_are_reported():
     array[17:19, 0, 0] = LIVER  # 2 voxels of 1 mL
     scale = spine_scale(image_of(array))
     assert isinstance(scale, SpineScale)
-    assert remove_out_of_place_pieces(image_of(array), scale)[1] == {"liver": 2.0}
+    assert remove_out_of_place_pieces(array, image_of(array), scale) == {"liver": 2.0}
 
 
 def test_no_scale_with_fewer_than_three_vertebrae():
@@ -219,10 +230,10 @@ def test_clean_up_drops_out_of_place_pieces_before_stray_ones():
     array = spine_map()
     array[15:20, 0, 0] = LIVER  # levels 6-11, larger than the real liver: the stray rule alone would keep it instead
     image = image_of(array)
-    label_map, _, check = _clean_up(image, None)
+    label_map, _, check, warnings = _clean_up(image, None)
     expected = spine_map()
     np.testing.assert_array_equal(sitk.GetArrayFromImage(label_map), expected)
-    assert check.dropped_ml == {"liver": 5.0}
+    assert check.dropped_ml == {"liver": 5.0} and warnings == []
 
 
 def test_clean_up_judges_both_maps_on_the_finer_maps_scale():
@@ -230,15 +241,16 @@ def test_clean_up_judges_both_maps_on_the_finer_maps_scale():
     model_grid[19, 0, 0] = LIVER
     label_map = model_grid.copy()
     label_map[np.isin(label_map, list(VERTEBRAE))] = 0  # no spine of its own: its check would be skipped
-    cleaned, finer, check = _clean_up(image_of(label_map), image_of(model_grid, spacing=10.0))
+    cleaned, finer, check, _ = _clean_up(image_of(label_map), image_of(model_grid, spacing=10.0))
     assert not sitk.GetArrayViewFromImage(cleaned)[19].any()
     assert finer is not None and not sitk.GetArrayViewFromImage(finer)[19].any()
     assert check.skipped is None
 
 
-def test_clean_up_records_why_the_check_was_skipped():
-    _, _, check = _clean_up(image_of(np.zeros((4, 4, 4), np.uint16)), None)
+def test_clean_up_records_and_warns_why_the_check_was_skipped():
+    _, _, check, warnings = _clean_up(image_of(np.zeros((4, 4, 4), np.uint16)), None)
     assert check.skipped == "0 vertebrae to measure from, fewer than 3" and check.dropped_ml == {}
+    assert warnings == ["Height check skipped: 0 vertebrae to measure from, fewer than 3"]
 
 
 def test_the_learned_table_names_match_the_labels(tmp_path, monkeypatch):
@@ -255,3 +267,350 @@ def test_a_null_bound_in_the_table_is_open(tmp_path, monkeypatch):
     table.write_text(json.dumps({str(FEMUR): {"name": "left femur", "levels": [24.0, None]}}))
     monkeypatch.setattr(postprocess, "HEIGHTS_FILE", table)
     assert postprocess._load_heights() == {FEMUR: (24.0, np.inf)}
+
+
+# ---------------------------------------------------------------- a vertebra out of order (to-do 7)
+
+
+def test_a_vertebra_out_of_order_is_left_out_of_the_scale():
+    array = spine_map()
+    array[2, 1, 1] = labels.id_of("vertebrae C5")  # 1 mL "C5" below the lumbar spine (an abdomen scan's stray label)
+    array[19, 0, 0] = LIVER  # level 7: judged once the scale is there
+    scale = spine_scale(image_of(array))
+    assert isinstance(scale, SpineScale)
+    np.testing.assert_allclose(scale.levels, [19, 18, 17, 16])
+    np.testing.assert_allclose(scale.heights, [70, 80, 90, 100])
+    assert check(array)[19, 0, 0] == 0
+
+
+def test_the_longest_run_in_order_is_kept():
+    array = spine_map()
+    array[np.isin(array, list(VERTEBRAE))] = 0
+    for z, name in ((12, "T8"), (11, "T9"), (10, "L4"), (9, "T11"), (8, "T12"), (7, "L1")):  # "L4" between T9 and T11
+        array[z, 1, 1] = labels.id_of(f"vertebrae {name}")
+    scale = spine_scale(image_of(array))
+    assert isinstance(scale, SpineScale)
+    np.testing.assert_allclose(scale.levels, [19, 18, 17, 15, 14])
+
+
+# ---------------------------------------------------------------- second label for dropped pieces (to-do 4)
+
+
+def test_dropped_pieces_take_their_second_label():
+    array = spine_map()
+    array[17:19, 0, 0] = LIVER  # levels 8-9: out of place
+    second = np.zeros_like(array)
+    second[17, 0, 0] = AORTA  # the model's next best there
+    second[6:9, 2, 2] = SPLEEN  # the kept liver's: not used
+    expected = array.copy()
+    expected[17, 0, 0], expected[18, 0, 0] = AORTA, 0  # no second label: background
+    np.testing.assert_array_equal(check(array, second=second), expected)
+
+
+def test_a_relabelled_piece_is_not_judged_again():
+    array = spine_map()
+    array[19, 0, 0] = LIVER  # level 7
+    second = np.zeros_like(array)
+    second[19, 0, 0] = SKULL  # out of its own range too (levels -10 to 0)
+    assert check(array, second=second)[19, 0, 0] == SKULL
+
+
+# ---------------------------------------------------------------- arm bones (to-do 5)
+
+
+def test_the_arm_bones_are_bounded_below_only():
+    table = postprocess._load_heights()
+    for name in ("left humerus", "right humerus", "left scapula", "right scapula"):
+        top, bottom = table[labels.id_of(name)]
+        assert top == -np.inf and 15 < bottom < 21  # about T11 to L2
+
+
+def test_an_arm_bone_below_its_range_is_dropped_above_it_kept(monkeypatch):
+    humerus = labels.id_of("left humerus")
+    monkeypatch.setitem(postprocess.HEIGHTS, humerus, (-np.inf, 20.6))
+    array = spine_map()
+    array[12, 0:2, 0] = humerus  # level 14: the humerus
+    array[19, 0, 0] = humerus  # level 7, by the head: a raised arm
+    array[0, 0, 0] = humerus  # level 26: a forearm by the pelvis
+    expected = array.copy()
+    expected[0, 0, 0] = 0
+    np.testing.assert_array_equal(check(array), expected)
+
+
+# ---------------------------------------------------------------- left / right (to-do 1)
+
+LEFT_HUMERUS, RIGHT_HUMERUS = labels.id_of("left humerus"), labels.id_of("right humerus")
+
+
+def body() -> np.ndarray:
+    """10 mm voxels from the patient's right (x = 0) to left: the spine at x = 15, a left humerus at x = 25-26."""
+    array = np.zeros((3, 3, 31), np.uint16)
+    array[1, 1, 15] = labels.id_of("vertebrae L1")
+    array[1, 1, 25:27] = LEFT_HUMERUS
+    return array
+
+
+def side_image(array: np.ndarray, flip: bool = False) -> sitk.Image:
+    image = sitk.GetImageFromArray(array)
+    image.SetSpacing((10.0, 10.0, 10.0))
+    if flip:  # numpy x runs to the patient's right: same anatomy stored the other way round
+        image.SetDirection((-1, 0, 0, 0, 1, 0, 0, 0, 1))
+    return image
+
+
+def sides(array: np.ndarray, flip: bool = False) -> np.ndarray:
+    array, image = array.copy(), side_image(array, flip)
+    midline = spine_midline(array, image)
+    assert midline is not None
+    swap_sides(array, image, midline)
+    return array
+
+
+@pytest.mark.parametrize(("x", "swapped"), [(10, True), (11, False)])  # 50 mm, 40 mm right of the midline
+def test_a_piece_far_on_the_other_side_takes_that_sides_label(x, swapped):
+    array = body()
+    array[1, 1, x] = LEFT_HUMERUS
+    expected = array.copy()
+    if swapped:
+        expected[1, 1, x] = RIGHT_HUMERUS
+    np.testing.assert_array_equal(sides(array), expected)
+
+
+def test_same_sides_stored_the_other_way_round():
+    array = body()
+    array[1, 1, 5] = LEFT_HUMERUS
+    np.testing.assert_array_equal(sides(array[..., ::-1].copy(), flip=True), sides(array)[..., ::-1])
+
+
+def test_a_piece_reaching_across_the_midline_is_judged_by_its_centre():
+    array = body()
+    array[1, 0, 8:27] = LEFT_HUMERUS  # from 70 mm right to 110 mm left, beside the spine: centre about 30 mm left
+    np.testing.assert_array_equal(sides(array), array)
+
+
+def test_a_lone_arm_on_the_other_side_is_swapped():
+    array = body()
+    array[array == LEFT_HUMERUS] = RIGHT_HUMERUS  # the only humerus, on the left
+    np.testing.assert_array_equal(sides(array), body())
+
+
+def test_both_arms_lying_on_one_side_are_kept():
+    array = body()
+    array[1, 1, 21:23] = RIGHT_HUMERUS  # 60 mm left of the midline, next to the left humerus
+    np.testing.assert_array_equal(sides(array), array)
+
+
+def test_both_sides_of_a_pair_swapped_at_once():
+    array = body()
+    array[1, 1, 2] = LEFT_HUMERUS  # on the right: becomes the right humerus
+    array[1, 1, 4] = RIGHT_HUMERUS
+    array[1, 1, 28:30] = RIGHT_HUMERUS  # on the left, beside the left humerus: becomes it
+    expected = array.copy()
+    expected[1, 1, 2], expected[1, 1, 28:30] = RIGHT_HUMERUS, LEFT_HUMERUS
+    np.testing.assert_array_equal(sides(array), expected)
+
+
+def test_structures_near_the_midline_are_left_alone():
+    array = body()
+    array[1, 1, 5] = labels.id_of("left lung upper lobe")
+    np.testing.assert_array_equal(sides(array), array)
+
+
+def test_the_mL_swapped_are_reported():
+    array, image = body(), side_image(body())
+    array[1, 1, 2:4] = LEFT_HUMERUS
+    assert swap_sides(array, image, 150.0) == {"left humerus": 2.0}
+
+
+def test_the_midline_is_the_centre_of_the_vertebrae_and_sacrum():
+    array = np.zeros((3, 3, 31), np.uint16)
+    array[1, 1, 10] = labels.id_of("vertebrae L5")
+    array[0:2, 1, 16] = labels.id_of("sacrum")
+    assert spine_midline(array, side_image(array)) == pytest.approx(140.0)  # (100 + 2 × 160) / 3
+    assert spine_midline(array, side_image(array, flip=True)) == pytest.approx(-140.0)
+    assert spine_midline(np.zeros_like(array), side_image(array)) is None
+
+
+# ---------------------------------------------------------------- distant pieces (to-do 3)
+
+
+def distant(array: np.ndarray, spacing=(10.0, 10.0, 10.0), exempt=frozenset()) -> np.ndarray:
+    array, image = array.copy(), sitk.GetImageFromArray(array)
+    image.SetSpacing(spacing)
+    remove_distant_pieces(array, image, exempt)
+    return array
+
+
+def apart(gap: int, label_id: int = AORTA, length: int = 70) -> np.ndarray:
+    """A 10-voxel piece and, `gap` voxels on along x from its end, a 1-voxel piece."""
+    array = np.zeros((1, 1, length), np.uint16)
+    array[0, 0, 0:10] = label_id
+    array[0, 0, 9 + gap] = label_id
+    return array
+
+
+@pytest.mark.parametrize(("gap", "kept"), [(10, True), (11, False)])  # 100 mm, 110 mm
+def test_pieces_more_than_100_mm_from_the_largest_are_dropped(gap, kept):
+    array = apart(gap)
+    expected = array.copy() if kept else apart(0)
+    np.testing.assert_array_equal(distant(array), expected)
+
+
+@pytest.mark.parametrize(("spacing", "kept"), [((2.0, 1.0, 1.0), False), ((1.0, 2.0, 2.0), True)])  # 102 mm, 51 mm
+def test_distances_are_in_mm(spacing, kept):
+    array = apart(51)
+    expected = array.copy() if kept else apart(0)
+    np.testing.assert_array_equal(distant(array, spacing), expected)
+
+
+def test_the_distance_is_to_the_nearest_voxel_not_the_centre():
+    array = np.zeros((3, 3, 80), np.uint16)
+    array[:, :, 0:30] = AORTA  # 270 voxels
+    array[1, 1, 36:80] = AORTA  # starts 70 mm away, centre 290 mm away
+    np.testing.assert_array_equal(distant(array), array)
+
+
+@pytest.mark.parametrize("name", ["liver", "costal cartilages", "colon", "airway"])  # stray rule's; in several pieces
+def test_structures_in_several_pieces_and_single_piece_organs_are_left_alone(name):
+    array = apart(30, labels.id_of(name))
+    np.testing.assert_array_equal(distant(array), array)
+
+
+def test_a_structure_in_one_long_piece_is_kept():
+    array = np.zeros((1, 1, 70), np.uint16)
+    array[0, 0, 0:60] = AORTA  # 590 mm long
+    np.testing.assert_array_equal(distant(array), array)
+
+
+def test_exempt_structures_are_left_alone():
+    array = apart(30)
+    np.testing.assert_array_equal(distant(array, exempt=frozenset({AORTA})), array)
+
+
+def test_the_same_pieces_as_a_distance_transform_would_drop(monkeypatch):
+    """The surface search against the plain rule: each piece's nearest voxel to the largest piece, from a distance
+    transform, on random blobs of two structures with uneven spacing."""
+    monkeypatch.setattr(postprocess, "DISTANT_MM", 6.0)
+    rng = np.random.default_rng(3)
+    blobs = ndimage.uniform_filter(rng.random((24, 28, 32)), 3)
+    array = np.where(blobs > 0.6, AORTA, np.where(blobs < 0.4, labels.id_of("left femur"), 0)).astype(np.uint16)
+    spacing = (1.5, 0.8, 2.0)  # x, y, z
+    expected, dropped = array.copy(), 0
+    for label_id in (AORTA, labels.id_of("left femur")):
+        pieces, count = ndimage.label(array == label_id, structure=postprocess.CONNECTIVITY)
+        main = np.bincount(pieces.ravel())[1:].argmax() + 1
+        gap = ndimage.distance_transform_edt(pieces != main, sampling=spacing[::-1])
+        nearest = np.asarray(ndimage.minimum(gap, pieces, np.arange(1, count + 1)))
+        far = np.r_[False, nearest > 6.0]
+        expected[far[pieces]] = 0
+        dropped += int(far.sum())
+    assert dropped > 5 and 0 < (expected > 0).sum() < (array > 0).sum()  # pieces dropped and kept
+    np.testing.assert_array_equal(distant(array, spacing), expected)
+
+
+# ---------------------------------------------------------------- missing organs (to-do 6)
+
+
+@pytest.mark.parametrize(("start", "stop", "covered"), [(0, 20, True), (5, 12, True), (6, 12, False), (3, 9, False)])
+def test_a_major_organ_is_missing_only_when_the_scan_covers_its_range(start, stop, covered):
+    scale = spine_scale(image_of(spine_map()))
+    assert isinstance(scale, SpineScale)
+    array = spine_map()[start:stop]  # levels 26 - z: the liver's 18-20 must lie a level inside the scan's
+    image = image_of(array)
+    image.SetOrigin((0.0, 0.0, start * 10.0))
+    assert missing_organs(image, scale) == []
+    array[array == LIVER] = 0
+    image = image_of(array)
+    image.SetOrigin((0.0, 0.0, start * 10.0))
+    assert missing_organs(image, scale) == (["liver"] if covered else [])
+
+
+def test_an_organ_under_1_mL_is_missing():
+    array = spine_map()
+    array[array == LIVER] = 0
+    array[7, 2, 2] = LIVER  # 1 mL: found
+    scale = spine_scale(image_of(array))
+    assert isinstance(scale, SpineScale)
+    assert missing_organs(image_of(array), scale) == []
+    assert missing_organs(image_of(array, spacing=9.0), scale) == ["liver"]  # 0.73 mL
+
+
+# ---------------------------------------------------------------- the whole clean-up
+
+
+def test_a_swapped_piece_is_relabelled_before_the_distance_rule():
+    array = body()
+    array[1, 1, 4:6] = RIGHT_HUMERUS
+    array[1, 1, 3] = LEFT_HUMERUS  # by the right humerus, 220 mm from the left one
+    expected = array.copy()
+    expected[1, 1, 3] = RIGHT_HUMERUS
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(clean_up(side_image(array), None).image), expected)
+
+
+def test_clean_up_warns_about_a_missing_major_organ():
+    array = spine_map()
+    array[array == LIVER] = 0
+    _, _, _, warnings = _clean_up(image_of(array), None)
+    assert warnings == ["No liver found, though the scan covers it"]
+
+
+def test_clean_up_gives_dropped_pieces_their_second_label_on_each_map():
+    array = spine_map()
+    array[17, 0, 0] = LIVER
+    second, finer_second = np.zeros_like(array), np.zeros_like(array)
+    second[17, 0, 0], finer_second[17, 0, 0] = AORTA, SPLEEN
+    label_map, model_grid, check, _ = _clean_up(
+        image_of(array), image_of(array), image_of(second), image_of(finer_second)
+    )
+    assert sitk.GetArrayViewFromImage(label_map)[17, 0, 0] == AORTA
+    assert model_grid is not None and sitk.GetArrayViewFromImage(model_grid)[17, 0, 0] == SPLEEN
+    assert check.dropped_ml == {"liver": 1.0}
+
+
+def test_clean_up_leaves_add_on_labels_to_the_add_ons():
+    array = apart(30)
+    label_map, _, _, _ = _clean_up(image_of(array), None, from_addons=frozenset({AORTA}))
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(label_map), array)
+
+
+def test_clean_up_swaps_sides_on_both_maps_from_the_finer_maps_midline():
+    model_grid = body()
+    model_grid[1, 1, 5] = LEFT_HUMERUS
+    label_map = model_grid.copy()
+    label_map[1, 1, 15] = 0  # no spine of its own: no midline
+    cleaned, finer, _, _ = _clean_up(side_image(label_map), side_image(model_grid))
+    assert sitk.GetArrayViewFromImage(cleaned)[1, 1, 5] == RIGHT_HUMERUS
+    assert finer is not None and sitk.GetArrayViewFromImage(finer)[1, 1, 5] == RIGHT_HUMERUS
+
+
+# ---------------------------------------------------------------- pieces shared by the steps
+
+
+def test_kept_pieces_are_what_finding_them_afresh_gives():
+    rng = np.random.default_rng(5)
+    array = np.where(ndimage.uniform_filter(rng.random((20, 22, 24)), 3) > 0.58, AORTA, 0).astype(np.uint16)
+    found = Pieces(array)
+    _, _, count, sizes = found(AORTA)
+    assert count > 4
+    gone = np.zeros(count + 1, bool)
+    gone[[1, 3, count]] = True
+    found.drop(AORTA, gone)
+    box, pieces, count, sizes = found(AORTA)
+    fresh, fresh_count = ndimage.label(array[box] == AORTA, structure=postprocess.CONNECTIVITY)
+    np.testing.assert_array_equal(pieces, fresh)  # same numbering
+    assert count == fresh_count and np.array_equal(sizes[1:], np.bincount(fresh.ravel())[1:])
+    given = np.zeros(count + 1, bool)
+    given[2] = True
+    found.relabel([(AORTA, given, SPLEEN)])
+    _, _, spleen_count, spleen_sizes = found(SPLEEN)  # given voxels: found again, in a box holding them
+    assert spleen_count == 1 and spleen_sizes[1] == sizes[2] == (array == SPLEEN).sum()
+    assert found(AORTA)[2] == count - 1
+    exact = ndimage.find_objects(array)
+    assert found.boxes == {i + 1: box for i, box in enumerate(exact) if box}  # boxes shrink and grow with the map
+
+
+def test_a_structure_with_no_pieces_left_has_no_box():
+    array = apart(30)
+    found = Pieces(array)
+    found.drop(AORTA, np.array([False, True, True]))
+    assert AORTA not in found.boxes and not array.any()
