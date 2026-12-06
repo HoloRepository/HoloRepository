@@ -818,6 +818,16 @@ async function loadRecords() {
   return lastRecords;
 }
 
+function duration(secs) {
+  return secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${String(secs % 60).padStart(2, "0")} s`;
+}
+
+// The server's estimate (null while the engine loads or the scan's size is unknown): left out until there is one.
+function etaText(eta) {
+  if (eta == null) return "";
+  return eta > 0 ? ` · about ${duration(eta)} left` : " · almost done";
+}
+
 async function poll(jobId) {
   const started = Date.now();
   for (;;) {
@@ -826,7 +836,9 @@ async function poll(jobId) {
     const secs = Math.round((Date.now() - started) / 1000);
     if (s.status === "done") return;
     if (s.status === "error") throw new Error(s.msg || "The job failed.");
-    setStatus(`${s.status === "in_queue" ? "Waiting in queue" : "Segmenting"}… ${secs} s`, "busy");
+    const ahead = s.queue_position ? ` (${s.queue_position} ${s.queue_position === 1 ? "job" : "jobs"} ahead)` : "";
+    const what = s.status === "in_queue" ? `Waiting in queue${ahead}` : "Segmenting";
+    setStatus(`${what}… ${duration(secs)}${etaText(s.eta_seconds)}`, "busy");
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
 }
