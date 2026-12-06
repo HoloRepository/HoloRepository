@@ -52,7 +52,7 @@ Each job writes to `jobs/<id>/` in the data folder:
 
 Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.
 
-While a job waits or runs, `GET /job-status` also gives `queue_position` and `eta_seconds` (`src/holo/jobs/eta.py`). The estimate scales the scan's size in model windows by per-device rates. These start from defaults for the device type and are updated from every job that finishes on this machine. While inference runs, the time left comes from the job's own pace. Estimates start over at each restart.
+While a job waits or runs, `GET /job-status` also gives `queue_position` and `eta_seconds` (`src/holo/jobs/eta.py`). The estimate scales the scan's size in model windows by per-device rates. These start from defaults for the device type and are updated from every job that finishes on this machine. While inference runs, the time left comes from the job's own pace. The learned rates are kept in `learned.json` in the data folder, per device, so estimates carry over restarts; delete it to start from the defaults again.
 
 ## Settings and limits
 

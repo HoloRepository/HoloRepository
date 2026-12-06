@@ -15,7 +15,7 @@ import traceback
 import torch
 
 from holo import devices
-from holo.jobs import eta, pipeline, store
+from holo.jobs import eta, learned, pipeline, store
 from holo.jobs.pipeline import Job, Loaded
 from holo.models import Status
 
@@ -30,8 +30,8 @@ _waiting: list[Job] = []  # queued, in order, until each starts running or fails
 _running: tuple[Job, eta.Progress | None] | None = None  # no Progress when its size couldn't be worked out
 _sizes: dict[str, int | None] = {}  # per job id: Engine.work, worked out once
 _loaded: Loaded | None = None  # the last successful load
-_rates: eta.Rates | None = None  # this machine's: the device type's defaults, then learned from each job done
-# One set for every model: Engine.work counts model windows for all of them.
+_rates: eta.Rates | None = None  # this device's: learned from each job done (kept across restarts), at first the
+# device type's defaults. One set for every model: Engine.work counts model windows for all of them.
 
 
 def start() -> None:
@@ -141,10 +141,21 @@ def _load(job: Job | None = None) -> Loaded | None:
     _free_device_memory(loaded.device.device if loaded else None)
     if loaded is not None:
         global _loaded, _rates
+        defaults = eta.DEFAULTS.get(loaded.device.type)  # none for a new device type: no estimates until one is done
+        kept = _kept(loaded, defaults)
         with _lock:
             _loaded = loaded
-            _rates = _rates or eta.DEFAULTS.get(loaded.device.type)  # none for a new device type: no estimates
+            _rates = _rates or kept or defaults  # after a failed load, what this run has learned stays
     return loaded
+
+
+def _kept(loaded: Loaded, defaults: eta.Rates | None) -> eta.Rates | None:
+    """The rates earlier runs learned on this device."""
+    try:
+        return learned.load(loaded.device, defaults)
+    except Exception:  # never stop the runner over it
+        log.warning("Could not read the rates earlier runs learned", exc_info=True)
+        return None
 
 
 def _done_with(jobs: list[Job]) -> None:
@@ -207,20 +218,25 @@ def _finished(job: Job) -> None:
 
 
 def _learn(job: Job, work: int) -> None:
-    """Move this machine's rates towards the finished job's (from its run.json); a failure only warns."""
+    """Move this device's rates towards the finished job's (from its run.json) and keep them for the next run; a
+    failure only warns."""
     global _rates
     try:
         record = store.read_run(job.folder)
-        if record is None or record.timing is None or record.addons is None or _rates is None:
+        if record is None or record.timing is None or record.addons is None or _rates is None or _loaded is None:
             return
         outcome = record.addons
         ran = set(outcome.requested) - set(outcome.skipped) - set(outcome.unavailable) - set(outcome.failed)
-        learned = eta.learn(_rates, work, record.timing["stages"], ran)
+        rates = eta.learn(_rates, work, record.timing["stages"], ran)
     except Exception:  # an estimate is never worth stopping the runner
         log.warning("Could not update the time estimates from job %s", job.id, exc_info=True)
         return
     with _lock:
-        _rates = learned
+        _rates = rates
+    try:
+        learned.save(_loaded.device, rates)
+    except Exception:  # kept for the next run only: this run goes on
+        log.warning("Could not save the rates job %s taught", job.id, exc_info=True)
 
 
 def _free_device_memory(device: torch.device | None) -> None:
