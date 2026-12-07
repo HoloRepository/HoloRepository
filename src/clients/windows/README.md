@@ -76,7 +76,7 @@ Day-to-day builds run **unpackaged**, so no certificate or Developer Mode is nee
 dotnet test tests/HoloRepository.Core.Tests --collect:"XPlat Code Coverage"
 ```
 
-The core library has 198 unit tests, with over 90% line coverage. They cover:
+The core library has 200 unit tests, with over 90% line coverage. They cover:
 
 - DICOM reading (compressed syntaxes, Enhanced multi-frame, ZIP archives, scouts), NIfTI reading and opening, MPR geometry and rendering
 - grouping the server's structures for the organ list

@@ -1383,6 +1383,12 @@ public class StructureGroupsTests
         var unplaced = Enumerable.Range(1, 200).Select(ServerLabels.NameOf).OfType<string>()
             .Where(name => name != "bone" && StructureGroups.GroupOf(name) == StructureGroups.Other).ToList();
         Assert.Empty(unplaced); // "bone" (21) is a parent class the model never outputs
+        // The server's own names, so a rename there is caught: the gallbladder is digestive, not "bladder".
+        var names = Enumerable.Range(1, 200).Select(ServerLabels.NameOf).OfType<string>().ToList();
+        Assert.All(names.Where(n => n.Contains("gallbladder", StringComparison.OrdinalIgnoreCase)),
+            n => Assert.Equal(StructureGroups.Digestive, StructureGroups.GroupOf(n)));
+        Assert.Contains(names, n => n.Contains("gallbladder", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(StructureGroups.Spine, StructureGroups.GroupOf(names.Single(n => n.Equals("spinal cord", StringComparison.OrdinalIgnoreCase))));
         Assert.Equal(132, ServerLabels.Count);
     }
 
@@ -1392,7 +1398,7 @@ public class StructureGroupsTests
     [InlineData("Sternum", StructureGroups.Ribcage)]
     [InlineData("Vertebrae T12", StructureGroups.Spine)]
     [InlineData("Sacrum", StructureGroups.Spine)]
-    [InlineData("Spinal cord", StructureGroups.HeadAndNeck)]
+    [InlineData("Spinal cord", StructureGroups.Spine)]
     [InlineData("Right lung middle lobe", StructureGroups.Lungs)]
     [InlineData("Pulmonary vein", StructureGroups.HeartAndVessels)]
     [InlineData("Portal vein and splenic vein", StructureGroups.HeartAndVessels)]
@@ -1402,6 +1408,8 @@ public class StructureGroupsTests
     [InlineData("Right clavicula", StructureGroups.Arms)]
     [InlineData("Liver", StructureGroups.Digestive)]
     [InlineData("Left kidney", StructureGroups.Urinary)]
+    [InlineData("Gallbladder", StructureGroups.Digestive)]
+    [InlineData("Urinary bladder", StructureGroups.Urinary)]
     [InlineData("Left kidney cyst", StructureGroups.Findings)]
     [InlineData("Liver tumor", StructureGroups.Findings)]
     [InlineData("Lung tumor", StructureGroups.Findings)]

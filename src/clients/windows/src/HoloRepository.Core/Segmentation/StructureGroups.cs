@@ -23,18 +23,20 @@ public static class StructureGroups
     public const string Other = "Other";
 
     // Name words → group, checked in order: findings first (a liver tumour is a finding, not liver), then bones before
-    // the organs they share words with, and vessels before the organs they are named after (portal vein, hepatic vessel).
+    // the organs they share words with, vessels before the organs they are named after (portal vein, hepatic vessel),
+    // and the gallbladder before the bladder.
     private static readonly (string[] Words, string Group)[] Rules =
     [
         (["tumor", "tumour", "cyst", "mass", "lesion", "cancer", "nodule"], Findings),
         (["rib", "costal cartilage", "sternum"], Ribcage),
-        (["vertebra", "sacrum"], Spine),
+        (["vertebra", "sacrum", "spinal cord"], Spine),
         (["humerus", "scapula", "clavicula", "clavicle"], Arms),
         (["hip", "femur"], Legs),
-        (["skull", "brain", "spinal cord", "thyroid"], HeadAndNeck),
+        (["skull", "brain", "thyroid"], HeadAndNeck),
         (["heart", "atrial appendage", "aorta", "vena cava", "artery", "vein", "vena", "vessel", "brachiocephalic trunk"], HeartAndVessels),
         (["lung", "trachea", "airway"], Lungs),
         (["gluteus", "autochthon", "iliopsoas", "muscle"], Muscles),
+        (["gallbladder"], Digestive),
         (["kidney", "adrenal", "bladder", "prostate", "uterus"], Urinary),
         (["liver", "gallbladder", "pancreas", "spleen", "esophagus", "oesophagus", "stomach", "duodenum", "bowel", "colon", "rectum"], Digestive),
     ];
