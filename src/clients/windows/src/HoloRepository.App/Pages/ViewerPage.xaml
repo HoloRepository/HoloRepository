@@ -13,14 +13,18 @@
     </Page.KeyboardAccelerators>
 
     <Page.Resources>
-        <!-- One organ: tick box, colour, name and volume. -->
+        <!-- An organ: tick box, colour, name and volume, then how solid it is drawn in 3D. Highlighted when clicked in 3D. -->
         <DataTemplate x:Key="StructureRowTemplate" x:DataType="local:StructureRow">
-            <Grid ColumnSpacing="8" Padding="0,2">
+            <Grid ColumnSpacing="8" Padding="4,2" CornerRadius="4" Background="{x:Bind Background, Mode=OneWay}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <CheckBox IsChecked="{x:Bind IsVisible, Mode=OneWay}" Tag="{x:Bind Label}" MinWidth="0" Padding="4,0,0,0"
                           Click="StructureCheck_Click" AutomationProperties.Name="{x:Bind Name}" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -28,6 +32,12 @@
                     <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
                 <TextBlock Grid.Column="2" Text="{x:Bind VolumeText}" Style="{StaticResource CaptionTextBlockStyle}"
+                           ToolTipService.ToolTip="{x:Bind VolumeTip}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                <Slider Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5" Value="{x:Bind Opacity, Mode=OneWay}"
+                        Tag="{x:Bind}" ValueChanged="OrganOpacity_ValueChanged" Margin="18,-6,0,-6"
+                        AutomationProperties.Name="{x:Bind Name}" ToolTipService.ToolTip="How solid this organ is in 3D" />
+                <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind OpacityText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
             </Grid>
         </DataTemplate>
@@ -124,10 +134,13 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Organs and structures" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                             <HyperlinkButton x:Name="ShowAllButton" Grid.Column="1" Content="Show all" Padding="4,0" Click="ShowAllStructures_Click" Visibility="Collapsed" />
                             <HyperlinkButton x:Name="HideAllButton" Grid.Column="2" Content="Hide all" Padding="4,0" Click="HideAllStructures_Click" Visibility="Collapsed" />
+                            <Button x:Name="ResetOrgansButton" Grid.Column="3" Content="Reset" Padding="8,2" Margin="4,0,0,0" Click="ResetOrgans_Click" Visibility="Collapsed"
+                                    ToolTipService.ToolTip="Show every organ, fully solid" />
                         </Grid>
                         <!-- Finding organs: what is happening, and how far along it is once the server can tell. -->
                         <StackPanel x:Name="SegmentProgressPanel" Spacing="4" Visibility="Collapsed">
@@ -151,7 +164,7 @@
                                 <DataTemplate x:DataType="local:StructureGroupRow">
                                     <Grid>
                                         <Expander Visibility="{x:Bind GroupVisibility}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                                  Padding="12,4,8,4" Margin="0,2">
+                                                  IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}" Padding="12,4,8,4" Margin="0,2">
                                             <Expander.Header>
                                                 <Grid ColumnSpacing="8">
                                                     <Grid.ColumnDefinitions>
@@ -166,7 +179,23 @@
                                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
                                                 </Grid>
                                             </Expander.Header>
-                                            <ItemsControl ItemsSource="{x:Bind Rows}" ItemTemplate="{StaticResource StructureRowTemplate}" />
+                                            <StackPanel Spacing="2">
+                                                <!-- The whole group's opacity; "Mixed" once its organs differ. -->
+                                                <Grid ColumnSpacing="8" Padding="4,0">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="All" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                                    <Slider Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5" Value="{x:Bind Opacity, Mode=OneWay}"
+                                                            Tag="{x:Bind}" ValueChanged="GroupOpacity_ValueChanged"
+                                                            AutomationProperties.Name="{x:Bind Name}" ToolTipService.ToolTip="How solid the whole group is in 3D" />
+                                                    <TextBlock Grid.Column="2" Text="{x:Bind OpacityText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                                </Grid>
+                                                <ItemsControl ItemsSource="{x:Bind Rows}" ItemTemplate="{StaticResource StructureRowTemplate}" />
+                                            </StackPanel>
                                         </Expander>
                                         <ItemsControl Visibility="{x:Bind SingleVisibility}" ItemsSource="{x:Bind Rows}"
                                                       ItemTemplate="{StaticResource StructureRowTemplate}" />

@@ -57,7 +57,7 @@ Pages never touch voxel data directly. They ask `IComputeDaemonClient` for slice
 
 The Server page's *Scans* list is `GET /records` (the records holding a `nifti` scan). Opening one downloads that scan, then reads its labels and meshes the same way (`RemoteSegmentationService.OpenScanAsync`), so it opens with its organs without running the model again.
 
-The Viewer lists a result's structures in body groups from `StructureGroups`, which places each of the server's label names (the label table has no groups of its own). A group can be hidden at once or opened to hide single organs.
+The Viewer lists a result's structures in body groups from `StructureGroups`, which places each of the server's label names (the label table has no groups of its own). A group can be hidden at once or opened to hide single organs. Names and volumes come from the record's `label_table` file when the server lists one (`HoloRepositoryApiClient.GetLabelTableAsync`, applied in `RemoteSegmentationService.BuildStructures`); `GetRecordsAsync` drops file types it does not know. In 3D, the NiiVue page (`NiiVue/holo-niivue.js`) picks the organ under the cursor with an off-screen 1×1 draw, shows its name on hover and posts `select:<label>` on a click, which the viewer turns into a highlighted, scrolled-to row; per-organ opacity goes the other way with `holo.setOrganOpacity`.
 
 `DemoSegmentationService` is an offline stand-in that uses CT thresholds. Both return a `SegmentationResult` whose label map is aligned voxel-for-voxel with the open series. The Viewer tints slices with it, and `MeshRenderer` draws its surfaces over the volume render, blending up to four translucent layers per pixel so lungs do not hide what is inside them.
 

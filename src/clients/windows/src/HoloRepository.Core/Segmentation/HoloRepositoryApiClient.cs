@@ -13,6 +13,8 @@ public enum ApiFileType
     Dicom,
     Nifti,
     NiftiSegmented,
+    /// <summary>JSON: per label id, the structure's name, parent and volume in mL (<see cref="ApiLabel"/>).</summary>
+    LabelTable,
     Mz3,
 }
 
@@ -41,6 +43,12 @@ public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null, int? Q
 public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle? MeshStyle = null);
 
 public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files);
+
+/// <summary>
+/// One structure in a job's label table (file type <c>label_table</c>): its name, the label id of the organ it is
+/// part of (a kidney cyst's kidney) or null, and its volume in mL as the server measured it on the scan.
+/// </summary>
+public sealed record ApiLabel(string Name, int? Parent = null, double? Ml = null);
 
 /// <summary>
 /// Where one label's surface sits in a job's combined meshes (both styles share the geometry): its vertices and its
@@ -163,10 +171,35 @@ public sealed class HoloRepositoryApiClient : IDisposable
         return await ReadAsync<ApiJobStatus>(response, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The server's records. Files of a type (or mesh style) this app does not know are left out, as the contract asks,
+    /// so a server that adds one does not break the list.
+    /// </summary>
     public async Task<IReadOnlyList<ApiRecord>> GetRecordsAsync(CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(HttpMethod.Get, "records", null, cancellationToken).ConfigureAwait(false);
-        return await ReadAsync<List<ApiRecord>>(response, cancellationToken).ConfigureAwait(false);
+        var records = await ReadAsync<List<WireRecord>>(response, cancellationToken).ConfigureAwait(false);
+        return records.Select(r => new ApiRecord(r.Id, r.Files.Select(ReadFile).OfType<ApiFileRecord>().ToList())).ToList();
+    }
+
+    private sealed record WireRecord(string Id, List<JsonElement> Files);
+
+    private static ApiFileRecord? ReadFile(JsonElement file)
+    {
+        try { return file.Deserialize<ApiFileRecord>(Json); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>A record's label table (<see cref="ApiFileType.LabelTable"/>), by label id.</summary>
+    public async Task<IReadOnlyDictionary<int, ApiLabel>> GetLabelTableAsync(string fileId, CancellationToken cancellationToken = default)
+    {
+        var bytes = await DownloadFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var table = JsonSerializer.Deserialize<Dictionary<string, ApiLabel>>(bytes, Json)
+                    ?? throw new JsonException("The label table is empty.");
+        var byId = new Dictionary<int, ApiLabel>();
+        foreach (var (key, label) in table)
+            if (int.TryParse(key, out int id) && label is { Name: not null }) byId[id] = label;
+        return byId;
     }
 
     /// <summary>

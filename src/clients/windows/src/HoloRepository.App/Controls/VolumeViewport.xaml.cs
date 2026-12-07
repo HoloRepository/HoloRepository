@@ -88,6 +88,13 @@ public sealed partial class VolumeViewport : UserControl
 
     public Task SetNiiVueMeshOpacityAsync(double value) => RunNiiVueAsync(FormattableString.Invariant($"holo.setMeshOpacity({value})"));
 
+    /// <summary>Each organ's own opacity in 3D (0-1, by label); organs left out are drawn solid.</summary>
+    public Task SetNiiVueOrganOpacityAsync(IReadOnlyDictionary<byte, double> opacity) =>
+        RunNiiVueAsync("holo.setOrganOpacity({" + string.Join(',', opacity.Select(kv => FormattableString.Invariant($"\"{kv.Key}\":{kv.Value}"))) + "})");
+
+    /// <summary>An organ was clicked in the 3D view (its label), or empty space (0).</summary>
+    public event EventHandler<byte>? OrganClicked;
+
     /// <summary>Runs a call on the NiiVue page when it is ready; settings made before then are applied by the page on load.</summary>
     private async Task RunNiiVueAsync(string script)
     {
@@ -190,11 +197,16 @@ public sealed partial class VolumeViewport : UserControl
 
     /// <summary>
     /// Messages from the page: "ready", "failed:&lt;reason&gt;" (the page could not start), "contextlost" (WebGL
-    /// stopped), and "loaded:&lt;id&gt;" or "error:&lt;id&gt;:&lt;reason&gt;" for the load with that id.
+    /// stopped), "loaded:&lt;id&gt;" or "error:&lt;id&gt;:&lt;reason&gt;" for the load with that id, and
+    /// "select:&lt;label&gt;" when an organ (or, with 0, empty space) is clicked in 3D.
     /// </summary>
     private void OnNiiVueMessage(string message)
     {
         if (message == "ready") _niivueReady?.TrySetResult(true);
+        else if (message.StartsWith("select:", StringComparison.Ordinal))
+        {
+            if (byte.TryParse(message[7..], out byte label)) OrganClicked?.Invoke(this, label);
+        }
         else if (message == "contextlost") OnNiiVueCrashed("WebGL context lost");
         else if (message.StartsWith("failed:", StringComparison.Ordinal))
             _niivueReady?.TrySetException(new InvalidOperationException(message[7..]));
