@@ -21,6 +21,34 @@
     // so that pass is skipped (as the server's viewer does); it is put back for a scan shown without organs.
     const skipVolumePass = () => {};
 
+    // NiiVue draws meshes in list order, and blends one below full opacity without writing depth, so a solid organ
+    // drawn later and behind it paints over it: at 95% the liver and bowel vanished behind the spine and vessels. As
+    // the server's viewer does, solid organs are drawn first, then see-through ones from the back to the front.
+    const centres = new WeakMap(); // mesh → the middle of its vertices, in world mm
+    const centreOf = (mesh) => {
+      let centre = centres.get(mesh);
+      if (!centre) {
+        const pts = mesh.pts ?? [];
+        const sum = [0, 0, 0];
+        for (let i = 0; i + 2 < pts.length; i += 3) { sum[0] += pts[i]; sum[1] += pts[i + 1]; sum[2] += pts[i + 2]; }
+        const n = Math.max(1, Math.floor(pts.length / 3));
+        centre = [sum[0] / n, sum[1] / n, sum[2] / n];
+        centres.set(mesh, centre);
+      }
+      return centre;
+    };
+    const drawMeshesInOrder = nv.drawMesh3D.bind(nv);
+    nv.drawMesh3D = (isDepthTest = true, alpha = 1, mvp, ...rest) => {
+      const clear = nv.meshes.filter((m) => m.opacity < 1);
+      if (clear.length > 0) {
+        const m = mvp ?? nv.calculateMvpMatrix(nv.volumeObject3D, undefined, nv.scene.renderAzimuth, nv.scene.renderElevation)[0];
+        const depth = (mesh) => { const [x, y, z] = centreOf(mesh); return m[2] * x + m[6] * y + m[10] * z + m[14]; };
+        clear.sort((a, b) => depth(b) - depth(a)); // the furthest first
+        nv.meshes.splice(0, nv.meshes.length, ...nv.meshes.filter((mesh) => mesh.opacity >= 1), ...clear);
+      }
+      return drawMeshesInOrder(isDepthTest, alpha, mvp, ...rest);
+    };
+
     // Tissue looks, in the order of the server's Tissue enum (src/server/src/holo/processing/texturing.py): the textured
     // mesh's green channel is an index into this list, and the texture arrays hold one layer per tissue.
     // name, flat colour, tile_mm, relief, gloss, translucency
