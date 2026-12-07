@@ -94,18 +94,21 @@ VIEWER_HTML = """<!doctype html>
   #records button.on { border-color: var(--accent); }
   #organ-sidebar { width: 260px; min-height: 0; overflow: auto; background: var(--panel);
     border-left: 1px solid var(--line); }
-  #organ-sidebar > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center;
+  #organ-sidebar > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center;
     justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line);
     background: var(--panel); }
   #organ-title { margin: 0; color: var(--text); font-size: 14px; letter-spacing: normal; text-transform: none; }
   #open-organs, #close-organs { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
   #open-organs:hover, #close-organs:hover { background: var(--line); }
   #close-organs { padding: 5px 8px; }
+  #organ-search { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--bg); color: var(--text); font: inherit; color-scheme: dark; }
   #organ-panel { padding: 12px; }
   #organ-list { margin-top: 12px; }
   .organ-group { position: relative; }
   .organ-group + .organ-group { border-top: 1px solid var(--line); }
   .organ-group .organ-group { margin-left: 14px; }
+  .organ-group.partial > .organ-group-toggle, .organ-group.partial > details > .organ-opacity { display: none; }
   .organ-group summary { padding: 9px 32px 9px 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
   .organ-group-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center end;
     width: 30px; height: 35px; padding-right: 4px; margin: 0; cursor: pointer; }
@@ -185,6 +188,7 @@ VIEWER_HTML = """<!doctype html>
   <header>
     <h2 id="organ-title">Organs</h2>
     <button id="close-organs" type="button" aria-label="Close organs sidebar">Close</button>
+    <input id="organ-search" type="search" placeholder="Search organs" aria-label="Search organs" hidden>
   </header>
   <div id="organ-panel">
     <div id="organ-controls" hidden>
@@ -193,6 +197,7 @@ VIEWER_HTML = """<!doctype html>
         <button id="hide-organs">Hide all</button>
       </div>
       <div id="organ-list"></div>
+      <p id="organ-no-match" class="empty" hidden>No organs match.</p>
     </div>
     <div id="organ-note" class="empty">Select a result to see its organs.</div>
   </div>
@@ -412,6 +417,10 @@ function selectOrgan(label) {
   const row = list.querySelector(`.organ-row input[value="${label}"]`)?.closest(".organ-row");
   if (!row) return;
   row.classList.add("selected");
+  if (row.hidden) {
+    $("organ-search").value = ""; // the clicked organ wins over the search
+    filterOrgans();
+  }
   for (let group = row.closest("details"); group; group = group.parentElement.closest("details")) group.open = true;
   row.scrollIntoView({ block: "center" });
 }
@@ -719,6 +728,7 @@ function renderOrgans(note = "Organ visibility is unavailable for this result.")
   const list = $("organ-list");
   list.replaceChildren();
   $("organ-controls").hidden = !parts.length;
+  $("organ-search").hidden = !parts.length;
   $("organ-note").hidden = !!parts.length;
   $("organ-note").textContent = note;
   const groups = new Map(organGroups.map((name) => [name, []]));
@@ -732,7 +742,41 @@ function renderOrgans(note = "Organ visibility is unavailable for this result.")
   }
   syncOrganControls();
   updateOrganSwatches();
+  filterOrgans();
 }
+
+// Lists the organs where each word typed starts a word of the organ's name or of its groups' names ("left rib", "bones").
+function filterOrgans() {
+  const list = $("organ-list");
+  const typed = $("organ-search").value.toLowerCase().split(/\\s+/).filter(Boolean);
+  for (const row of list.querySelectorAll(".organ-row")) {
+    const names = [row.querySelector(".organ-name").textContent];
+    for (let group = row.closest("details"); group; group = group.parentElement.closest("details")) {
+      names.push(group.querySelector("summary").textContent);
+    }
+    const words = names.join(" ").toLowerCase().split(/[\\s-]+/);
+    row.hidden = !typed.every((start) => words.some((word) => word.startsWith(start)));
+  }
+  for (const section of list.querySelectorAll(".organ-group")) {
+    const rows = [...section.querySelectorAll(".organ-row")];
+    const shown = rows.filter((row) => !row.hidden).length;
+    section.hidden = !shown;
+    // A group's checkbox and slider change every organ in it, so they are offered only while all of those are listed.
+    section.classList.toggle("partial", shown < rows.length);
+    // Matches are shown unfolded; clearing the search puts the groups back as they were.
+    const group = section.querySelector(":scope > details");
+    if (typed.length) {
+      group.dataset.wasOpen ??= group.open;
+      group.open = true;
+    } else if (group.dataset.wasOpen) {
+      group.open = group.dataset.wasOpen === "true" || !!group.querySelector(".organ-row.selected");
+      delete group.dataset.wasOpen;
+    }
+  }
+  $("organ-no-match").hidden = !parts.length || !!list.querySelector(".organ-row:not([hidden])");
+}
+
+$("organ-search").oninput = filterOrgans;
 
 function organGroupRows(name, members) {
   const remaining = new Set(members);
