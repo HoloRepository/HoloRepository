@@ -65,7 +65,7 @@ enum MouseTool: String, CaseIterable, Identifiable {
         switch self {
         case .crosshair: "Click to move the crosshair and read the value under it"
         case .windowing: "Drag to change brightness (level) and contrast (width)"
-        case .pan: "Drag to move the image. Scroll to zoom."
+        case .pan: "Drag to move the image. Scroll or pinch to zoom."
         case .measurement: "Drag across the image to measure a distance in mm"
         }
     }
@@ -146,42 +146,103 @@ final class ViewerController {
     private(set) var lighting: Double = 0.6
     private(set) var cutaway = false
 
-    @ObservationIgnored let webView: WKWebView
+    /// Called with the files the user drops onto the viewer.
+    @ObservationIgnored var onDropFiles: (([URL]) -> Void)? {
+        get { webView.onDropFiles }
+        set { webView.onDropFiles = newValue }
+    }
+
+    @ObservationIgnored let webView: ViewerWebView
     @ObservationIgnored private let fileServer = ViewerSchemeHandler()
     @ObservationIgnored private var pendingScan: Scan?
+    /// Number of the newest load. Messages from older loads (replaced or closed) are ignored,
+    /// so a slow scan can never show up after the user has moved on.
+    @ObservationIgnored private var loadID = 0
+    @ObservationIgnored private var navigationGuard: NavigationGuard?
+    /// True once the viewer page has said it's ready. Until then nothing is sent to it: its
+    /// functions don't exist yet. Everything the page needs is sent again when it's ready.
+    @ObservationIgnored private var pageReady = false
+    /// Counts page (re)loads, so a reply from a page that has since been replaced is ignored.
+    @ObservationIgnored private var pageNumber = 0
+    /// Shown once the page is back, when it stopped while opening a scan (see `pageProcessEnded`).
+    @ObservationIgnored private var errorAfterRestart: String?
+    /// True from the moment a scan is sent to the page until the page says it's shown or failed.
+    /// Kept apart from `status`: when the page process dies, the pending load call fails (and
+    /// sets the status) just before WebKit reports the crash.
+    @ObservationIgnored private var loadRunning = false
 
     init() {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(fileServer, forURLScheme: ViewerSchemeHandler.scheme)
-        webView = WKWebView(frame: .zero, configuration: config)
+        webView = ViewerWebView(frame: .zero, configuration: config)
         #if DEBUG
-        // Safari ▸ Develop ▸ <this Mac> ▸ HoloRepository 2027 gives you the JS console.
+        // Safari ▸ Develop ▸ <this Mac> ▸ HoloRepository2027 gives you the JS console.
         webView.isInspectable = true
         #endif
         // WKWebView copies its configuration, so register on the web view's own copy.
         webView.configuration.userContentController.add(WeakMessageHandler(self), name: "holo")
+        navigationGuard = NavigationGuard(self)
+        webView.navigationDelegate = navigationGuard
         webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
     }
 
     // MARK: - Scans
 
     func load(_ scan: Scan) {
-        guard status != .starting else {
+        guard pageReady else {
             pendingScan = scan // viewer page not ready yet; load once it is
+            errorAfterRestart = nil // the user has moved on from the scan that stopped the page
             return
         }
+        loadID += 1
+        loadRunning = true
         loadedScan = scan
+        locationText = "" // the old scan's position means nothing for this one
         status = .loading(scan.format == .dicom ? "Reading \(scan.imageFiles.count) DICOM files…" : "Reading NIfTI file…")
         volumeInfo = ""
+        // Publishing replaces the previous load's files, so an older load still running can't read them.
         let urls = fileServer.publish(scan.imageFiles).map(\.absoluteString)
         let names = scan.imageFiles.map(\.lastPathComponent)
-        call("return await window.holo.loadScan(name, format, urls, names)",
-             ["name": scan.name, "format": scan.format.rawValue, "urls": urls, "names": names])
+        call("return await window.holo.loadScan(id, key, name, format, urls, names)",
+             ["id": loadID, "key": scan.id.uuidString, "name": scan.name, "format": scan.format.rawValue,
+              "urls": urls, "names": names], load: loadID)
+    }
+
+    /// Takes the previous scan off screen and shows that this one is being opened, while the app
+    /// checks its files are still there (which can take a moment on a network drive).
+    func showOpening(_ scan: Scan) {
+        guard pageReady else { return }
+        loadID += 1 // drops any load still running
+        loadRunning = false
+        fileServer.unpublish(group: "scan")
+        loadedScan = scan
+        status = .loading("Opening \(scan.name)…")
+        volumeInfo = ""
+        windowCenter = nil
+        windowWidth = nil
+        locationText = ""
+        call("window.holo.clearAll()", [:])
+    }
+
+    /// Drops the viewer's in-memory copy of a converted DICOM scan (kept so switching back is quick).
+    func forget(_ scan: Scan) {
+        call("window.holo.forget(key)", ["key": scan.id.uuidString])
+    }
+
+    /// Updates the scan's details (e.g. after saving it) without reloading the images.
+    func updateLoadedScan(_ scan: Scan) {
+        guard loadedScan?.id == scan.id else { return }
+        loadedScan = scan
     }
 
     func unload() {
+        loadID += 1 // drops any load still running
+        loadRunning = false
+        pendingScan = nil
+        errorAfterRestart = nil
+        fileServer.unpublish(group: "scan")
         loadedScan = nil
-        status = .idle
+        status = pageReady ? .idle : .starting
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
@@ -202,17 +263,27 @@ final class ViewerController {
     }
 
     func applyWindow(center: Double, width: Double) {
+        // Bone and Skin fix the 3D view's brightness, so a window picked there would have no
+        // visible effect. Go back to Standard so the user sees the window they chose.
+        if layout == .render && renderPreset != .standard { setRenderPreset(.standard) }
         call("window.holo.setWindow(center, width)", ["center": center, "width": width])
     }
 
+    /// Resets zoom, position, rotation and brightness, including a Bone or Skin 3D preset.
     func resetView() {
+        if renderPreset != .standard { setRenderPreset(.standard) }
         call("window.holo.resetView()", [:])
     }
 
     func setRenderPreset(_ preset: RenderPreset) {
+        setRenderPreset(preset, showIn3D: true)
+    }
+
+    /// - Parameter showIn3D: presets only affect the 3D-only view, so picking one switches to it.
+    ///   Not when a new scan reapplies the current preset: that must not change the layout.
+    private func setRenderPreset(_ preset: RenderPreset, showIn3D: Bool) {
         renderPreset = preset
-        // Presets only affect the 3D-only view, so switch to it when one is picked.
-        if preset != .standard && layout != .render && status == .ready { setLayout(.render) }
+        if showIn3D && preset != .standard && layout != .render && status == .ready { setLayout(.render) }
         call("window.holo.setRenderPreset(value)", ["value": preset.rawValue])
     }
 
@@ -228,11 +299,19 @@ final class ViewerController {
 
     // MARK: - Bridge
 
-    private func call(_ script: String, _ arguments: [String: Any]) {
+    /// Runs a `window.holo` function in the page. Not sent before the page is ready (the state is
+    /// sent again then). A failed scan load shows as an error; other failures are only logged, so
+    /// a scan that is on screen stays usable.
+    ///
+    /// - Parameter load: the load this call starts, if it is one.
+    private func call(_ script: String, _ arguments: [String: Any], load: Int? = nil) {
+        guard pageReady else { return }
+        let page = pageNumber
         webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page) { [weak self] result in
-            if case .failure(let error) = result {
-                self?.status = .failed(Self.describe(error))
-            }
+            guard let self, case .failure(let error) = result, page == pageNumber else { return }
+            let message = Self.describe(error)
+            viewerLog.error("Viewer call failed: \(message, privacy: .public)")
+            if let load, load == loadID { status = .failed(message) }
         }
     }
 
@@ -242,27 +321,41 @@ final class ViewerController {
     }
 
     fileprivate func handle(_ body: [String: Any]) {
-        switch body["type"] as? String {
+        let type = body["type"] as? String
+        if ["progress", "loaded", "error"].contains(type), (body["id"] as? Int) != loadID {
+            return // from a load that was replaced or closed
+        }
+        switch type {
         case "ready":
+            pageReady = true
             status = .idle
             setLayout(layout)
+            setTool(tool)
             setLighting(lighting)
-            if let pending = pendingScan {
+            if let message = errorAfterRestart {
+                errorAfterRestart = nil
+                status = .failed(message)
+            } else if let pending = pendingScan {
                 pendingScan = nil
                 load(pending)
             }
         case "progress":
             status = .loading(body["message"] as? String ?? "Loading…")
         case "loaded":
+            loadRunning = false
             status = .ready
             volumeInfo = body["info"] as? String ?? ""
             looksLikeCT = body["looksLikeCT"] as? Bool ?? false
             fileServer.unpublish(group: "scan")
-            setRenderPreset(renderPreset == .standard || looksLikeCT ? renderPreset : .standard)
+            setRenderPreset(renderPreset == .standard || looksLikeCT ? renderPreset : .standard, showIn3D: false)
             setCutaway(cutaway)
         case "error":
+            loadRunning = false
             status = .failed(body["message"] as? String ?? "Unknown viewer error")
             fileServer.unpublish(group: "scan")
+        case "renderPreset":
+            // The page left Bone or Skin itself (the user dragged the brightness in the 3D view).
+            renderPreset = RenderPreset(rawValue: body["value"] as? String ?? "") ?? .standard
         case "location":
             locationText = body["text"] as? String ?? ""
         case "window":
@@ -273,6 +366,87 @@ final class ViewerController {
         default:
             break
         }
+    }
+
+    // MARK: - Viewer page crashes
+
+    /// WebKit runs the page in a separate process. If that process stops (for example it ran out
+    /// of memory on a very large scan), the view goes blank. Reload the page, and the scan that
+    /// was on screen.
+    ///
+    /// If it stopped while a scan was being opened, that scan is probably what stopped it, and
+    /// opening it again would just repeat this forever. So it isn't reopened; the user is told
+    /// instead, and can try again.
+    fileprivate func pageProcessEnded() {
+        viewerLog.error("Viewer page stopped; reloading it")
+        var scan = loadedScan
+        if loadRunning, scan != nil {
+            scan = nil
+            loadedScan = nil
+            errorAfterRestart = "The viewer stopped while opening this scan. The scan may be too large to show on this Mac."
+        }
+        loadRunning = false
+        pageReady = false
+        pageNumber += 1
+        loadID += 1
+        fileServer.unpublish(group: "scan")
+        status = .starting
+        volumeInfo = ""
+        windowCenter = nil
+        windowWidth = nil
+        locationText = ""
+        pendingScan = scan
+        webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
+    }
+}
+
+/// The viewer's web view. Files dropped onto it go to the app, so dropping works anywhere in
+/// the window (WebKit would otherwise take the drop itself and nothing would open).
+final class ViewerWebView: WKWebView {
+    var onDropFiles: (([URL]) -> Void)?
+
+    private func fileURLs(_ info: any NSDraggingInfo) -> [URL] {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        return info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {}
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        !fileURLs(sender).isEmpty
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let urls = fileURLs(sender)
+        guard !urls.isEmpty else { return false }
+        onDropFiles?(urls)
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {}
+}
+
+/// Keeps the web view on the viewer page and notices when its process stops.
+private final class NavigationGuard: NSObject, WKNavigationDelegate {
+    weak var controller: ViewerController?
+    init(_ controller: ViewerController) { self.controller = controller }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        // Only the app's own page may be shown, never a dropped file or a link.
+        decisionHandler(navigationAction.request.url?.scheme == ViewerSchemeHandler.scheme ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        controller?.pageProcessEnded()
     }
 }
 

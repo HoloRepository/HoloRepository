@@ -1,0 +1,295 @@
+import Foundation
+import Observation
+
+/// Scans the user wants to find again quickly.
+///
+/// Nothing is copied. For each scan the app stores a macOS *security-scoped bookmark*:
+/// a small, secure reference to where the original files are, which lets this sandboxed
+/// app reopen them after a restart. The list is a small JSON file:
+///
+///     ~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/
+///         Library/Application Support/HoloRepository2027/recent-scans.json
+///
+/// If the original files are moved, renamed or deleted, or their drive isn't connected,
+/// the scan is shown as missing. Removing a scan only forgets the bookmark.
+@Observable
+final class RecentScans {
+    private(set) var scans: [Scan] = []
+    /// Scans whose files can't be found right now.
+    private(set) var missing: Set<Scan.ID> = []
+
+    @ObservationIgnored private let storeURL: URL
+    @ObservationIgnored private var entries: [Scan.ID: Entry] = [:]
+    /// Bookmarked locations currently opened for reading, so they can be released on removal.
+    @ObservationIgnored private var accessed: [Scan.ID: [URL]] = [:]
+
+    init(storeURL: URL? = nil) {
+        let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        self.storeURL = storeURL ?? folder.appending(path: "recent-scans.json")
+        load()
+    }
+
+    func scan(withID id: Scan.ID?) -> Scan? {
+        scans.first { $0.id == id }
+    }
+
+    func isMissing(_ id: Scan.ID?) -> Bool {
+        id.map { missing.contains($0) } ?? false
+    }
+
+    /// The saved scan made of exactly these files, if there is one. Scans shown as missing
+    /// don't count: their file list may be incomplete, and the user has just found the files.
+    func scan(matchingFiles files: [URL]) -> Scan? {
+        let wanted = Scan.fileSet(files)
+        return scans.first { !missing.contains($0.id) && Scan.fileSet($0.imageFiles) == wanted }
+    }
+
+    /// A saved scan shown as missing that is these files: either the very same paths (for example
+    /// its drive was reconnected), or files that were moved or copied somewhere else: same name,
+    /// same format and the same file names.
+    func missingScan(like scan: Scan) -> Scan? {
+        let paths = Scan.fileSet(scan.imageFiles)
+        let names = Set(scan.imageFiles.map(\.lastPathComponent))
+        return scans.first { saved in
+            guard missing.contains(saved.id), saved.format == scan.format else { return false }
+            if Scan.fileSet(saved.imageFiles) == paths { return true }
+            return saved.name == scan.name && knownFileNames(of: saved) == names
+        }
+    }
+
+    /// Points a saved scan at the files where they are now, with fresh bookmarks. The caller must
+    /// have access to `files` (the user just picked them). It keeps its name and place in the list.
+    @discardableResult
+    func relocate(_ id: Scan.ID, to files: [URL]) throws -> Scan {
+        guard let index = scans.firstIndex(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
+        var moved = scans[index]
+        moved.imageFiles = files
+        var entry = try Entry(scan: moved)
+        let resolved = resolve(&entry) // also releases access to the old location
+        if resolved.complete { moved.imageFiles = resolved.files }
+        entries[id] = entry
+        scans[index] = moved
+        missing.remove(id)
+        try persist()
+        return moved
+    }
+
+    /// The names of a saved scan's files. Known even when its location can't be found, as long as
+    /// it was saved as a folder (the file names are stored); otherwise from its last known files.
+    private func knownFileNames(of scan: Scan) -> Set<String> {
+        if let entry = entries[scan.id], !entry.locations.isEmpty, entry.locations.allSatisfy({ !$0.files.isEmpty }) {
+            return Set(entry.locations.flatMap { $0.files.map { ($0 as NSString).lastPathComponent } })
+        }
+        return Set(scan.imageFiles.map(\.lastPathComponent))
+    }
+
+    func setMissing(_ id: Scan.ID, _ isMissing: Bool) {
+        if isMissing { missing.insert(id) } else { missing.remove(id) }
+    }
+
+    // MARK: - Adding and removing
+
+    /// Remembers where a scan is. Throws if macOS won't create a bookmark for its files.
+    /// The returned scan reads its files through the new bookmarks, so the caller can release
+    /// its own access to them.
+    func add(_ scan: Scan) throws -> Scan {
+        if let existing = scans.first(where: { $0.id == scan.id }) ?? self.scan(matchingFiles: scan.imageFiles) {
+            return existing // already saved: never list the same scan twice
+        }
+        if let lost = missingScan(like: scan) {
+            return try relocate(lost.id, to: scan.imageFiles) // found again: update it, don't add a second one
+        }
+        var kept = scan
+        kept.isRecent = true
+        kept.addedAt = .now
+        var entry = try Entry(scan: kept)
+        let resolved = resolve(&entry)
+        if resolved.complete { kept.imageFiles = resolved.files }
+        entries[kept.id] = entry
+        scans.insert(kept, at: 0)
+        missing.remove(kept.id)
+        try persist()
+        return kept
+    }
+
+    /// Forgets a scan. Its files are not touched.
+    ///
+    /// With `keepAccess`, the bookmarked locations stay open and are returned, so a scan that is
+    /// still on screen can keep reading its files. The caller must then stop accessing them.
+    @discardableResult
+    func remove(_ scan: Scan, keepAccess: Bool = false) -> [URL] {
+        let urls = accessed.removeValue(forKey: scan.id) ?? []
+        if !keepAccess { urls.forEach { $0.stopAccessingSecurityScopedResource() } }
+        entries[scan.id] = nil
+        scans.removeAll { $0.id == scan.id }
+        missing.remove(scan.id)
+        try? persist()
+        return keepAccess ? urls : []
+    }
+
+    func rename(_ scan: Scan, to newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = scans.firstIndex(where: { $0.id == scan.id }) else { return }
+        scans[index].name = trimmed
+        entries[scan.id]?.name = trimmed
+        try? persist()
+    }
+
+    /// Looks up a scan's saved locations again, right before it is opened (a drive may have been
+    /// reconnected, or the files moved). Updates the scan's file URLs.
+    ///
+    /// - Returns: the scan, and whether every location was found. Whether the files themselves
+    ///   still exist is checked separately with `filesExist`, away from the main thread.
+    func reresolve(_ id: Scan.ID) -> (scan: Scan, complete: Bool)? {
+        guard let index = scans.firstIndex(where: { $0.id == id }), var entry = entries[id] else { return nil }
+        let resolved = resolve(&entry)
+        entries[id] = entry
+        scans[index].imageFiles = resolved.files
+        if resolved.changed { try? persist() }
+        if !resolved.complete { missing.insert(id) }
+        return (scans[index], resolved.complete)
+    }
+
+    /// True if every file exists. Slow on a network drive, so call it off the main thread.
+    nonisolated static func filesExist(_ files: [URL]) -> Bool {
+        !files.isEmpty && files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Marks scans whose files are gone as missing. Runs in the background after launch, so a
+    /// slow or disconnected drive doesn't delay the window.
+    private func checkFilesInBackground() {
+        let toCheck = scans.filter { !missing.contains($0.id) }.map { ($0.id, $0.imageFiles) }
+        guard !toCheck.isEmpty else { return }
+        Task {
+            let gone = await Task.detached(priority: .utility) {
+                toCheck.filter { !RecentScans.filesExist($0.1) }.map(\.0)
+            }.value
+            for id in gone { missing.insert(id) }
+        }
+    }
+
+    /// Resolves every bookmark of an entry and opens it for reading. Access from an earlier
+    /// resolve is released first, so calling this again never leaks access.
+    ///
+    /// - Returns: the scan's files; `complete` is false if any location couldn't be resolved,
+    ///   and `changed` is true if a stale bookmark was refreshed (the list should be saved).
+    private func resolve(_ entry: inout Entry) -> (files: [URL], complete: Bool, changed: Bool) {
+        accessed.removeValue(forKey: entry.id)?.forEach { $0.stopAccessingSecurityScopedResource() }
+        var files: [URL] = []
+        var complete = !entry.locations.isEmpty
+        var changed = false
+        for index in entry.locations.indices {
+            var isStale = false
+            // Never mount a drive or show UI while resolving: a disconnected network drive would
+            // otherwise make the app wait. Such a scan simply shows as missing.
+            guard let url = try? URL(resolvingBookmarkData: entry.locations[index].bookmark,
+                                     options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                                     relativeTo: nil, bookmarkDataIsStale: &isStale) else {
+                complete = false
+                continue
+            }
+            if url.startAccessingSecurityScopedResource() {
+                accessed[entry.id, default: []].append(url)
+            }
+            if isStale, let fresh = try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                                          includingResourceValuesForKeys: nil, relativeTo: nil) {
+                entry.locations[index].bookmark = fresh // the files moved but macOS still found them
+                changed = true
+            }
+            let relative = entry.locations[index].files
+            files += relative.isEmpty ? [url] : relative.map { url.appending(path: $0) }
+        }
+        return (files, complete, changed)
+    }
+
+    // MARK: - Stored form
+
+    /// One bookmarked location and the scan files inside it.
+    private struct Location: Codable {
+        /// Security-scoped bookmark to a folder, or to a single file.
+        var bookmark: Data
+        /// File paths relative to the bookmarked folder. Empty when the bookmark is the file itself.
+        var files: [String]
+    }
+
+    private struct Entry: Codable {
+        var id: UUID
+        var name: String
+        var format: ScanFormat
+        var modality: String
+        var summary: String
+        var addedAt: Date
+        var locations: [Location]
+
+        init(scan: Scan) throws {
+            id = scan.id
+            name = scan.name
+            format = scan.format
+            modality = scan.modality
+            summary = scan.summary
+            addedAt = scan.addedAt
+            locations = try Entry.locations(for: scan.imageFiles)
+        }
+
+        /// One bookmark for the folder holding the files (usually the series folder). If the
+        /// app isn't allowed to bookmark that folder (the user picked files, not the folder),
+        /// it falls back to one bookmark per file.
+        private static func locations(for files: [URL]) throws -> [Location] {
+            guard let first = files.first else { return [] }
+            if files.count == 1 {
+                return [Location(bookmark: try bookmark(for: first), files: [])]
+            }
+            let folder = commonFolder(of: files)
+            if let data = try? bookmark(for: folder) {
+                let prefix = folder.standardizedFileURL.path + "/"
+                return [Location(bookmark: data, files: files.map { String($0.standardizedFileURL.path.dropFirst(prefix.count)) })]
+            }
+            return try files.map { Location(bookmark: try bookmark(for: $0), files: []) }
+        }
+
+        private static func bookmark(for url: URL) throws -> Data {
+            try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                 includingResourceValuesForKeys: nil, relativeTo: nil)
+        }
+
+        private static func commonFolder(of files: [URL]) -> URL {
+            var parts = files[0].deletingLastPathComponent().standardizedFileURL.pathComponents
+            for file in files.dropFirst() {
+                let other = file.deletingLastPathComponent().standardizedFileURL.pathComponents
+                parts = Array(zip(parts, other).prefix { $0 == $1 }.map(\.0))
+            }
+            return URL(fileURLWithPath: NSString.path(withComponents: parts), isDirectory: true)
+        }
+    }
+
+    // MARK: - Loading and saving the list
+
+    private func load() {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let data = try? Data(contentsOf: storeURL),
+              let stored = try? decoder.decode([Entry].self, from: data) else { return }
+
+        var changed = false
+        for var entry in stored {
+            let resolved = resolve(&entry)
+            changed = changed || resolved.changed
+            let scan = Scan(id: entry.id, name: entry.name, format: entry.format, modality: entry.modality,
+                            summary: entry.summary, imageFiles: resolved.files, isRecent: true, addedAt: entry.addedAt)
+            entries[entry.id] = entry
+            scans.append(scan)
+            if !resolved.complete { missing.insert(scan.id) }
+        }
+        if changed { try? persist() }
+        checkFilesInBackground()
+    }
+
+    private func persist() throws {
+        let ordered = scans.compactMap { entries[$0.id] }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(ordered).write(to: storeURL, options: .atomic)
+    }
+}

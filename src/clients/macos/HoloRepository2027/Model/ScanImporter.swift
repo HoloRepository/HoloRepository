@@ -12,6 +12,7 @@ nonisolated struct ImportResult: Sendable {
 /// - `.nii` / `.nii.gz` files become one scan each.
 /// - DICOM files are grouped into series by their SeriesInstanceUID.
 /// - DICOM-SEG (segmentation) series are skipped with a warning: the viewer shows images only.
+/// - DICOM files without images (DICOMDIR indexes, reports, saved display settings) are skipped.
 nonisolated enum ScanImporter {
     static func importItems(at urls: [URL]) -> ImportResult {
         var niftiFiles: [URL] = []
@@ -25,9 +26,13 @@ nonisolated enum ScanImporter {
 
             if file.isNIfTI {
                 niftiFiles.append(file)
-            } else if file.pathExtension.lowercased() == "dcm" || (file.pathExtension.isEmpty && DicomHeaderReader.hasDicomMagic(file)) {
+            } else if file.lastPathComponent.uppercased() == "DICOMDIR" {
+                continue // an index of the other files, not an image
+            } else if file.pathExtension.lowercased() == "dcm" || DicomHeaderReader.hasDicomMagic(file) {
+                // Many systems don't use ".dcm": files are named by their ID ("1.2.840….971", where
+                // macOS sees "971" as the extension) or end in ".IMA". The file's own marker decides.
                 if let header = DicomHeaderReader.read(file) {
-                    dicomFiles.append((file, header))
+                    if header.mediaStorageSOPClassUID != dicomDirClassUID { dicomFiles.append((file, header)) }
                 } else {
                     unreadable += 1
                 }
@@ -38,8 +43,14 @@ nonisolated enum ScanImporter {
         result.scans += niftiFiles.sorted { $0.path < $1.path }.map { file in
             Scan(name: file.scanBaseName, format: .nifti, modality: "", summary: "NIfTI volume", imageFiles: [file])
         }
-        let (dicomScans, segmentations) = groupDicom(dicomFiles)
+        let (dicomScans, segmentations, nonImage) = groupDicom(dicomFiles)
         result.scans += dicomScans
+
+        if result.scans.isEmpty && nonImage > 0 {
+            result.warnings.append(nonImage == 1
+                ? "1 DICOM item has no images (for example a report) and wasn't opened."
+                : "\(nonImage) DICOM items have no images (for example reports) and weren't opened.")
+        }
 
         if segmentations > 0 {
             result.warnings.append(segmentations == 1
@@ -48,7 +59,9 @@ nonisolated enum ScanImporter {
         }
 
         if emptyFiles > 0 {
-            result.warnings.append("\(emptyFiles) file\(emptyFiles == 1 ? " is" : "s are") empty (0 bytes) and were skipped. The download may be incomplete.")
+            result.warnings.append(emptyFiles == 1
+                ? "1 file is empty (0 bytes) and was skipped. The download may be incomplete."
+                : "\(emptyFiles) files are empty (0 bytes) and were skipped. The download may be incomplete.")
         }
         if unreadable > 0 {
             result.warnings.append("\(unreadable) DICOM file\(unreadable == 1 ? "" : "s") couldn't be read (unsupported encoding).")
@@ -80,8 +93,19 @@ nonisolated enum ScanImporter {
 
     // MARK: - DICOM series
 
-    /// Returns the image series as scans, plus how many segmentation series were skipped.
-    private static func groupDicom(_ files: [(url: URL, header: DicomHeader)]) -> (scans: [Scan], segmentations: Int) {
+    /// Media Storage SOP Class of a DICOMDIR (an index of the files on a disc or in an export).
+    private static let dicomDirClassUID = "1.2.840.10008.1.3.10"
+
+    /// DICOM modalities that hold no image: structured reports, presentation states, key objects,
+    /// registrations, radiotherapy plans and structures, documents, waveforms.
+    private static let nonImageModalities: Set<String> = [
+        "SR", "PR", "KO", "REG", "RTSTRUCT", "RTPLAN", "RTRECORD", "DOC", "PLAN", "FID",
+        "ECG", "HD", "AU", "RWV",
+    ]
+
+    /// Returns the image series as scans, plus how many segmentation and non-image series were skipped.
+    private static func groupDicom(_ files: [(url: URL, header: DicomHeader)])
+        -> (scans: [Scan], segmentations: Int, nonImage: Int) {
         // Group by series UID; fall back to the containing folder if a file has none.
         let groups = Dictionary(grouping: files) { file in
             file.header.seriesInstanceUID ?? file.url.deletingLastPathComponent().path
@@ -89,9 +113,11 @@ nonisolated enum ScanImporter {
 
         var imageSeries: [(header: DicomHeader, files: [URL])] = []
         var segmentations = 0
+        var nonImage = 0
         for (_, members) in groups {
             let header = members[0].header
             if header.modality == "SEG" { segmentations += 1; continue } // segmentation objects aren't images
+            if let modality = header.modality, nonImageModalities.contains(modality) { nonImage += 1; continue }
             let urls = members.map(\.url).sorted { $0.lastPathComponent < $1.lastPathComponent }
             imageSeries.append((header, urls))
         }
@@ -116,8 +142,12 @@ nonisolated enum ScanImporter {
                         imageFiles: series.files)
         }
 
-        let sorted = scans.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return (sorted, segmentations)
+        // By name; scans with the same name by where they are, so the order is the same every time.
+        let sorted = scans.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? ($0.imageFiles.first?.path ?? "") < ($1.imageFiles.first?.path ?? "") : order == .orderedAscending
+        }
+        return (sorted, segmentations, nonImage)
     }
 
     private static func formattedDate(_ dicomDate: String?) -> String? {
