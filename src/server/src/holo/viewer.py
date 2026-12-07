@@ -30,8 +30,8 @@ async def viewer_texture(name: str) -> FileResponse:
 
 
 @router.get("/viewer/labels/{job_id}")
-async def viewer_labels(job_id: str) -> dict[str, dict[str, str | int | None]]:
-    """The job's labels.json: names for the label ids, shown when hovering a label."""
+async def viewer_labels(job_id: str) -> dict[str, dict[str, str | int | float | None]]:
+    """The job's labels.json: names and volumes for the label ids, shown in the organ list and when hovering."""
     if (folder := store.folder(job_id)) is None or not (path := folder / store.LABEL_TABLE).is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No labels for job {job_id}.")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -112,6 +112,7 @@ VIEWER_HTML = """<!doctype html>
   .organ-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 9px;
     margin: 0; padding: 6px 4px; border-radius: 4px; cursor: pointer; }
   .organ-row:hover, .organ-row:focus-within { background: var(--line); }
+  .organ-ml { margin-left: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .organ-row input, .organ-group-toggle input { margin: 0; accent-color: var(--accent); }
   .organ-swatch { width: 20px; height: 20px; border: 1px solid #ffffff30; border-radius: 4px;
     background-position: center; background-size: cover; }
@@ -210,15 +211,23 @@ const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: fa
                         multiplanarShowRender: SHOW_RENDER.NEVER });
 await nv.attachTo("gl");
 window.nv = nv; // for poking at the scene from the browser console
-let names = {}; // label id → {name, parent}, from the job's labels.json
+let names = {}; // label id → {name, parent, ml}, from the job's labels.json
 let parts = [];
 const hiddenLabels = new Set();
 let fullTriangles = null;
 const organName = (id) => (names[id]?.name ?? `Label ${id}`)
   .replace(/(^|[ -])[a-z]/g, (letter) => letter.toUpperCase());
+// "1,739 mL", "4.5 mL", "< 0.1 mL"; "" when the job's labels.json has no volume
+function organVolume(id) {
+  const ml = names[id]?.ml;
+  if (typeof ml !== "number") return "";
+  if (ml < 0.1) return "< 0.1 mL";
+  return `${ml.toLocaleString("en-GB", { maximumFractionDigits: ml < 10 ? 1 : 0 })} mL`;
+}
+const organLabel = (id) => [organName(id), organVolume(id)].filter(Boolean).join(" · ");
 nv.onLocationChange = (data) => {
   const id = Math.round(data.values?.[1]?.value ?? 0);
-  $("hover").textContent = `${data.string}${id ? ` · ${organName(id)}` : ""}`;
+  $("hover").textContent = `${data.string}${id ? ` · ${organLabel(id)}` : ""}`;
 };
 
 let mode = "3d";
@@ -388,7 +397,7 @@ $("gl").addEventListener("pointermove", (event) => {
     const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
     const label = inside ? pickOrgan(mesh, x, y) : 0;
     meshHover.hidden = !label || hiddenLabels.has(label);
-    if (!meshHover.hidden) meshHover.textContent = organName(label);
+    if (!meshHover.hidden) meshHover.textContent = organLabel(label);
   });
 });
 
@@ -680,7 +689,15 @@ function organRow(part) {
   box.type = "checkbox";
   box.value = label;
   box.onchange = () => setOrgansVisible([part], box.checked);
-  row.append(swatch, organName(label), box);
+  const name = document.createElement("span");
+  name.textContent = organName(label);
+  if (organVolume(label)) {
+    const volume = document.createElement("span");
+    volume.className = "organ-ml";
+    volume.textContent = organVolume(label);
+    name.append(volume);
+  }
+  row.append(swatch, name, box);
   return row;
 }
 

@@ -111,8 +111,10 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
-            ids = np.unique(sitk.GetArrayViewFromImage(label_map))
-            (job.folder / store.LABEL_TABLE).write_text(json.dumps(labels.table_for(ids), indent=2), encoding="utf-8")
+            ids, counts = np.unique(sitk.GetArrayViewFromImage(label_map), return_counts=True)
+            voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000  # mm³ to mL
+            table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml)
+            (job.folder / store.LABEL_TABLE).write_text(json.dumps(table, indent=2), encoding="utf-8")
         with timer("meshing"):
             _mesh(label_map, job.folder, model_grid, from_addons)
         record.status = Status.done

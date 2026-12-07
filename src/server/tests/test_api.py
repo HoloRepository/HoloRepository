@@ -194,8 +194,10 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     assert array[STRAY] == 0  # post-processing ran
 
     table = json.loads((folder / "labels.json").read_text(encoding="utf-8"))
-    assert table == labels.table_for(np.unique(array))
+    voxel_ml = np.prod(label_map.GetSpacing()) / 1000
     assert set(table) == {str(LIVER), str(SPLEEN)}
+    for label_id, entry in table.items():
+        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml)[label_id]
 
 
 def test_run_json_records_the_job(server, tmp_path):
@@ -377,7 +379,7 @@ def test_addon_outcomes_recorded_and_job_continues(start_server, tmp_path, ready
     table = json.loads((folder / "labels.json").read_text(encoding="utf-8"))
     assert (str(VESSEL) in table) == expected["ran"]
     if expected["ran"]:
-        assert table[str(VESSEL)] == {"name": "hepatic vessel", "parent": LIVER}
+        assert (table[str(VESSEL)]["name"], table[str(VESSEL)]["parent"]) == ("hepatic vessel", LIVER)
 
 
 @pytest.mark.parametrize("data", [{}, {"addons": ""}])  # Swagger UI sends one empty item by default
