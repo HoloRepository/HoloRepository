@@ -341,6 +341,9 @@ internal sealed class FakeServer : HttpMessageHandler
     /// <summary>The job's mesh-parts.json; null answers 404, as an older server would.</summary>
     public string? MeshParts;
 
+    /// <summary>The job's label table (<c>label_table</c> file); null leaves it out of the record, as older servers do.</summary>
+    public string? LabelTable;
+
     private bool _done;
 
     /// <summary>Lists the job's record as finished without running it, as for a scan uploaded earlier.</summary>
@@ -394,7 +397,7 @@ internal sealed class FakeServer : HttpMessageHandler
                 // As the server does: finished jobs only, newest first, record id = job id, file ids "<job>-<kind>".
                 // Another person's newer job is listed first, to check the client picks its own.
                 return Json(HttpStatusCode.OK, _done
-                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}]},{"id":"{{JobId}}","files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}]}]"""
+                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}]},{"id":"{{JobId}}","files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}{{(LabelTable is null ? "" : $$$""",{"id":"{{{JobId}}}-label-table","file_type":"label_table"}""")}},{"id":"{{JobId}}-future","file_type":"something_new"}]}]"""
                     : """[]""");
             case $"files/{JobId}-labels":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
@@ -404,6 +407,8 @@ internal sealed class FakeServer : HttpMessageHandler
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Mesh) };
             case $"files/{JobId}-mesh-textured" when TexturedMesh is not null:
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(TexturedMesh) };
+            case $"files/{JobId}-label-table" when LabelTable is not null:
+                return Json(HttpStatusCode.OK, LabelTable);
             case $"viewer/mesh-parts/{JobId}" when MeshParts is not null:
                 return Json(HttpStatusCode.OK, MeshParts);
             default:
@@ -788,6 +793,53 @@ public class RemoteSegmentationTests
         Assert.Contains($"GET viewer/mesh-parts/{FakeServer.JobId}", server.Calls);
         var structure = Assert.Single(result.Structures);
         Assert.Equal(1, structure.Mesh!.TriangleCount);
+    }
+
+    [Fact]
+    public async Task Ignores_file_types_it_does_not_know()
+    {
+        var server = new FakeServer();
+        server.FinishJob();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+
+        var record = (await api.GetRecordsAsync()).Single(r => r.Id == FakeServer.JobId);
+
+        Assert.DoesNotContain(record.Files, f => f.Id.EndsWith("-future", StringComparison.Ordinal));
+        Assert.Equal(4, record.Files.Count);
+    }
+
+    [Fact]
+    public async Task Uses_the_servers_names_and_volumes()
+    {
+        var (server, series) = Setup();
+        server.LabelTable = """{"2": {"name": "left kidney", "parent": null, "ml": 151.25}, "9": {"name": "unused", "parent": 2, "ml": 1.0}}""";
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+
+        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
+
+        Assert.Contains($"GET files/{FakeServer.JobId}-label-table", server.Calls);
+        var structure = Assert.Single(result.Structures);
+        Assert.Equal("Left kidney", structure.Name);
+        Assert.Equal(151.25, structure.VolumeMl);
+        Assert.True(structure.VolumeFromServer);
+        Assert.Equal("151 ml", structure.VolumeText);
+    }
+
+    [Fact]
+    public async Task Counts_volumes_itself_without_a_label_table()
+    {
+        var (server, series) = Setup();
+        server.LabelTable = "not json";
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+
+        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
+
+        var structure = Assert.Single(result.Structures);
+        Assert.False(structure.VolumeFromServer);
+        Assert.Equal(ServerLabels.DisplayName(2), structure.Name);
+        Assert.True(structure.VolumeMl > 0);
     }
 
     [Fact]

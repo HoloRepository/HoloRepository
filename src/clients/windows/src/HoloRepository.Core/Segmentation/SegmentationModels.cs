@@ -36,8 +36,13 @@ public sealed record SegmentationAddonInfo(string Id, string DisplayName, string
 }
 
 /// <summary>One labelled structure in a segmentation, with its surface for 3D display.</summary>
+/// <param name="VolumeMl">The structure's volume: the server's measurement when <see cref="VolumeFromServer"/>, otherwise
+/// counted on the label map here.</param>
 public sealed record SegmentedStructure(byte Label, string Name, Rgba Colour, int VoxelCount, double VolumeMl, SurfaceMesh? Mesh)
 {
+    /// <summary>The volume is the server's (from the record's label table), not counted on this computer.</summary>
+    public bool VolumeFromServer { get; init; }
+
     public string VolumeText => VolumeMl >= 10 ? $"{VolumeMl:0} ml" : $"{VolumeMl:0.0} ml";
 }
 

@@ -2,6 +2,7 @@ using HoloRepository.App.Controls;
 using HoloRepository.App.Services;
 using HoloRepository.Core.Imaging;
 using HoloRepository.Core.Segmentation;
+using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -15,42 +16,94 @@ using Windows.UI;
 namespace HoloRepository.App.Pages;
 
 /// <summary>Row shown in the organs list.</summary>
-public sealed class StructureRow(SegmentedStructure structure, bool visible) : INotifyPropertyChanged
+public sealed class StructureRow(SegmentedStructure structure, bool visible, double opacity) : INotifyPropertyChanged
 {
+    private static readonly SolidColorBrush SelectedBrush = new(Color.FromArgb(56, 0x4F, 0xD1, 0xD9));
+    private static readonly SolidColorBrush NoBrush = new(Colors.Transparent);
     private bool _isVisible = visible;
+    private bool _isSelected;
+    private double _opacity = opacity;
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>True while the row itself is telling its bindings about a change (not the user moving a slider).</summary>
+    public bool Updating { get; private set; }
 
     public byte Label => structure.Label;
     public string Name => structure.Name;
     public string VolumeText => structure.VoxelCount > 0 ? structure.VolumeText : string.Empty;
+    public string VolumeTip => structure.VolumeFromServer ? "Volume measured by the HoloRepository server" : "Volume counted on this computer";
     public SolidColorBrush Brush { get; } = new(Color.FromArgb(255, structure.Colour.R, structure.Colour.G, structure.Colour.B));
 
     public bool IsVisible
     {
         get => _isVisible;
+        set => Set(ref _isVisible, value, nameof(IsVisible));
+    }
+
+    /// <summary>Picked in the 3D view: the row is highlighted.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
         set
         {
-            if (_isVisible == value) return;
-            _isVisible = value;
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsVisible)));
+            if (Set(ref _isSelected, value, nameof(IsSelected))) Raise(nameof(Background));
         }
+    }
+
+    public SolidColorBrush Background => _isSelected ? SelectedBrush : NoBrush;
+
+    /// <summary>How solid the organ is drawn in 3D, 0-100 (%).</summary>
+    public double Opacity
+    {
+        get => _opacity;
+        set
+        {
+            if (Set(ref _opacity, Math.Clamp(value, 0, 100), nameof(Opacity))) Raise(nameof(OpacityText));
+        }
+    }
+
+    public string OpacityText => $"{_opacity:0}%";
+
+    private bool Set<T>(ref T field, T value, string name)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        Raise(name);
+        return true;
+    }
+
+    private void Raise(string name)
+    {
+        Updating = true;
+        try { PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name)); }
+        finally { Updating = false; }
     }
 }
 
 /// <summary>
-/// A group in the organs list (e.g. Ribcage): one tick box for the whole group, expanded to tick single organs. A group
-/// of one organ is shown as that organ's row alone.
+/// A group in the organs list (e.g. Ribcage): one tick box and one opacity slider for the whole group, expanded to set
+/// single organs. A group of one organ is shown as that organ's row alone.
 /// </summary>
 public sealed class StructureGroupRow : INotifyPropertyChanged
 {
-    public StructureGroupRow(StructureGroup group, ISet<byte> hidden)
+    private bool _isExpanded;
+
+    public StructureGroupRow(StructureGroup group, ISet<byte> hidden, IReadOnlyDictionary<byte, double> opacity)
     {
         Name = group.Name;
-        Rows = group.Structures.Select(s => new StructureRow(s, !hidden.Contains(s.Label))).ToList();
+        Rows = group.Structures.Select(s => new StructureRow(s, !hidden.Contains(s.Label), 100 * opacity.GetValueOrDefault(s.Label, 1))).ToList();
+        foreach (var row in Rows)
+            row.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(StructureRow.Opacity)) Raise(nameof(Opacity), nameof(OpacityText));
+            };
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>True while the group is telling its bindings about a change (not the user moving its slider).</summary>
+    public bool Updating { get; private set; }
 
     public string Name { get; }
     public IReadOnlyList<StructureRow> Rows { get; }
@@ -61,11 +114,38 @@ public sealed class StructureGroupRow : INotifyPropertyChanged
     /// <summary>Ticked when every organ is shown, cleared when none is, and in between otherwise.</summary>
     public bool? State => Rows.All(r => r.IsVisible) ? true : Rows.Any(r => r.IsVisible) ? null : false;
 
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (_isExpanded == value) return;
+            _isExpanded = value;
+            Raise(nameof(IsExpanded));
+        }
+    }
+
+    /// <summary>The organs' opacity when they agree (their average otherwise); setting it sets every organ's.</summary>
+    public double Opacity => Rows.Count == 0 ? 100 : Rows.Average(r => r.Opacity);
+
+    /// <summary>"70%", or "Mixed" once the group's organs differ.</summary>
+    public string OpacityText => Rows.Select(r => r.Opacity).Distinct().Count() > 1 ? "Mixed" : $"{Opacity:0}%";
+
     /// <summary>Takes the shown and hidden organs from <paramref name="hidden"/>.</summary>
     public void Sync(ISet<byte> hidden)
     {
         foreach (var row in Rows) row.IsVisible = !hidden.Contains(row.Label);
-        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(State)));
+        Raise(nameof(State));
+    }
+
+    private void Raise(params string[] names)
+    {
+        Updating = true;
+        try
+        {
+            foreach (string name in names) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+        }
+        finally { Updating = false; }
     }
 }
 
@@ -86,6 +166,8 @@ public sealed partial class ViewerPage : Page
     private readonly Dictionary<SlicePlane, int> _index = new();
     private readonly Dictionary<SlicePlane, int> _requestVersion = new();
     private readonly HashSet<byte> _hiddenStructures = new();
+    private readonly Dictionary<byte, double> _organOpacity = new(); // each organ's own opacity in 3D, 0-1 (1 when absent)
+    private bool _organOpacityPending;
     private readonly Dictionary<FrameworkElement, (int Row, int Column)> _homeCells;
 
     private string? _seriesId;
@@ -142,6 +224,7 @@ public sealed partial class ViewerPage : Page
             Request3D();
         };
         VolumeView.FullScreenRequested += (_, _) => ToggleFullScreen(VolumeView);
+        VolumeView.OrganClicked += (_, label) => SelectStructure(label);
 
         // NiiVue renders on the GPU and keeps rotation smooth even with dozens of organ surfaces; the built-in
         // renderer is used if it cannot start on this computer.
@@ -191,6 +274,7 @@ public sealed partial class ViewerPage : Page
     {
         if (seriesId != _seriesId) return;
         _hiddenStructures.Clear();
+        _organOpacity.Clear();
         RefreshSegmentationUi();
         await RefreshAllAsync();
     });
@@ -223,6 +307,7 @@ public sealed partial class ViewerPage : Page
         _seriesId = seriesId;
         _geometry = _services.Daemon.GetGeometry(seriesId!);
         _hiddenStructures.Clear();
+        _organOpacity.Clear();
         var metadata = _services.Daemon.LoadedSeries.First(s => s.Id == seriesId).Metadata;
         _defaultWindow = metadata.DefaultWindow;
         _isCt = metadata.Modality == "CT";
@@ -427,6 +512,7 @@ public sealed partial class ViewerPage : Page
                     await VolumeView.SetNiiVueTexturedAsync(TexturesButton.IsChecked == true);
                     await VolumeView.SetNiiVueLabelOpacityAsync(LabelOpacitySlider.Value);
                     await VolumeView.SetNiiVueMeshOpacityAsync(MeshOpacitySlider.Value);
+                    await VolumeView.SetNiiVueOrganOpacityAsync(_organOpacity);
                     if (_niivueReloading) { _niivueReloading = false; ViewStatusText.Text = string.Empty; }
                 }
                 else if (error.StartsWith("the 3D view stopped", StringComparison.Ordinal) && !TooManyNiiVueCrashes())
@@ -540,7 +626,10 @@ public sealed partial class ViewerPage : Page
                 {
                     var layers = segmentation.Structures
                         .Where(s => s.Mesh is not null && !_hiddenStructures.Contains(s.Label))
-                        .Select(s => new MeshLayer(s.Mesh!, s.Colour with { Opacity = s.Colour.Opacity * MeshOpacitySlider.Value }))
+                        .Select(s => new MeshLayer(s.Mesh!, s.Colour with
+                        {
+                            Opacity = s.Colour.Opacity * MeshOpacitySlider.Value * _organOpacity.GetValueOrDefault(s.Label, 1),
+                        }))
                         .ToList();
                     var geometry = _geometry;
                     await Task.Run(() => MeshRenderer.Composite(geometry, request, layers, image.Bgra));
@@ -763,7 +852,7 @@ public sealed partial class ViewerPage : Page
         }
 
         OrgansPanel.Visibility = Visibility.Visible;
-        StructureList.ItemsSource = StructureGroups.Arrange(result.Structures).Select(g => new StructureGroupRow(g, _hiddenStructures)).ToList();
+        StructureList.ItemsSource = StructureGroups.Arrange(result.Structures).Select(g => new StructureGroupRow(g, _hiddenStructures, _organOpacity)).ToList();
         UpdateShowHideAll();
         string header = $"{result.Description} · {result.Source} · {result.CompletedAt.ToLocalTime():HH:mm}";
         if (Technical)
@@ -795,6 +884,89 @@ public sealed partial class ViewerPage : Page
         }
         SyncStructureRows();
         await RefreshAllAsync();
+    }
+
+    // ---- Per-organ opacity and selection (as in the server's viewer) -----------------------------------
+
+    /// <summary>An organ's opacity slider, moved by the user.</summary>
+    private void OrganOpacity_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (sender is not Slider { Tag: StructureRow row } slider || !ByUser(slider) || row.Updating || row.Opacity == e.NewValue) return;
+        row.Opacity = e.NewValue;
+        SetOrganOpacity(row);
+        PushOrganOpacity();
+    }
+
+    /// <summary>A group's opacity slider, moved by the user: sets every organ in the group.</summary>
+    private void GroupOpacity_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (sender is not Slider { Tag: StructureGroupRow group } slider || !ByUser(slider) || group.Updating) return;
+        foreach (var row in group.Rows)
+        {
+            row.Opacity = e.NewValue;
+            SetOrganOpacity(row);
+        }
+        PushOrganOpacity();
+    }
+
+    /// <summary>
+    /// The slider is in use (it takes focus when dragged, clicked or moved with the keys). A slider also reports a change
+    /// when the list is built or its organs change, which must not set a "Mixed" group to one value.
+    /// </summary>
+    private static bool ByUser(Slider slider) => slider.FocusState != FocusState.Unfocused;
+
+    private void SetOrganOpacity(StructureRow row)
+    {
+        if (row.Opacity >= 100) _organOpacity.Remove(row.Label);
+        else _organOpacity[row.Label] = row.Opacity / 100;
+    }
+
+    /// <summary>Sends the organs' opacities to 3D once per batch of slider moves.</summary>
+    private void PushOrganOpacity()
+    {
+        if (_organOpacityPending) return;
+        _organOpacityPending = true;
+        DispatcherQueue.TryEnqueue(async () =>
+        {
+            _organOpacityPending = false;
+            if (VolumeView.IsNiiVueShown) await VolumeView.SetNiiVueOrganOpacityAsync(_organOpacity.ToDictionary());
+            else Request3D();
+        });
+    }
+
+    /// <summary>
+    /// An organ clicked in 3D: its row is highlighted, its group opened and the list scrolled to it. Clicking empty
+    /// space clears the highlight.
+    /// </summary>
+    private void SelectStructure(byte label)
+    {
+        if (StructureList.ItemsSource is not IEnumerable<StructureGroupRow> groups) return;
+        foreach (var group in groups)
+            foreach (var row in group.Rows)
+            {
+                row.IsSelected = row.Label == label;
+                if (row.IsSelected && group.Rows.Count > 1) group.IsExpanded = true;
+            }
+        if (label == 0 || OrgansPanel.Visibility != Visibility.Visible) return;
+        // Once the opened group has laid out its rows.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            StructureList.UpdateLayout();
+            if (FindRow(StructureList, label) is { } element)
+                element.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0.4, AnimationDesired = true });
+        });
+    }
+
+    /// <summary>The organ's row (its tick box) in the list, if it is shown.</summary>
+    private static FrameworkElement? FindRow(DependencyObject parent, byte label)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is CheckBox { Tag: byte tag } box && tag == label && box.ActualHeight > 0) return box;
+            if (FindRow(child, label) is { } found) return found;
+        }
+        return null;
     }
 
     /// <summary>Brings the organ and group tick boxes in line with the hidden organs, keeping open groups open.</summary>

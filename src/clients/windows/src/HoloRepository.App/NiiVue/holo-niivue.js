@@ -224,6 +224,7 @@ void main() {
     let labelColours = null;
     let meshLabels = new Map(); // mesh name → label id
     let meshNames = new Map(); // mesh name → organ name
+    let organOpacity = new Map(); // label id → the organ's own opacity, 0-1 (1 when not set), times the Mesh slider
     let hidden = new Set();
     let mode = '3d'; // '3d' (organ surfaces) or 'slices' (scan with labels)
     let labelOpacity = 0.5;
@@ -356,18 +357,41 @@ void main() {
       if (hoverFrame) return;
       hoverFrame = requestAnimationFrame(() => {
         hoverFrame = 0;
-        const meshes = nv.meshes.filter((m) => m.visible && m.opacity > 0 && m.indexCount >= 3);
-        if (!meshPicker || meshes.length === 0) { meshHover.hidden = true; return; }
-        const { left, top, width, height } = canvas.getBoundingClientRect();
-        const x = Math.floor((pointer.clientX - left) * nv.gl.canvas.width / width);
-        const y = nv.gl.canvas.height - 1 - Math.floor((pointer.clientY - top) * nv.gl.canvas.height / height);
-        const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
-        const mesh = inside ? pickMesh(meshes, x, y) : null;
+        const mesh = organAt(pointer);
         const name = mesh ? meshNames.get(mesh.name) : '';
         meshHover.hidden = !name;
         if (name) meshHover.textContent = name;
       });
     });
+
+    // The organ at a pointer position in 3D, or null. As the server's viewer: an organ drawn below 50% is looked
+    // through to a more solid one behind it, and is picked itself only when nothing solid is there.
+    const organAt = (at) => {
+      const meshes = nv.meshes.filter((m) => m.visible && m.opacity > 0 && m.indexCount >= 3);
+      if (!meshPicker || meshes.length === 0) return null;
+      const { left, top, width, height } = canvas.getBoundingClientRect();
+      const x = Math.floor((at.clientX - left) * nv.gl.canvas.width / width);
+      const y = nv.gl.canvas.height - 1 - Math.floor((at.clientY - top) * nv.gl.canvas.height / height);
+      if (x < 0 || y < 0 || x >= nv.gl.canvas.width || y >= nv.gl.canvas.height) return null;
+      const solid = meshes.filter((m) => (organOpacity.get(meshLabels.get(m.name)) ?? 1) >= 0.5);
+      return (solid.length > 0 ? pickMesh(solid, x, y) : null) ?? pickMesh(meshes, x, y);
+    };
+
+    // Click (not drag) on an organ in 3D: the app selects it in the organ list ("select:<label>", 0 for none).
+    let pressed = null;
+    canvas.addEventListener('pointerdown', (event) => {
+      pressed = event.button === 0 && event.pointerType !== 'touch' ? { x: event.clientX, y: event.clientY } : null;
+    });
+    canvas.addEventListener('pointerup', (event) => {
+      const start = pressed;
+      pressed = null;
+      if (!start || mode !== '3d' || event.button !== 0) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return; // a drag rotates
+      const mesh = organAt(event);
+      post('select:' + (mesh ? meshLabels.get(mesh.name) ?? 0 : 0));
+    });
+
+    const meshOpacityOf = (mesh) => meshOpacity * (organOpacity.get(meshLabels.get(mesh.name)) ?? 1);
 
     const setScanWindow = (min, max) => {
       if (nv.volumes.length === 0) return;
@@ -403,7 +427,7 @@ void main() {
       for (const mesh of nv.meshes) {
         const label = meshLabels.get(mesh.name);
         mesh.visible = !slices && (label === undefined || !hidden.has(label));
-        mesh.opacity = meshOpacity;
+        mesh.opacity = meshOpacityOf(mesh);
       }
       if (nv.volumes.length > 0) nv.updateGLVolume();
       nv.setSliceType(slices ? nv.sliceTypeMultiplanar : nv.sliceTypeRender);
@@ -474,7 +498,15 @@ void main() {
       setMeshOpacity(value) {
         meshOpacity = value;
         if (mode === '3d') {
-          for (const mesh of nv.meshes) mesh.opacity = value;
+          for (const mesh of nv.meshes) mesh.opacity = meshOpacityOf(mesh);
+          nv.drawScene();
+        }
+      },
+      // Each organ's own opacity, 0-1, by label id ({"5": 0.4}); organs left out are drawn at 1.
+      setOrganOpacity(values) {
+        organOpacity = new Map(Object.entries(values).map(([label, value]) => [Number(label), value]));
+        if (mode === '3d') {
+          for (const mesh of nv.meshes) mesh.opacity = meshOpacityOf(mesh);
           nv.drawScene();
         }
       },
