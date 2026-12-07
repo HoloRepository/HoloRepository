@@ -53,9 +53,9 @@ def test_table_for_returns_present_ids_with_their_volumes():
     }
 
 
-def test_table_for_rounds_volumes_to_a_tenth_of_a_ml():
-    assert labels.table_for({1: 7}, voxel_ml=0.001)["1"]["ml"] == 0.0
-    assert labels.table_for({1: 123}, voxel_ml=0.001)["1"]["ml"] == 0.1
+def test_table_for_keeps_volumes_to_a_thousandth_of_a_ml():
+    assert labels.table_for({1: 75}, voxel_ml=0.001)["1"]["ml"] == 0.075  # shown as "< 0.1 mL", not "0.1 mL"
+    assert labels.table_for({1: 1}, voxel_ml=0.0003375)["1"]["ml"] == 0.0
 
 
 def test_unknown_name_or_id_raises():
