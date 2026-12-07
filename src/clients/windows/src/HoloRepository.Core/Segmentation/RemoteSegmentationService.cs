@@ -86,8 +86,16 @@ public sealed class RemoteSegmentationService : ISegmentationService
         (await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false))
         .Where(r => r.Files.Any(f => f.FileType == ApiFileType.Nifti)).ToList();
 
-    /// <summary>A short name for a scan on the server, from its record id, e.g. "Scan 77e7605e".</summary>
-    public static string ScanTitle(ApiRecord record) => $"Scan {record.Id[..Math.Min(8, record.Id.Length)]}";
+    /// <summary>A scan's name on the server: the one it was given, else one from its record id, e.g. "Scan 77e7605e".</summary>
+    public static string ScanTitle(ApiRecord record) => record.Name ?? $"Scan {record.Id[..Math.Min(8, record.Id.Length)]}";
+
+    /// <summary>Renames a scan on the server, for everyone who uses it.</summary>
+    public Task RenameScanAsync(ApiRecord record, string name, CancellationToken cancellationToken = default) =>
+        _api.RenameRecordAsync(record.Id, name, cancellationToken);
+
+    /// <summary>Deletes a scan and everything found on it from the server, for everyone who uses it.</summary>
+    public Task DeleteScanAsync(ApiRecord record, CancellationToken cancellationToken = default) =>
+        _api.DeleteRecordAsync(record.Id, cancellationToken);
 
     /// <summary>
     /// Opens a scan on the server with what was found on it: downloads the scan (its <c>nifti</c> file), hands it to

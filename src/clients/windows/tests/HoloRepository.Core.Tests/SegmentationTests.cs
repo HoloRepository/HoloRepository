@@ -354,7 +354,17 @@ internal sealed class FakeServer : HttpMessageHandler
     /// <summary>The job's label table (<c>label_table</c> file); null leaves it out of the record, as older servers do.</summary>
     public string? LabelTable;
 
+    /// <summary>The job's record name, set by PATCH /records/{id}; null until renamed.</summary>
+    public string? RecordName;
+
+    /// <summary>Answers DELETE /records/{id} with this (409 while a job runs) instead of deleting.</summary>
+    public HttpStatusCode? RefuseDelete;
+
+    /// <summary>Has no PATCH or DELETE /records/{id}, as a server from before they were added (FastAPI: 404 "Not Found").</summary>
+    public bool NoRecordEdits;
+
     private bool _done;
+    private bool _deleted;
 
     /// <summary>Lists the job's record as finished without running it, as for a scan uploaded earlier.</summary>
     public void FinishJob() => _done = true;
@@ -403,11 +413,30 @@ internal sealed class FakeServer : HttpMessageHandler
                 if (StatusPolls == 2) return Json(HttpStatusCode.OK, """{"status":"in_progress","msg":"Segmenting","queue_position":0,"eta_seconds":40}""");
                 _done = true;
                 return Json(HttpStatusCode.OK, """{"status":"done"}""");
+            case $"records/{JobId}" when NoRecordEdits:
+                return Json(HttpStatusCode.NotFound, """{"detail":"Not Found"}""");
+            case $"records/{JobId}" when request.Method != HttpMethod.Get && (!_done || _deleted):
+                return Json(HttpStatusCode.NotFound, $$"""{"detail":"No record {{JobId}}."}""");
+            case $"records/{JobId}" when request.Method == HttpMethod.Patch && _done && !_deleted:
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+                string name = body.RootElement.GetProperty("name").GetString()!.Trim();
+                if (name.Length is 0 or > 100)
+                    return Json(HttpStatusCode.UnprocessableEntity, """{"detail":[{"msg":"String should have at least 1 character"}]}""");
+                RecordName = name;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            }
+            case $"records/{JobId}" when request.Method == HttpMethod.Delete && _done && !_deleted:
+                if (RefuseDelete is { } refused) return Json(refused, $$"""{"detail":"Job {{JobId}} is queued or running."}""");
+                _deleted = true;
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+            case "records" when _deleted:
+                return Json(HttpStatusCode.OK, $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}]}]""");
             case "records":
                 // As the server does: finished jobs only, newest first, record id = job id, file ids "<job>-<kind>".
                 // Another person's newer job is listed first, to check the client picks its own.
                 return Json(HttpStatusCode.OK, _done
-                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}]},{"id":"{{JobId}}","files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}{{(LabelTable is null ? "" : $$$""",{"id":"{{{JobId}}}-label-table","file_type":"label_table"}""")}},{"id":"{{JobId}}-future","file_type":"something_new"}]}]"""
+                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}],"name":null},{"id":"{{JobId}}"{{(RecordName is null ? "" : ",\"name\":" + JsonSerializer.Serialize(RecordName))}},"files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}{{(LabelTable is null ? "" : $$$""",{"id":"{{{JobId}}}-label-table","file_type":"label_table"}""")}},{"id":"{{JobId}}-future","file_type":"something_new"}]}]"""
                     : """[]""");
             case $"files/{JobId}-labels":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
@@ -578,6 +607,65 @@ public class RemoteSegmentationTests
         Assert.Equal("Kidney", structure.Name);
         Assert.Equal(216, structure.VoxelCount);
         Assert.DoesNotContain("POST new-job", server.Calls); // opening a scan never sends one
+    }
+
+    [Fact]
+    public async Task Renames_and_deletes_scans_on_the_server()
+    {
+        var (server, _) = Setup();
+        server.FinishJob();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
+        var scan = Assert.Single(await service.GetScansAsync());
+        Assert.Null(scan.Name);
+
+        await service.RenameScanAsync(scan, "  Chest follow-up  ");
+        Assert.Contains($"PATCH records/{FakeServer.JobId}", server.Calls);
+        scan = Assert.Single(await service.GetScansAsync());
+        Assert.Equal("Chest follow-up", scan.Name); // trimmed
+        Assert.Equal("Chest follow-up", RemoteSegmentationService.ScanTitle(scan));
+
+        await service.DeleteScanAsync(scan);
+        Assert.Contains($"DELETE records/{FakeServer.JobId}", server.Calls);
+        Assert.Empty(await service.GetScansAsync());
+        var gone = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => service.DeleteScanAsync(scan));
+        Assert.Equal(HttpStatusCode.NotFound, gone.Status);
+        Assert.False(gone.Unsupported); // the record is gone, not the route
+        Assert.Equal($"No record {FakeServer.JobId}.", gone.Message);
+    }
+
+    [Fact]
+    public async Task Checks_a_new_name_before_sending_it()
+    {
+        var (server, _) = Setup();
+        server.FinishJob();
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => api.RenameRecordAsync(FakeServer.JobId, "   "));
+        await Assert.ThrowsAsync<ArgumentException>(() => api.RenameRecordAsync(FakeServer.JobId, new string('a', 101)));
+        await api.RenameRecordAsync(FakeServer.JobId, new string('a', 100));
+        Assert.Single(server.Calls, c => c.StartsWith("PATCH"));
+    }
+
+    [Fact]
+    public async Task Explains_why_a_scan_cannot_be_renamed_or_deleted()
+    {
+        var (server, _) = Setup();
+        server.FinishJob();
+        server.RefuseDelete = HttpStatusCode.Conflict;
+        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
+
+        var busy = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.DeleteRecordAsync(FakeServer.JobId));
+        Assert.Equal(HttpStatusCode.Conflict, busy.Status);
+        Assert.Contains("queued or running", busy.Message);
+
+        server.NoRecordEdits = true; // a server from before rename and delete: FastAPI answers 404 "Not Found"
+        var old = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.RenameRecordAsync(FakeServer.JobId, "Chest"));
+        Assert.True(old.Unsupported);
+        Assert.Contains("can't rename scans", old.Message);
+        old = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.DeleteRecordAsync(FakeServer.JobId));
+        Assert.True(old.Unsupported);
+        Assert.Contains("can't delete scans", old.Message);
     }
 
     [Fact]
