@@ -77,6 +77,9 @@ VIEWER_HTML = """<!doctype html>
   h1 { font-size: 16px; margin: 0; }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
   label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  #vessel-addons { margin-left: 22px; }
+  #vessel-addons label { margin: 4px 0; }
+  .hint { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
   input[type=file] { width: 100%; color: var(--muted); }
   input[type=range] { flex: 1; }
   button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 12px;
@@ -149,7 +152,17 @@ VIEWER_HTML = """<!doctype html>
     <form id="upload">
       <input id="file" type="file" accept=".nii,.nii.gz,.zip" required>
       <label><input type="checkbox" name="addons" value="kidney"> Kidney cysts add-on</label>
-      <label><input type="checkbox" name="addons" value="liver"> Liver vessels add-on</label>
+      <label><input id="all-vessels" type="checkbox"> All vessels add-ons</label>
+      <div id="vessel-addons">
+        <label><input type="checkbox" name="addons" value="liver"> Liver vessels</label>
+        <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
+        <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
+        <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
+        <label><input type="checkbox" name="addons" value="pulmonary_artery"> Pulmonary artery *</label>
+        <label><input type="checkbox" name="addons" value="abdominal_arteries"> Abdominal arteries *</label>
+        <label><input type="checkbox" name="addons" value="venous_sinuses"> Brain venous sinuses *</label>
+        <p class="hint">* Needs a TotalSegmentator licence on the server.</p>
+      </div>
       <button id="run" type="submit">Segment</button>
     </form>
     <p id="status"></p>
@@ -1032,6 +1045,18 @@ async function poll(jobId) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
 }
+
+// "All vessels" ticks or clears every vessel add-on, and shows whether some, all or none are ticked.
+const vesselBoxes = [...document.querySelectorAll("#vessel-addons input[name=addons]")];
+function syncAllVessels() {
+  const ticked = vesselBoxes.filter((box) => box.checked).length;
+  $("all-vessels").checked = ticked === vesselBoxes.length;
+  $("all-vessels").indeterminate = ticked > 0 && ticked < vesselBoxes.length;
+}
+$("all-vessels").onchange = () => {
+  for (const box of vesselBoxes) box.checked = $("all-vessels").checked;
+};
+for (const box of vesselBoxes) box.onchange = syncAllVessels;
 
 $("upload").onsubmit = async (event) => {
   event.preventDefault();

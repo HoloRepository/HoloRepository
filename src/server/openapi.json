@@ -468,10 +468,16 @@
         "type": "string",
         "enum": [
           "kidney",
-          "liver"
+          "liver",
+          "lung_vessels",
+          "neck_vessels",
+          "coronary_arteries",
+          "pulmonary_artery",
+          "abdominal_arteries",
+          "venous_sinuses"
         ],
         "title": "SegmentationAddon",
-        "description": "Optional add-on run after the base model: kidney cysts, or liver vessels."
+        "description": "Optional add-on run after the base model, each a TotalSegmentator model: kidney cysts (`kidney`), liver vessels\n(`liver`), lung arteries and veins (`lung_vessels`), internal carotid arteries and jugular veins\n(`neck_vessels`), coronary arteries, the pulmonary artery, the celiac trunk, superior mesenteric and renal\narteries (`abdominal_arteries`), and the brain's venous sinuses. The last four need a TotalSegmentator licence on\nthe server; without one, they are reported as unavailable."
       },
       "SegmentationModel": {
         "type": "string",

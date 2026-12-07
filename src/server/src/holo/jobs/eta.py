@@ -32,15 +32,36 @@ class Rates:
 
 # Per device type, from measured runs (each says which). Meshing and the add-ons' pre- and post-processing run on the
 # CPU, so a machine's own rates (learned after its first job) can differ a lot from these.
+# The vessel add-ons: lung_vessels and neck_vessels measured on cream's Quadro RTX 6000 (5 TotalSegmentator scans:
+# 16-45 s and 15-36 s); the licensed four not measured (no licence), set from their crops and resolutions; other
+# devices scaled from the liver add-on's measured ratio to the GPU's.
+_VESSELS_CUDA = {
+    "lung_vessels": 35.0, "neck_vessels": 25.0, "coronary_arteries": 30.0, "pulmonary_artery": 30.0,
+    "abdominal_arteries": 40.0, "venous_sinuses": 40.0,
+}  # fmt: skip
+
+
+def _vessels(factor: float) -> dict[str, float]:
+    return {name: round(seconds * factor) for name, seconds in _VESSELS_CUDA.items()}
+
+
 DEFAULTS: dict[str, Rates] = {
     # Quadro RTX 6000, 3090 Ti
-    "cuda": Rates(inference=0.15, preparing=0.03, finishing=1.0, addons={"kidney": 30.0, "liver": 30.0}),
+    "cuda": Rates(
+        inference=0.15, preparing=0.03, finishing=1.0, addons={"kidney": 30.0, "liver": 30.0} | _VESSELS_CUDA
+    ),
     # Arc 140V: the engine 29-31 s on 18-27 windows, add-ons 84 s and 47 s; preparing and finishing not measured (the
     # M4's)
-    "xpu": Rates(inference=1.3, preparing=0.03, finishing=1.8, addons={"kidney": 84.0, "liver": 47.0}),
-    "mps": Rates(inference=4.0, preparing=0.03, finishing=1.8, addons={"kidney": 25.0, "liver": 35.0}),  # Apple M4
+    "xpu": Rates(
+        inference=1.3, preparing=0.03, finishing=1.8, addons={"kidney": 84.0, "liver": 47.0} | _vessels(47 / 30)
+    ),
+    "mps": Rates(  # Apple M4
+        inference=4.0, preparing=0.03, finishing=1.8, addons={"kidney": 25.0, "liver": 35.0} | _vessels(35 / 30)
+    ),
     # Apple M4's CPU: 170-350 s per window measured; add-ons not measured (several times the GPUs')
-    "cpu": Rates(inference=250.0, preparing=0.1, finishing=1.8, addons={"kidney": 300.0, "liver": 400.0}),
+    "cpu": Rates(
+        inference=250.0, preparing=0.1, finishing=1.8, addons={"kidney": 300.0, "liver": 400.0} | _vessels(400 / 30)
+    ),
 }
 
 

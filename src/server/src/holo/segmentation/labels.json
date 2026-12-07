@@ -130,5 +130,17 @@
   "129": {"name": "kidney mass", "parent": null},
   "130": {"name": "liver tumor", "parent": null},
   "131": {"name": "vertebrae L6", "parent": null},
-  "132": {"name": "airway", "parent": null}
+  "132": {"name": "airway", "parent": null},
+  "133": {"name": "lung arteries", "parent": null},
+  "134": {"name": "lung veins", "parent": null},
+  "135": {"name": "left internal carotid artery", "parent": null},
+  "136": {"name": "right internal carotid artery", "parent": null},
+  "137": {"name": "left internal jugular vein", "parent": null},
+  "138": {"name": "right internal jugular vein", "parent": null},
+  "139": {"name": "coronary arteries", "parent": null},
+  "140": {"name": "pulmonary artery", "parent": null},
+  "141": {"name": "celiac trunk", "parent": null},
+  "142": {"name": "superior mesenteric artery", "parent": null},
+  "143": {"name": "renal arteries", "parent": null},
+  "144": {"name": "venous sinuses", "parent": null}
 }

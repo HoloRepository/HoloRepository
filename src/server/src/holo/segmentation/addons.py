@@ -7,7 +7,7 @@ import time
 from abc import ABC, abstractmethod
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import nibabel as nib
 import numpy as np
@@ -16,12 +16,19 @@ import SimpleITK as sitk
 from holo.ct_input import ras_affine
 from holo.devices import Device
 from holo.segmentation import labels
-from holo.settings import data_dir
+from holo.settings import data_dir, totalseg_license
 
 # TotalSegmentator keeps its weights and config under this folder; set before any of its modules is imported.
 os.environ["TOTALSEG_HOME_DIR"] = str(data_dir() / "totalsegmentator")
 
-from totalsegmentator.config import get_weights_dir, setup_nnunet
+from totalsegmentator.config import (
+    get_totalseg_dir,
+    get_weights_dir,
+    has_valid_license_offline,
+    set_license_number,
+    setup_nnunet,
+    setup_totalseg,
+)
 from totalsegmentator.libs import download_pretrained_weights
 from totalsegmentator.map_tasks_config import DEFAULT_CONFIG, TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
 from totalsegmentator.map_to_binary import class_map
@@ -30,18 +37,24 @@ setup_nnunet()  # points nnU-Net at those weights (its nnUNet_* variables)
 
 log = logging.getLogger(__name__)
 
-# TotalSegmentator names → shared names, for the crop organs and the add-ons' outputs.
-SHARED_NAME = {
+# TotalSegmentator names → shared names of the organs the add-ons are cropped around.
+CROP_ORGAN = {
     "kidney_left": "left kidney",
     "kidney_right": "right kidney",
     "liver": "liver",
     "spleen": "spleen",
     "colon": "colon",
-    "kidney_cyst_left": "left kidney cyst",
-    "kidney_cyst_right": "right kidney cyst",
-    "liver_vessels": "hepatic vessel",
+    "heart": "heart",
+    "brain": "brain",
+    "lung_upper_lobe_left": "left lung upper lobe",
+    "lung_lower_lobe_left": "left lung lower lobe",
+    "lung_upper_lobe_right": "right lung upper lobe",
+    "lung_middle_lobe_right": "right lung middle lobe",
+    "lung_lower_lobe_right": "right lung lower lobe",
+    "clavicula_left": "left clavicula",
+    "clavicula_right": "right clavicula",
+    **{f"vertebrae_{level}": f"vertebrae {level}" for level in ("C1", "C5", "T1", "T4")},
 }
-DROPPED = {"liver_tumor"}  # add-on outputs left out of the label map
 MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
 
 
@@ -73,12 +86,16 @@ class TotalSegmentatorAddOn(AddOn):
     name: str
     task: str  # TotalSegmentator task name
     main: tuple[str, ...]  # shared names of the organs it is for: it runs when any of them reaches MIN_ML
+    kept: ClassVar[
+        dict[str, str]
+    ]  # the task's structures written to the label map (TotalSegmentator name → shared name)
     # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
     config: dict[
         str, Any
     ]  # the task's settings over TotalSegmentator's defaults (trainer, resampling, model, folds, ...)
     task_id: int
-    crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around
+    licensed: bool  # TotalSegmentator's weights need a licence number (README, "Add-ons")
+    crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around; empty: the whole scan
     margin: list[int]  # voxels added around the crop on each axis
     outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
     main_ids: frozenset[int]
@@ -87,9 +104,15 @@ class TotalSegmentatorAddOn(AddOn):
         super().__init_subclass__(**kwargs)
         cls.config = {**DEFAULT_CONFIG, **TASK_CONFIGS[cls.task]}
         cls.task_id = cls.config["task_id"]
-        cls.crop_ids = frozenset(_shared_id(name) for name in cls.config["crop"])
+        cls.licensed = bool(cls.config["commercial"])
+        cls.crop_ids = frozenset(labels.id_of(CROP_ORGAN[name]) for name in cls.config["crop"] or ())
         cls.margin = list(cls.config["crop_addon"])
-        cls.outputs = {value: _shared_id(name) for value, name in class_map[cls.task].items() if name not in DROPPED}
+        classes = set(class_map[cls.task].values())
+        if unknown := cls.kept.keys() - classes:
+            raise KeyError(f"{cls.task} has no {sorted(unknown)}")
+        cls.outputs = {
+            value: labels.id_of(cls.kept[name]) for value, name in class_map[cls.task].items() if name in cls.kept
+        }
         cls.main_ids = frozenset(labels.id_of(name) for name in cls.main)
 
     def __init__(self) -> None:
@@ -101,6 +124,11 @@ class TotalSegmentatorAddOn(AddOn):
     def prepare(self, device: Device) -> bool:
         self.device = device
         folder = self.weights_dir()
+        if self.licensed:
+            use_licence_from_settings()
+        if self.licensed and not _has_checkpoint(folder) and has_valid_license_offline()[0] != "yes":
+            log.info("%s add-on unavailable: its weights need a TotalSegmentator licence (README, Add-ons)", self.name)
+            return False
         if folder.is_dir() and not _has_checkpoint(folder):  # an interrupted download: fetch it again
             log.warning("%s add-on weights incomplete, downloading again: %s", self.name, folder)
             shutil.rmtree(folder)
@@ -109,7 +137,7 @@ class TotalSegmentatorAddOn(AddOn):
             start = time.perf_counter()
             try:
                 download_pretrained_weights(self.task_id)
-            except Exception:
+            except Exception, SystemExit:  # TotalSegmentator exits the process on a licence it rejects
                 log.exception("%s add-on unavailable: weights download failed", self.name)
                 return False
             log.info("Downloaded %s add-on weights in %.1f s", self.name, time.perf_counter() - start)
@@ -184,7 +212,7 @@ class TotalSegmentatorAddOn(AddOn):
             trainer=config["trainer"],
             plans=config["plans"] or "nnUNetPlans",
             resample=config["resample"],
-            crop=to_nifti(self.crop_mask(label_map), label_map),
+            crop=to_nifti(self.crop_mask(label_map), label_map) if self.crop_ids else None,
             crop_addon=self.margin,
             task_name=self.task,
             multilabel_image=True,
@@ -235,8 +263,15 @@ def from_nifti(nifti: nib.Nifti1Image, reference: sitk.Image) -> sitk.Image:
     return image
 
 
-def _shared_id(totalsegmentator_name: str) -> int:
-    return labels.id_of(SHARED_NAME[totalsegmentator_name])
+def use_licence_from_settings() -> None:
+    """Save $HOLO_TOTALSEG_LICENSE in TotalSegmentator's config.json (in the data folder), readable by this user only,
+    so the licensed add-ons' weights can be downloaded. Not checked online here: a number the licence server rejects
+    makes the download fail, and the add-on unavailable."""
+    if (number := totalseg_license()) is None:
+        return
+    setup_totalseg()  # creates config.json if missing
+    set_license_number(number, skip_validation=True)
+    (get_totalseg_dir() / "config.json").chmod(0o600)
 
 
 def _has_checkpoint(folder: Path) -> bool:
@@ -245,14 +280,74 @@ def _has_checkpoint(folder: Path) -> bool:
 
 class KidneyAddOn(TotalSegmentatorAddOn):
     name, task, main = "kidney", "kidney_cysts", ("left kidney", "right kidney")
+    kept: ClassVar = {"kidney_cyst_left": "left kidney cyst", "kidney_cyst_right": "right kidney cyst"}
 
 
 class LiverAddOn(TotalSegmentatorAddOn):
     name, task, main = "liver", "liver_vessels", ("liver",)
+    kept: ClassVar = {"liver_vessels": "hepatic vessel"}  # not its liver tumours
+
+
+# The vessels of TotalSegmentator's other tasks; only those (a task's other structures are left out).
+LUNGS = tuple(f"{side} lung {lobe} lobe" for side, lobe in (("left", "upper"), ("left", "lower"), ("right", "upper"),
+                                                           ("right", "middle"), ("right", "lower")))  # fmt: skip
+
+
+class LungVesselsAddOn(TotalSegmentatorAddOn):
+    name, task, main = "lung_vessels", "lung_vessels", LUNGS
+    kept: ClassVar = {
+        "lung_arteries": "lung arteries",
+        "lung_veins": "lung veins",
+    }  # not its airways: the base map has them
+
+
+class NeckVesselsAddOn(TotalSegmentatorAddOn):
+    name, task, main = "neck_vessels", "headneck_bones_vessels", tuple(f"vertebrae C{n}" for n in range(1, 8))
+    kept: ClassVar = {
+        "internal_carotid_artery_left": "left internal carotid artery",
+        "internal_carotid_artery_right": "right internal carotid artery",
+        "internal_jugular_vein_left": "left internal jugular vein",
+        "internal_jugular_vein_right": "right internal jugular vein",
+    }
+
+
+class CoronaryArteriesAddOn(TotalSegmentatorAddOn):
+    name, task, main = "coronary_arteries", "coronary_arteries", ("heart",)
+    kept: ClassVar = {"coronary_arteries": "coronary arteries"}
+
+
+class PulmonaryArteryAddOn(TotalSegmentatorAddOn):
+    name, task, main = "pulmonary_artery", "heartchambers_highres", ("heart",)
+    kept: ClassVar = {
+        "pulmonary_artery": "pulmonary artery"
+    }  # not its heart chambers or aorta: the base map has the heart
+
+
+class AbdominalArteriesAddOn(TotalSegmentatorAddOn):
+    name, task, main = "abdominal_arteries", "renal_arteries", ("left kidney", "right kidney")
+    kept: ClassVar = {
+        "celiac_trunk": "celiac trunk",
+        "superior_mesenteric_artery": "superior mesenteric artery",
+        "renal_arteries": "renal arteries",
+    }
+
+
+class VenousSinusesAddOn(TotalSegmentatorAddOn):
+    name, task, main = "venous_sinuses", "brain_structures", ("brain",)
+    kept: ClassVar = {"venous_sinuses": "venous sinuses"}  # not its brain regions
 
 
 # Run order.
 ADDONS: dict[str, type[AddOn]] = {
     "kidney": KidneyAddOn,
     "liver": LiverAddOn,
+    "lung_vessels": LungVesselsAddOn,
+    "neck_vessels": NeckVesselsAddOn,
+    "coronary_arteries": CoronaryArteriesAddOn,
+    "pulmonary_artery": PulmonaryArteryAddOn,
+    "abdominal_arteries": AbdominalArteriesAddOn,
+    "venous_sinuses": VenousSinusesAddOn,
 }
+VESSELS = tuple(
+    name for name in ADDONS if name != "kidney"
+)  # the add-ons that find vessels: the viewer's "All vessels"

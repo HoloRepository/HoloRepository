@@ -14,7 +14,7 @@ Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automaticall
 
 Always repeat the same extra, or uv swaps torch back to the CPU build.
 
-Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.3 GB of model files downloaded on first start (NV-Segment-CT and the TotalSegmentator add-ons).
+Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.8 GB of model files downloaded on first start (NV-Segment-CT and the free TotalSegmentator add-ons, 237 MB each; each licensed add-on adds its own once a licence is set).
 
 ## Run
 
@@ -37,8 +37,23 @@ curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver ht
 ```
 
 - `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413`.
-- `addons` (optional, repeat for each): `kidney` (kidney cysts) and `liver` (liver vessels), TotalSegmentator models run after NV-Segment-CT. Skipped when the organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
-- Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request both add-ons.
+- `addons` (optional, repeat for each): TotalSegmentator models run after NV-Segment-CT, each adding structures to the label map. Skipped when its organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
+- Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request several add-ons.
+
+| Add-on | Adds | Runs when the scan has | Licence |
+|---|---|---|---|
+| `kidney` | left and right kidney cysts | a kidney | free |
+| `liver` | hepatic vessels | the liver | free |
+| `lung_vessels` | lung arteries, lung veins | a lung lobe | free |
+| `neck_vessels` | left and right internal carotid arteries and internal jugular veins | a cervical vertebra | free |
+| `coronary_arteries` | coronary arteries | the heart | TotalSegmentator licence |
+| `pulmonary_artery` | pulmonary artery | the heart | TotalSegmentator licence |
+| `abdominal_arteries` | celiac trunk, superior mesenteric artery, renal arteries | a kidney | TotalSegmentator licence |
+| `venous_sinuses` | the brain's venous sinuses | the brain | TotalSegmentator licence |
+
+Each vessel add-on keeps only its model's vessels (the lung model's airways, the neck model's bones and the heart model's chambers are left out: the base map has those). The viewer's **All vessels add-ons** box ticks every add-on but `kidney`.
+
+The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and the four models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
 
 Each job writes to `jobs/<id>/` in the data folder:
 
@@ -61,6 +76,7 @@ While a job waits or runs, `GET /job-status` also gives `queue_position` and `et
 | `HOLO_DATA_DIR` | per-user app-data folder | models, logs, jobs |
 | `HOLO_LOG_LEVEL` | `INFO` | `debug` for more detail |
 | `HOLO_MAX_VOXELS` | `200000000` | largest scan a job takes; larger uploads get `413` |
+| `HOLO_TOTALSEG_LICENSE` | unset | your TotalSegmentator licence number, for the licensed add-ons (see Jobs) |
 
 The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
 

@@ -2,8 +2,8 @@
 
 Run from src/server: uv run python tools/make_labels.py
 
-Ids and names exactly as metadata.json, background left out. Parents only where a structure sits inside an organ
-that is itself output.
+Ids and names exactly as metadata.json, background left out, then the structures only add-ons find (ADD_ONS,
+numbered on from the last). Parents only where a structure sits inside an organ that is itself output.
 """
 
 import json
@@ -18,12 +18,30 @@ PARENTS = {
     "right kidney cyst": "right kidney",
     "hepatic vessel": "liver",
 }
+# Found only by add-ons (segmentation/addons.py), in this order; append only, so ids never change.
+ADD_ONS = (
+    "lung arteries",
+    "lung veins",
+    "left internal carotid artery",
+    "right internal carotid artery",
+    "left internal jugular vein",
+    "right internal jugular vein",
+    "coronary arteries",
+    "pulmonary artery",
+    "celiac trunk",
+    "superior mesenteric artery",
+    "renal arteries",
+    "venous sinuses",
+)
 
 
 def main() -> None:
     metadata = json.loads(ensure_weights()["metadata.json"].read_text(encoding="utf-8"))
     names = {int(i): name for i, name in metadata["network_data_format"]["outputs"]["pred"]["channel_def"].items()}
     names.pop(0)  # background is implicit
+    if clash := set(ADD_ONS) & set(names.values()):
+        raise SystemExit(f"Add-on names already in metadata.json: {sorted(clash)}")
+    names |= {max(names) + 1 + n: name for n, name in enumerate(ADD_ONS)}
     ids = {name: i for i, name in names.items()}
     labels = {str(i): {"name": names[i], "parent": ids.get(PARENTS.get(names[i]))} for i in sorted(names)}
     missing = [name for pair in PARENTS.items() for name in pair if name not in ids]

@@ -15,8 +15,19 @@ import totalsegmentator.nnunet
 from holo import devices
 from holo.ct_input import ras_affine
 from holo.models import SegmentationModel
+from holo.processing.texturing import Tissue, tissue_of
 from holo.segmentation import addons, labels
-from holo.segmentation.addons import ADDONS, KidneyAddOn, LiverAddOn, from_nifti, to_nifti
+from holo.segmentation.addons import (
+    ADDONS,
+    VESSELS,
+    AbdominalArteriesAddOn,
+    CoronaryArteriesAddOn,
+    KidneyAddOn,
+    LiverAddOn,
+    LungVesselsAddOn,
+    from_nifti,
+    to_nifti,
+)
 from holo.segmentation.engines.nv_segment_ct.inference import buffer_device
 
 ID = {name: labels.id_of(name) for name in ("liver", "spleen", "left kidney", "right kidney", "colon", "aorta")}
@@ -150,7 +161,7 @@ def test_both_addons_in_table_order(predict):
     m = base_map()
     ct = image(m)
     predict.output[12, 22, 2] = 1  # read as a left cyst by the kidney add-on, a vessel by the liver add-on
-    for name in ADDONS:  # kidney, then liver
+    for name in ("kidney", "liver"):  # in table order
         merged = ready(ADDONS[name]).run(ct, image(m))
         assert merged is not None
         m = sitk.GetArrayFromImage(merged)
@@ -217,17 +228,21 @@ def test_cpu_failure_propagates(predict):
 @pytest.fixture
 def weights(monkeypatch, tmp_path):
     """Weights folder in tmp_path; the download replaced by one that writes a checkpoint (or raises)."""
-    state = SimpleNamespace(downloads=[], fail=False)
+    state = SimpleNamespace(downloads=[], fail=False, error=None, licence="missing_license")
 
     def download(task_id):
         state.downloads.append(task_id)
         if state.fail:
             raise ConnectionError("offline")
-        (LiverAddOn().weights_dir() / "fold_0").mkdir(parents=True)
-        (LiverAddOn().weights_dir() / "fold_0" / "checkpoint_final.pth").touch()
+        if state.error:
+            raise state.error
+        folder = tmp_path / addons.TASK_ID_WEIGHTS_CONFIGS[task_id]["foldername"] / "fold_0"
+        folder.mkdir(parents=True)
+        (folder / "checkpoint_final.pth").touch()
 
     monkeypatch.setattr(addons, "get_weights_dir", lambda: tmp_path)
     monkeypatch.setattr(addons, "download_pretrained_weights", download)
+    monkeypatch.setattr(addons, "has_valid_license_offline", lambda: (state.licence, ""))
     return state
 
 
@@ -244,6 +259,68 @@ def test_prepare_replaces_an_interrupted_download(weights):
 def test_prepare_offline_makes_the_addon_unavailable(weights):
     weights.fail = True
     assert LiverAddOn().prepare(CPU) is False
+
+
+def test_licensed_addon_without_a_licence_is_unavailable_and_downloads_nothing(weights):
+    assert CoronaryArteriesAddOn.licensed and not LiverAddOn.licensed
+    assert CoronaryArteriesAddOn().prepare(CPU) is False and weights.downloads == []
+
+
+def test_licensed_addon_downloads_with_a_licence(weights):
+    weights.licence = "yes"
+    assert CoronaryArteriesAddOn().prepare(CPU) and weights.downloads == [CoronaryArteriesAddOn.task_id]
+
+
+def test_licence_rejected_on_download_makes_the_addon_unavailable(weights):
+    weights.licence, weights.error = "yes", SystemExit(1)  # TotalSegmentator exits on a licence its server rejects
+    assert CoronaryArteriesAddOn().prepare(CPU) is False
+
+
+def test_licence_from_settings_is_saved_privately_and_unlocks_the_download(weights, monkeypatch, tmp_path):
+    import json
+
+    from totalsegmentator import config
+
+    monkeypatch.setenv("TOTALSEG_HOME_DIR", str(tmp_path / "totalseg"))
+    monkeypatch.setenv("HOLO_TOTALSEG_LICENSE", "aca_ABCDEFGHIJ1234")
+    monkeypatch.setattr(addons, "has_valid_license_offline", config.has_valid_license_offline)  # the real check
+    assert CoronaryArteriesAddOn().prepare(CPU) and weights.downloads == [CoronaryArteriesAddOn.task_id]
+    saved = tmp_path / "totalseg" / "config.json"
+    assert json.loads(saved.read_text())["license_number"] == "aca_ABCDEFGHIJ1234"
+    assert saved.stat().st_mode & 0o777 == 0o600
+
+
+def test_free_addons_never_touch_the_licence(weights, monkeypatch, tmp_path):
+    monkeypatch.setenv("TOTALSEG_HOME_DIR", str(tmp_path / "totalseg"))
+    monkeypatch.setenv("HOLO_TOTALSEG_LICENSE", "aca_ABCDEFGHIJ1234")
+    assert LiverAddOn().prepare(CPU) and not (tmp_path / "totalseg" / "config.json").exists()
+
+
+def test_vessel_addons_write_only_vessels():
+    for name in VESSELS:
+        written = {labels.name_of(i) for i in ADDONS[name].outputs.values()}
+        assert written and all(tissue_of(n) in (Tissue.artery, Tissue.vein) for n in written), name
+    assert LungVesselsAddOn.outputs == {3: labels.id_of("lung arteries"), 4: labels.id_of("lung veins")}  # no airways
+
+
+def test_lung_vessels_merge_leaves_the_base_airway(predict):
+    m = base_map()
+    m[0, 0, 0] = labels.id_of("airway")
+    predict.output[0, 0, 0] = 1  # its own airway: not kept
+    predict.output[5, 5, 5] = 3  # lung arteries
+    predict.output[5, 5, 6] = 4  # lung veins
+    m[:2, 20:30, :10] = labels.id_of("left lung upper lobe")  # 200 voxels: under 2 mL
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")  # 6400 voxels
+    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    assert merged[0, 0, 0] == labels.id_of("airway")
+    assert (merged[5, 5, 5], merged[5, 5, 6]) == (labels.id_of("lung arteries"), labels.id_of("lung veins"))
+
+
+def test_addon_without_crop_organs_runs_on_the_whole_scan(predict):
+    assert AbdominalArteriesAddOn.crop_ids == frozenset()
+    ready(AbdominalArteriesAddOn).run(image(base_map()), image(base_map()))  # the kidneys make it run
+    (call,) = predict.calls
+    assert call["crop"] is None and call["task_name"] == "renal_arteries"
 
 
 def test_describe():
