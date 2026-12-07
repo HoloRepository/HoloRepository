@@ -750,7 +750,8 @@ function filterOrgans() {
   const list = $("organ-list");
   const typed = $("organ-search").value.toLowerCase().split(/\\s+/).filter(Boolean);
   for (const row of list.querySelectorAll(".organ-row")) {
-    const names = [row.querySelector(".organ-name").textContent];
+    // the name alone: the row's text also holds the volume, with no space before it
+    const names = [organName(Number(row.querySelector("input[type=checkbox]").value))];
     for (let group = row.closest("details"); group; group = group.parentElement.closest("details")) {
       names.push(group.querySelector("summary").textContent);
     }
