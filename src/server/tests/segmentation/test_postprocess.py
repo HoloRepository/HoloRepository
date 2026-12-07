@@ -487,6 +487,18 @@ def test_exempt_structures_are_left_alone():
     np.testing.assert_array_equal(distant(array, exempt=frozenset({AORTA})), array)
 
 
+def test_each_structures_pieces_are_let_go_of_once_checked():
+    array = np.concatenate([apart(20), apart(5, SPLEEN), apart(20, LIVER)])  # far, single-piece, near
+    array[0, 0, 60] = labels.id_of("colon")  # left alone (several pieces)
+    image = sitk.GetImageFromArray(array)
+    image.SetSpacing((10.0, 10.0, 10.0))
+    found = Pieces(array)
+    for label_id in found.boxes:
+        found(label_id)  # as the earlier steps leave them
+    remove_distant_pieces(array, image, found=found)
+    assert found._found == {}
+
+
 def test_the_same_pieces_as_a_distance_transform_would_drop(monkeypatch):
     """The surface search against the plain rule: each piece's nearest voxel to the largest piece, from a distance
     transform, on random blobs of two structures with uneven spacing."""

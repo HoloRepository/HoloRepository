@@ -411,17 +411,20 @@ def remove_distant_pieces(
 
     Distances between surface voxels only, found with a k-d tree: exact, as the voxel of a piece closest to another
     piece is on its surface, and far fewer voxels than a distance transform over the structure's box. `found`: the
-    map's pieces, kept up to date."""
+    map's pieces, kept up to date; each structure's are let go of once checked (the last step to use them)."""
     found = found or Pieces(array)
     skip = SINGLE_PIECE_IDS | SEVERAL_PIECES | exempt
+    found.forget(frozenset(found.boxes) & skip)
     spacing = np.array(grid.GetSpacing())[::-1]  # numpy axes; distances are the same in any (orthonormal) direction
     dropped: dict[int, int] = {}
     for label_id in sorted(found.boxes.keys() - skip):
         box = found.boxes[label_id]
         if np.linalg.norm([(s.stop - s.start - 1) * mm for s, mm in zip(box, spacing, strict=True)]) <= DISTANT_MM:
+            found.forget(frozenset({label_id}))
             continue  # no two voxels that far apart: skip finding the pieces
         _, pieces, count, sizes = found(label_id)
         if count <= 1:
+            found.forget(frozenset({label_id}))
             continue
         main = int(sizes.argmax())
         inside = pieces > 0
@@ -437,6 +440,7 @@ def remove_distant_pieces(
         if far.any():
             dropped[label_id] = int(sizes[far].sum())
             found.drop(label_id, far)
+        found.forget(frozenset({label_id}))
     if dropped:
         log.info("Distant pieces: mL dropped %s", _ml(grid, dropped))
     return _ml(grid, dropped)
