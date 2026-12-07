@@ -21,6 +21,9 @@ public sealed record StudyMetadata
     /// files (images left out, multi-frame objects) or did not come from files.
     /// </summary>
     public IReadOnlyList<string>? SourceFiles { get; init; }
+
+    /// <summary>The format of <see cref="SourceFiles"/>: DICOM images, or one NIfTI file.</summary>
+    public SeriesFormat SourceFormat { get; init; } = SeriesFormat.Dicom;
     public bool IsSynthetic { get; init; }
 
     /// <summary>Window to open the series with (from the DICOM header or the image statistics); null means use a CT preset.</summary>
@@ -28,6 +31,13 @@ public sealed record StudyMetadata
 
     /// <summary>Patient name with DICOM person-name separators replaced for display.</summary>
     public string PatientDisplayName => PatientName.Replace('^', ' ').Trim();
+}
+
+/// <summary>The file format a series was read from.</summary>
+public enum SeriesFormat
+{
+    Dicom,
+    Nifti,
 }
 
 /// <summary>A volume together with its metadata.</summary>

@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Net;
+using System.Text.Json;
 using HoloRepository.Core.Imaging;
 
 namespace HoloRepository.Core.Segmentation;
@@ -50,13 +51,14 @@ public sealed class RemoteSegmentationService : ISegmentationService
             else
             {
                 progress?.Report(new SegmentationProgress(SegmentationStage.Preparing, "Preparing the scan for upload…"));
-                string zip = await Task.Run(() => PrepareZip(request.Series, work, cancellationToken), cancellationToken).ConfigureAwait(false);
+                var upload = await Task.Run(() => PrepareUpload(request.Series, work, cancellationToken), cancellationToken)
+                    .ConfigureAwait(false);
 
                 progress?.Report(new SegmentationProgress(SegmentationStage.Uploading,
                     _api.BaseAddress?.Scheme == Uri.UriSchemeHttps ? "Uploading the scan securely…" : "Uploading the scan…"));
                 ApiJob job;
-                await using (var file = File.OpenRead(zip))
-                    job = await _api.CreateJobAsync(file, "series.zip", ApiFileType.Dicom, request.Model.Id,
+                await using (var file = File.OpenRead(upload.Path))
+                    job = await _api.CreateJobAsync(file, upload.Name, upload.Type, request.Model.Id,
                         request.AddonList.Select(a => a.Id), cancellationToken).ConfigureAwait(false);
                 jobId = job.Id;
                 // From here the server works on the scan even if this app stops waiting; the id lets it pick the job up again.
@@ -70,51 +72,103 @@ public sealed class RemoteSegmentationService : ISegmentationService
             var record = FindResultRecord(records, jobId)
                          ?? throw new InvalidOperationException("The server finished but no results were found for this scan.");
 
-            byte[]? labels = null;
-            SurfaceMesh? serverMesh = null, texturedMesh = null;
-            foreach (var f in record.Files)
-            {
-                if (f.FileType == ApiFileType.NiftiSegmented)
-                {
-                    var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
-                    var nifti = NiftiImage.Read(new MemoryStream(bytes));
-                    labels = await Task.Run(() => nifti.ResampleLabelsTo(volume), cancellationToken).ConfigureAwait(false);
-                }
-                else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle == ApiMeshStyle.Textured && texturedMesh is null)
-                {
-                    // Same geometry as the coloured style; per vertex it carries light (R) and tissue (G) for the
-                    // textured shading in the 3D view.
-                    // Optional: without it the organs are shown in their plain colours.
-                    try { texturedMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false); }
-                    catch (Exception ex) when (ex is HoloRepositoryApiException or InvalidDataException or HttpRequestException) { }
-                }
-                else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle != ApiMeshStyle.Textured && serverMesh is null)
-                {
-                    serverMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            progress?.Report(new SegmentationProgress(SegmentationStage.Building, "Building 3D surfaces…"));
-            var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh, texturedMesh), cancellationToken)
+            return await ReadResultAsync(record, request.SeriesId, volume, request.Model, request.AddonList, progress, cancellationToken)
                 .ConfigureAwait(false);
-            progress?.Report(new SegmentationProgress(SegmentationStage.Done, "Done"));
-
-            return new SegmentationResult
-            {
-                SeriesId = request.SeriesId,
-                Model = request.Model,
-                Addons = request.AddonList,
-                Labels = labels,
-                Structures = structures,
-                TexturedSurfaces = texturedMesh is not null && structures.Any(s => s.Mesh?.Colours is not null),
-                Source = Name,
-                Note = structures.Count == 0 ? "The model did not find any structures in this scan." : null,
-            };
         }
         finally
         {
             try { Directory.Delete(work, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>The scans on the server, newest first: the records that hold a scan (a <c>nifti</c> file) to open.</summary>
+    public async Task<IReadOnlyList<ApiRecord>> GetScansAsync(CancellationToken cancellationToken = default) =>
+        (await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false))
+        .Where(r => r.Files.Any(f => f.FileType == ApiFileType.Nifti)).ToList();
+
+    /// <summary>A short name for a scan on the server, from its record id, e.g. "Scan 77e7605e".</summary>
+    public static string ScanTitle(ApiRecord record) => $"Scan {record.Id[..Math.Min(8, record.Id.Length)]}";
+
+    /// <summary>
+    /// Opens a scan on the server with what was found on it: downloads the scan (its <c>nifti</c> file), hands it to
+    /// <paramref name="register"/> for the id it is opened under, then reads its labels and meshes as Find organs
+    /// does. The result is null when the record has no labels or meshes.
+    /// </summary>
+    public async Task<(LoadedSeries Series, SegmentationResult? Result)> OpenScanAsync(ApiRecord record, Func<LoadedSeries, string> register,
+        IProgress<SegmentationProgress>? progress = null, CancellationToken cancellationToken = default)
+    {
+        var scan = record.Files.FirstOrDefault(f => f.FileType == ApiFileType.Nifti)
+                   ?? throw new InvalidOperationException("This result on the server has no scan to open.");
+        progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the scan…"));
+        var bytes = await _api.DownloadFileAsync(scan.Id, cancellationToken).ConfigureAwait(false);
+        var series = await Task.Run(() => NiftiImage.Read(new MemoryStream(bytes)).ToSeries(new StudyMetadata
+        {
+            SeriesDescription = ScanTitle(record),
+            SeriesInstanceUid = record.Id, // which record it came from, so it is not downloaded twice
+            Source = Name,
+            SourceFormat = SeriesFormat.Nifti,
+        }), cancellationToken).ConfigureAwait(false);
+        string seriesId = register(series);
+
+        if (!record.Files.Any(f => f.FileType is ApiFileType.NiftiSegmented or ApiFileType.Mz3)) return (series, null);
+        progress?.Report(new SegmentationProgress(SegmentationStage.Downloading, "Downloading the organs…"));
+        var result = await ReadResultAsync(record, seriesId, series.Volume, SegmentationModelInfo.WholeBodyCt, [], progress, cancellationToken)
+            .ConfigureAwait(false);
+        return (series, result);
+    }
+
+    /// <summary>Downloads a finished record's labels and meshes and aligns them with <paramref name="volume"/>.</summary>
+    private async Task<SegmentationResult> ReadResultAsync(ApiRecord record, string seriesId, Volume volume, SegmentationModelInfo model,
+        IReadOnlyList<SegmentationAddonInfo> addons, IProgress<SegmentationProgress>? progress, CancellationToken cancellationToken)
+    {
+        byte[]? labels = null;
+        SurfaceMesh? serverMesh = null, texturedMesh = null;
+        foreach (var f in record.Files)
+        {
+            if (f.FileType == ApiFileType.NiftiSegmented)
+            {
+                var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
+                var nifti = NiftiImage.Read(new MemoryStream(bytes));
+                labels = await Task.Run(() => nifti.ResampleLabelsTo(volume), cancellationToken).ConfigureAwait(false);
+            }
+            else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle == ApiMeshStyle.Textured && texturedMesh is null)
+            {
+                // Same geometry as the coloured style; per vertex it carries light (R) and tissue (G) for the
+                // textured shading in the 3D view.
+                // Optional: without it the organs are shown in their plain colours.
+                try { texturedMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is HoloRepositoryApiException or InvalidDataException or HttpRequestException) { }
+            }
+            else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle != ApiMeshStyle.Textured && serverMesh is null)
+            {
+                serverMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        // The server's table of which part of the meshes is which organ, when it has one (newer servers).
+        IReadOnlyList<ApiMeshPart>? parts = null;
+        if (serverMesh is not null || texturedMesh is not null)
+        {
+            try { parts = await _api.GetMeshPartsAsync(record.Id, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HoloRepositoryApiException or HttpRequestException or JsonException) { }
+        }
+
+        progress?.Report(new SegmentationProgress(SegmentationStage.Building, "Building 3D surfaces…"));
+        var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh, texturedMesh, parts), cancellationToken)
+            .ConfigureAwait(false);
+        progress?.Report(new SegmentationProgress(SegmentationStage.Done, "Done"));
+
+        return new SegmentationResult
+        {
+            SeriesId = seriesId,
+            Model = model,
+            Addons = addons,
+            Labels = labels,
+            Structures = structures,
+            TexturedSurfaces = texturedMesh is not null && structures.Any(s => s.Mesh?.Colours is not null),
+            Source = Name,
+            Note = structures.Count == 0 ? "The model did not find any structures in this scan." : null,
+        };
     }
 
     /// <summary>
@@ -136,7 +190,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
             $"The server did not accept the request, so this app may need updating. {e.Message}",
         HoloRepositoryApiException e => e.Message,
         HttpRequestException =>
-            "Could not reach the HoloRepository server. Start it under Settings (Start server), check that it is running, or switch to the offline demo there.",
+            "Could not reach the HoloRepository server. Start it on the Server page (Start server), check that it is running, or switch to the offline demo there.",
         TimeoutException or TaskCanceledException => "The HoloRepository server did not respond in time. Please try again later.",
         _ => error.Message,
     };
@@ -206,6 +260,18 @@ public sealed class RemoteSegmentationService : ISegmentationService
     }
 
     /// <summary>
+    /// What to send for the series on screen: a NIfTI scan's own file (<c>file_type</c> <c>nifti</c>) while it is still
+    /// on disk, otherwise a ZIP of DICOM (<see cref="PrepareZip"/>).
+    /// </summary>
+    internal static (string Path, string Name, ApiFileType Type) PrepareUpload(LoadedSeries series, string work,
+        CancellationToken cancellationToken)
+    {
+        if (series.Metadata is { SourceFormat: SeriesFormat.Nifti, SourceFiles: [var nifti] } && File.Exists(nifti))
+            return (nifti, Path.GetFileName(nifti), ApiFileType.Nifti);
+        return (PrepareZip(series, work, cancellationToken), "series.zip", ApiFileType.Dicom);
+    }
+
+    /// <summary>
     /// Zips exactly the series on screen: its original files when it can be sent unchanged, otherwise the loaded volume
     /// written out as DICOM. Never the rest of the folder it came from (other series, other patients, other files), so
     /// the server segments this scan and nothing else is sent.
@@ -213,7 +279,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
     internal static string PrepareZip(LoadedSeries series, string work, CancellationToken cancellationToken)
     {
         string zip = Path.Combine(work, "series.zip");
-        if (series.Metadata.SourceFiles is { Count: > 0 } files && files.All(File.Exists))
+        if (series.Metadata is { SourceFormat: SeriesFormat.Dicom, SourceFiles: { Count: > 0 } files } && files.All(File.Exists))
         {
             using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
             for (int i = 0; i < files.Count; i++)
@@ -235,23 +301,35 @@ public sealed class RemoteSegmentationService : ISegmentationService
     /// used directly only when there is a single structure or no label map.
     /// </summary>
     internal static IReadOnlyList<SegmentedStructure> BuildStructures(Volume volume, byte[]? labels, SurfaceMesh? serverMesh,
-        SurfaceMesh? texturedMesh = null)
+        SurfaceMesh? texturedMesh = null, IReadOnlyList<ApiMeshPart>? parts = null)
     {
         if (labels is not null)
         {
             // Use the server's surfaces, split per label, instead of meshing every label again here (slow on a
-            // full-size scan). Labels the server mesh has no surface for are meshed locally.
-            var serverMeshes = serverMesh is null ? null : ServerMeshSplitter.SplitByLabel(serverMesh, volume, labels);
+            // full-size scan): by the server's own table of parts when it sent one that fits, otherwise by matching
+            // the pieces to the label map. Labels the server mesh has no surface for are meshed locally.
+            Dictionary<byte, SurfaceMesh>? Split(SurfaceMesh mesh) =>
+                (parts is null ? null : ServerMeshSplitter.SplitByParts(mesh, parts)) ?? ServerMeshSplitter.SplitByLabel(mesh, volume, labels);
+            var serverMeshes = serverMesh is null ? null : Split(serverMesh);
             // The textured style's surfaces (same geometry, per-vertex light and tissue) are what 3D shows when the
             // server sent them; the coloured style gives each organ its colour.
-            var texturedMeshes = texturedMesh is null ? null : ServerMeshSplitter.SplitByLabel(texturedMesh, volume, labels);
+            var texturedMeshes = texturedMesh is null ? null : Split(texturedMesh);
             // Each organ takes the server's tissue colour from its surface, as the server's own viewer shows it,
-            // so the list, the slices and 3D all match; organs without a coloured surface use the app's palette.
-            return SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label),
-                colourOf: (label, name) => ServerColour(serverMeshes?.GetValueOrDefault(label)) ?? LabelPalette.ColourFor(label, name),
-                meshOf: serverMeshes is null && texturedMeshes is null
-                    ? null
-                    : label => texturedMeshes?.GetValueOrDefault(label) ?? serverMeshes?.GetValueOrDefault(label));
+            // so the list, the slices and 3D all match. An organ whose surface is built here takes its tissue's colour
+            // by name when the server sent surfaces (the app's palette otherwise).
+            bool fromServer = serverMeshes is not null || texturedMeshes is not null;
+            var structures = SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label),
+                colourOf: (label, name) => ServerColour(serverMeshes?.GetValueOrDefault(label))
+                    ?? (fromServer ? ServerTissues.ColourOf(name) : LabelPalette.ColourFor(label, name)),
+                meshOf: fromServer
+                    ? label => texturedMeshes?.GetValueOrDefault(label) ?? serverMeshes?.GetValueOrDefault(label)
+                    : null);
+            if (texturedMeshes is null) return structures;
+            // The textured 3D view reads every surface's vertex colours as light and tissue: a surface built here gets
+            // its tissue's, or its list colour would be read as another tissue (a lobe drawn as "other").
+            return structures.Select(s => s.Mesh is { Colours: null } mesh && !texturedMeshes.ContainsKey(s.Label)
+                ? s with { Mesh = ServerTissues.WithTissue(mesh, s.Name) }
+                : s).ToList();
         }
 
         if (serverMesh is not null)

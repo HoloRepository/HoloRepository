@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Navigation;
 using HoloRepository.Core.Imaging;
+using HoloRepository.Core.Segmentation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 
@@ -85,6 +86,8 @@ public sealed partial class StudiesPage : Page
         picker.FileTypeFilter.Add("*");
         picker.FileTypeFilter.Add(".dcm");
         picker.FileTypeFilter.Add(".zip");
+        picker.FileTypeFilter.Add(".nii");
+        picker.FileTypeFilter.Add(".gz");
         var files = await picker.PickMultipleFilesAsync();
         if (files is null || files.Count == 0) return;
         await OpenPathsAsync(files.Select(f => f.Path).ToList(), files.Count == 1 ? files[0].Name : $"{files.Count} files");
@@ -113,7 +116,10 @@ public sealed partial class StudiesPage : Page
     // refused (drag and drop, the command line and the buttons alike), so two scans never race or show two dialogs.
     private bool _opening;
 
-    /// <summary>Scans files, folders or ZIP archives; asks which series to open when there is more than one.</summary>
+    /// <summary>
+    /// Opens NIfTI scans directly, and scans files, folders or ZIP archives for DICOM, asking which series to open when
+    /// there is more than one.
+    /// </summary>
     private async Task OpenPathsAsync(IReadOnlyList<string> paths, string name)
     {
         if (_opening)
@@ -135,6 +141,22 @@ public sealed partial class StudiesPage : Page
 
     private async Task OpenPathsCoreAsync(IReadOnlyList<string> paths, string name)
     {
+        var niftis = paths.Where(p => NiftiImage.IsNiftiPath(p) && File.Exists(p)).ToList();
+        foreach (string nifti in niftis)
+        {
+            await RunBusyAsync($"Opening {Path.GetFileName(nifti)}…", async () =>
+            {
+                var info = await _services.Daemon.LoadNiftiAsync(nifti);
+                Select(info);
+                string detail = _services.ShowTechnicalDetails
+                    ? $"{info.Metadata.SeriesDescription} · {info.Dimensions} · {info.SpacingText}."
+                    : $"{info.Metadata.SeriesDescription} · NIfTI · {info.Depth} images.";
+                ShowStatus(InfoBarSeverity.Success, "Scan opened", detail);
+            });
+        }
+        paths = paths.Except(niftis).ToList();
+        if (paths.Count == 0) return;
+
         DicomScanResult? scan = null;
         await RunBusyAsync($"Looking for scans in {name}…", async () =>
         {

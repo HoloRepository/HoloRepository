@@ -3,8 +3,7 @@ namespace HoloRepository.App.Services;
 /// <summary>
 /// Local folder served to the embedded NiiVue viewer as https://holo.niivue/. It holds the bundled NiiVue
 /// files and the scene folders (the exported scan, labels and meshes), so everything loads from a single local
-/// origin and no data leaves the computer. Each viewer window owns its scene folders: it deletes its previous
-/// scene once a new one is shown, and never touches another window's scene.
+/// origin and no data leaves the computer. The viewer deletes its previous scene folder once a new one is shown.
 /// </summary>
 public static class NiiVueHost
 {
@@ -46,7 +45,7 @@ public static class NiiVueHost
 
     /// <summary>
     /// Copies the bundled NiiVue page, scripts and tissue textures next to the scene folders, once per run, and only
-    /// files that changed, so a page another window is already showing is not rewritten under it.
+    /// files that changed, so a page already open is not rewritten under it.
     /// </summary>
     public static void PrepareAssets()
     {
@@ -87,7 +86,7 @@ public static class NiiVueHost
         }
     }
 
-    /// <summary>Deletes a scene folder made by <see cref="NewScene"/> once its window no longer shows it.</summary>
+    /// <summary>Deletes a scene folder made by <see cref="NewScene"/> once the viewer no longer shows it.</summary>
     public static void ReleaseScene(string? folder)
     {
         if (folder is null) return;

@@ -10,10 +10,10 @@ Prototype of the **HoloRepository 2027** Windows client: a native WinUI 3 applic
 
 | Area | In the app | Brief |
 |---|---|---|
-| Native Windows client | WinUI 3 (Windows App SDK 1.7), Mica, dark "reading room" and light themes, pop-out viewer windows, full-screen viewports, MSIX packaging | FR-01 |
-| Study ingestion | Opens DICOM from folders (including DICOMDIR layouts), individual files, `.zip` archives, drag and drop, or the command line. See [DICOM support](#dicom-support). Also includes a synthetic chest CT, and NIfTI images can be read and re-oriented | FR-03 |
+| Native Windows client | WinUI 3 (Windows App SDK 1.7), Mica, dark "reading room" and light themes, full-screen viewports, MSIX packaging | FR-01 |
+| Study ingestion | Opens DICOM from folders (including DICOMDIR layouts), individual files, `.zip` archives, drag and drop, or the command line. See [DICOM support](#dicom-support). Also opens NIfTI scans (`.nii`, `.nii.gz`), re-oriented for viewing, and includes a synthetic chest CT | FR-03 |
 | Viewing | Axial / coronal / sagittal MPR and a 3D view rendered on the GPU by the bundled [NiiVue](https://github.com/niivue/niivue) viewer (organ surfaces, shown and hidden one by one), with CPU volume compositing and MIP as alternatives. Any of the four views can be made full screen | FR-02, FR-04 |
-| Finding organs | *Find organs* sends the scan to the HoloRepository server with the `nv-segment-ct` model and any optional add-ons (kidney cysts, liver vessels), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes and show/hide. While the server works, a progress bar shows how far along the scan is, the time left and the scans ahead of it, from the server's estimate. An offline demo is used until you connect to the server | FR-10 |
+| Finding organs | *Find organs* sends the scan to the HoloRepository server with the `nv-segment-ct` model and any optional add-ons (kidney cysts, liver vessels), then shows the returned segmentation as colour on every slice and as 3D surfaces, with per-structure volumes. The organ list is grouped by body region (Ribcage, Spine, Lungs and airways, …): a group's checkbox shows or hides all of it, and expanding it shows or hides single organs. In 3D, hovering over an organ shows its name. While the server works, a progress bar shows how far along the scan is, the time left and the scans ahead of it, from the server's estimate. An offline demo is used until you connect to the server | FR-10 |
 | Compute daemon | All imaging work goes through `IComputeDaemonClient`. The prototype runs it in-process, detects CUDA / Intel GPU / ARM64 hardware, and renders on the CPU | FR-03, FR-04, FR-08 |
 
 The interface is written for clinicians. Engineering details (compute status, server address, HU and window readouts) are hidden until **Settings › Advanced › Show technical details** is turned on.
@@ -39,14 +39,15 @@ Not yet implemented: GPU kernels (CUDA, OpenVINO/oneAPI), translations, and the 
 
 The client talks to the HoloRepository FastAPI server in [`src/server`](../../server) (developed on the `server-init` branch) using its API contract v0.1.0:
 
-1. **Settings › HoloRepository server › Connect**: checks that a HoloRepository server answers at the configured address (`GET /openapi.json`). The server has no accounts, so there is nothing to sign in to.
-2. **Viewer › Find organs**: the series is zipped as DICOM (the original folder when there is one) and uploaded with the model and any ticked add-ons, one `addons` field each (`POST /new-job`). A file the server can't read (400) or a scan too large for it (413) is reported in plain words.
-3. The app polls `GET /job-status` until the job is `done`, filling the progress bar from the job's `eta_seconds` (the time waited against the time left; it never goes back when the estimate grows) and showing `queue_position` while the scan waits behind others. It then finds the new record with `GET /records`, and downloads its `nifti_segmented` file and the `coloured` `mz3` mesh (`GET /files/{id}`). Organ names come from the server's label table, bundled in the app as `ServerLabels.json`. The server's mesh holds every organ in one file; the app splits it back into one surface per organ (`ServerMeshSplitter`), so organs can be shown and hidden one by one without meshing the scan again on this computer.
+1. **Server › HoloRepository server › Connect**: checks that a HoloRepository server answers at the configured address (`GET /openapi.json`). The server has no accounts, so there is nothing to sign in to.
+2. **Viewer › Find organs**: a NIfTI scan is sent as its own file (`file_type` `nifti`); any other series is zipped as DICOM (the original files when there are some). It is uploaded with the model and any ticked add-ons, one `addons` field each (`POST /new-job`). A file the server can't read (400) or a scan too large for it (413) is reported in plain words.
+3. The app polls `GET /job-status` until the job is `done`, filling the progress bar from the job's `eta_seconds` (the time waited against the time left; it never goes back when the estimate grows) and showing `queue_position` while the scan waits behind others. It then finds the new record with `GET /records`, and downloads its `nifti_segmented` file and the `coloured` `mz3` mesh (`GET /files/{id}`). Organ names come from the server's label table, bundled in the app as `ServerLabels.json`. The server's mesh holds every organ in one file; the app splits it back into one surface per organ (`ServerMeshSplitter`), using the server's table of which part is which organ (`GET /viewer/mesh-parts/{job_id}`, the route the server's own viewer reads) when the server has one, and matching the pieces to the label map otherwise, so organs can be shown and hidden one by one without meshing the scan again on this computer. An organ it cannot match to a piece of that mesh is meshed here from the label map, in the server's look for its tissue (`ServerTissues`), so it matches the rest in the textured 3D view.
 4. The label map is resampled onto the open series through patient coordinates, and the `.mz3` mesh is converted from RAS (NiiVue convention) into the series' space.
+5. The **Server** page lists the server's records that hold a scan (`GET /records`, files of type `nifti`). Opening one downloads the scan and its results (`GET /files/{id}`) and shows them in the Viewer, without running the model again.
 
-The server address is under **Settings › Advanced** (default `http://127.0.0.1:8000/`). Until you connect, *Find organs* uses an offline demo based on simple CT thresholds. It is clearly labelled as a demo and is not a trained model.
+The server address is on the **Server** page, shown with **Settings › Advanced › Show technical details** (default `http://127.0.0.1:8000/`). Until you connect, *Find organs* uses an offline demo based on simple CT thresholds. It is clearly labelled as a demo and is not a trained model.
 
-**Server on this computer:** choose the server under **Settings › Server on this computer › Server folder**: the app finds HoloRepository server folders under your user folders and selects the first one when none is set, and **Browse…** picks one elsewhere (a checkout's root works too). The folder is (`src/server` in a HoloRepository checkout, set up once with `uv sync`, plus `--extra cuda` or `--extra xpu` for a GPU). **Settings › Start server** then starts it in the background (no terminal or window) and connects to it; **Stop server** stops it, and so does closing the app. It is never started automatically. It runs `uv run --no-sync fastapi run src/holo/main.py`, so the installed packages (including a GPU build of PyTorch) are used as they are; the server's console output goes to `%LOCALAPPDATA%\HoloRepository\logs\server-console.log`. A server started some other way is used and left running.
+**Server on this computer:** choose the server under **Server › Server on this computer › Server folder**: the app finds HoloRepository server folders under your user folders and selects the first one when none is set, and **Browse…** picks one elsewhere (a checkout's root works too). The folder is (`src/server` in a HoloRepository checkout, set up once with `uv sync`, plus `--extra cuda` or `--extra xpu` for a GPU). **Start server** then starts it in the background (no terminal or window) and connects to it; **Stop server** stops it, and so does closing the app. It is never started automatically. It runs `uv run --no-sync fastapi run src/holo/main.py`, so the installed packages (including a GPU build of PyTorch) are used as they are; the server's console output goes to `%LOCALAPPDATA%\HoloRepository\logs\server-console.log`. A server started some other way is used and left running.
 
 ## Getting started
 
@@ -75,9 +76,10 @@ Day-to-day builds run **unpackaged**, so no certificate or Developer Mode is nee
 dotnet test tests/HoloRepository.Core.Tests --collect:"XPlat Code Coverage"
 ```
 
-The core library has 146 unit tests, with over 90% line coverage. They cover:
+The core library has 200 unit tests, with over 90% line coverage. They cover:
 
-- DICOM reading (compressed syntaxes, Enhanced multi-frame, ZIP archives, scouts), NIfTI reading, MPR geometry and rendering
+- DICOM reading (compressed syntaxes, Enhanced multi-frame, ZIP archives, scouts), NIfTI reading and opening, MPR geometry and rendering
+- grouping the server's structures for the organ list
 - MZ3 meshes and surface extraction
 - the server API client, run against an in-memory fake of the contract, and the job progress estimate
 
@@ -105,9 +107,9 @@ Pushes and pull requests that touch `src/clients/windows/` run the [Windows clie
 
 ## Trying it out
 
-1. **Studies**: choose *Open sample chest CT*, *Open scan folder…* or *Open DICOM files…* (which also accepts `.zip` archives), or drag a scan onto the page. If several series are found, pick the one to open.
-2. **Viewer**: use the mouse wheel to change slice and right-drag for brightness and contrast. Drag the 3D view to rotate it. Use the corner button on any view (or double-click the 3D view) for full screen, and press Esc to return. *New window* opens a second viewer.
-3. **Find organs**: optionally tick extra detail (kidney cysts, liver vessels; server only), then *Start*. With the server, a progress bar shows how far along the scan is and the time left. Structures appear in colour on the slices and in 3D, and the side panel lists each one with its volume and a show/hide checkbox.
+1. **Studies**: choose *Open sample chest CT*, *Open scan folder…* or *Open scan files…* (DICOM files, `.zip` archives, or a NIfTI `.nii` / `.nii.gz` file), or drag a scan onto the page. If several series are found, pick the one to open. On the **Server** page, connect to the server (or start one on this computer). The *Scans* list shows the scans already on it, newest first; click one to open it in the Viewer with the organs found on it. Renaming and deleting scans waits for the server's API to support them.
+2. **Viewer**: use the mouse wheel to change slice and right-drag for brightness and contrast. Drag the 3D view to rotate it. Use the corner button on any view (or double-click the 3D view) for full screen, and press Esc to return.
+3. **Find organs**: optionally tick extra detail (kidney cysts, liver vessels; server only), then *Start*. With the server, a progress bar shows how far along the scan is and the time left. Structures appear in colour on the slices and in 3D, and the side panel lists them in body groups. Untick a group (for example *Ribcage*) to hide all of it, or expand it to show and hide single organs; each shows its volume. Hover over an organ in 3D to see its name.
 
 ![3D view in full screen](docs/images/fullscreen-3d.png)
 

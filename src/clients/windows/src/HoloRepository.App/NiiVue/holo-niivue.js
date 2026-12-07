@@ -223,6 +223,7 @@ void main() {
     let scene = null;
     let labelColours = null;
     let meshLabels = new Map(); // mesh name → label id
+    let meshNames = new Map(); // mesh name → organ name
     let hidden = new Set();
     let mode = '3d'; // '3d' (organ surfaces) or 'slices' (scan with labels)
     let labelOpacity = 0.5;
@@ -236,6 +237,137 @@ void main() {
       const name = id && labelColours ? labelColours.labels[id] : '';
       hover.textContent = `${data.string}${id ? ` · ${name || `label ${id}`}` : ''}`;
     };
+
+    // ---- The organ under the cursor in 3D (as the server's viewer: an off-screen 1×1 pick) ----
+    // Each organ is its own mesh here, so every visible mesh is drawn into a 1×1 framebuffer at the cursor with its
+    // slot number as the colour; the depth test leaves the nearest one. NiiVue's mesh VAO has the position at
+    // attribute 0, and calculateMvpMatrix gives the camera NiiVue draws with.
+    const createMeshPicker = (gl) => {
+      const program = gl.createProgram();
+      const sources = [
+        [gl.VERTEX_SHADER, `#version 300 es
+          layout(location = 0) in vec3 position;
+          uniform mat4 mvp;
+          void main() { gl_Position = mvp * vec4(position, 1.0); }`],
+        [gl.FRAGMENT_SHADER, `#version 300 es
+          uniform highp uint slot;
+          out highp uvec4 hit;
+          void main() { hit = uvec4(slot, 0u, 0u, 0u); }`]
+      ];
+      for (const [type, source] of sources) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+        gl.deleteShader(shader);
+      }
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        console.warn('Mesh picking shader could not link:', gl.getProgramInfoLog(program));
+        gl.deleteProgram(program);
+        return null;
+      }
+      const framebuffer = gl.createFramebuffer();
+      const previousDraw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      const previousBuffer = gl.getParameter(gl.RENDERBUFFER_BINDING);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, framebuffer);
+      const buffers = [[gl.COLOR_ATTACHMENT0, gl.R32UI], [gl.DEPTH_ATTACHMENT, gl.DEPTH_COMPONENT24]].map(([attachment, format]) => {
+        const buffer = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, buffer);
+        gl.renderbufferStorage(gl.RENDERBUFFER, format, 1, 1);
+        gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER, attachment, gl.RENDERBUFFER, buffer);
+        return buffer;
+      });
+      const complete = gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, previousDraw);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, previousBuffer);
+      if (!complete) {
+        buffers.forEach((buffer) => gl.deleteRenderbuffer(buffer));
+        gl.deleteFramebuffer(framebuffer);
+        gl.deleteProgram(program);
+        return null;
+      }
+      return { program, framebuffer, mvp: gl.getUniformLocation(program, 'mvp'), slot: gl.getUniformLocation(program, 'slot') };
+    };
+    const meshPicker = createMeshPicker(nv.gl);
+    const pickPixel = new Uint32Array(4);
+
+    // The visible mesh drawn at canvas pixel (x, y) (y up), or null.
+    const pickMesh = (meshes, x, y) => {
+      const gl = nv.gl;
+      const { width, height } = gl.canvas;
+      const [mvp] = nv.calculateMvpMatrix(null, [0, 0, width, height], nv.scene.renderAzimuth, nv.scene.renderElevation);
+      const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+      const viewport = gl.getParameter(gl.VIEWPORT);
+      const program = gl.getParameter(gl.CURRENT_PROGRAM);
+      const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const depthFunc = gl.getParameter(gl.DEPTH_FUNC);
+      const depthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
+      const capabilities = [gl.BLEND, gl.SCISSOR_TEST, gl.DEPTH_TEST, gl.CULL_FACE];
+      const enabled = capabilities.map((capability) => gl.isEnabled(capability));
+
+      // Shift the viewport so the cursor's pixel lands on the 1×1 framebuffer; nothing is drawn on screen.
+      gl.bindFramebuffer(gl.FRAMEBUFFER, meshPicker.framebuffer);
+      gl.viewport(-x, -y, width, height);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE); // organ surfaces are seen from inside too when the view cuts into them
+      gl.depthMask(true);
+      gl.depthFunc(gl.LEQUAL);
+      gl.clearBufferuiv(gl.COLOR, 0, new Uint32Array(4));
+      gl.clearBufferfv(gl.DEPTH, 0, [1]);
+      gl.useProgram(meshPicker.program);
+      gl.uniformMatrix4fv(meshPicker.mvp, false, mvp);
+      meshes.forEach((mesh, i) => {
+        gl.uniform1ui(meshPicker.slot, i + 1);
+        gl.bindVertexArray(mesh.vao);
+        gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+      });
+      gl.readPixels(0, 0, 1, 1, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pickPixel);
+
+      gl.bindVertexArray(vao);
+      gl.useProgram(program);
+      gl.depthFunc(depthFunc);
+      gl.depthMask(depthMask);
+      capabilities.forEach((capability, i) => (enabled[i] ? gl.enable(capability) : gl.disable(capability)));
+      gl.viewport(...viewport);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, draw);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, read);
+      return pickPixel[0] ? meshes[pickPixel[0] - 1] : null;
+    };
+
+    const canvas = document.getElementById('gl');
+    const meshHover = document.getElementById('meshHover');
+    let hoverFrame = 0;
+    let pointer = null;
+    const clearMeshHover = () => {
+      cancelAnimationFrame(hoverFrame);
+      hoverFrame = 0;
+      meshHover.hidden = true;
+    };
+    canvas.addEventListener('pointerleave', clearMeshHover);
+    canvas.addEventListener('pointerdown', clearMeshHover);
+    canvas.addEventListener('wheel', clearMeshHover, { passive: true });
+    canvas.addEventListener('pointermove', (event) => {
+      if (mode !== '3d' || event.pointerType === 'touch' || event.buttons) return;
+      pointer = event;
+      if (hoverFrame) return;
+      hoverFrame = requestAnimationFrame(() => {
+        hoverFrame = 0;
+        const meshes = nv.meshes.filter((m) => m.visible && m.opacity > 0 && m.indexCount >= 3);
+        if (!meshPicker || meshes.length === 0) { meshHover.hidden = true; return; }
+        const { left, top, width, height } = canvas.getBoundingClientRect();
+        const x = Math.floor((pointer.clientX - left) * nv.gl.canvas.width / width);
+        const y = nv.gl.canvas.height - 1 - Math.floor((pointer.clientY - top) * nv.gl.canvas.height / height);
+        const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
+        const mesh = inside ? pickMesh(meshes, x, y) : null;
+        const name = mesh ? meshNames.get(mesh.name) : '';
+        meshHover.hidden = !name;
+        if (name) meshHover.textContent = name;
+      });
+    });
 
     const setScanWindow = (min, max) => {
       if (nv.volumes.length === 0) return;
@@ -276,6 +408,7 @@ void main() {
       if (nv.volumes.length > 0) nv.updateGLVolume();
       nv.setSliceType(slices ? nv.sliceTypeMultiplanar : nv.sliceTypeRender);
       if (!slices) hover.textContent = '';
+      else clearMeshHover();
       nv.drawScene();
     };
 
@@ -289,6 +422,8 @@ void main() {
           while (nv.volumes.length > 0) nv.removeVolume(nv.volumes[0]);
           scene = newScene;
           meshLabels = new Map(scene.meshes.map((m) => [m.url, m.label]));
+          meshNames = new Map(scene.meshes.map((m) => [m.url, m.name]));
+          clearMeshHover();
           if (scene.meshes.length > 0) {
             await nv.loadMeshes(scene.meshes.map((m) => ({
               // NiiVue infers the file format from the name, so use the file name (e.g. mesh-1.mz3).
@@ -315,6 +450,7 @@ void main() {
       // Shows every organ except these label ids, as surfaces and on the slices.
       setHidden(labels) {
         hidden = new Set(labels);
+        clearMeshHover();
         applyView();
       },
       // '3d' (organ surfaces) or 'slices' (the scan with the organ labels).

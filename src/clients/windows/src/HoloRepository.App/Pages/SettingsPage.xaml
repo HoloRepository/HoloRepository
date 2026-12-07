@@ -9,37 +9,6 @@
             <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
 
             <Border Style="{StaticResource CardStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="HoloRepository server" Style="{StaticResource SectionHeaderStyle}" />
-                    <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               Text="Connect to your hospital's HoloRepository server to find organs with its models. Until you connect, an offline demo is used." />
-                    <InfoBar x:Name="ServerStatus" IsOpen="True" IsClosable="False" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="ConnectButton" Content="Connect" Style="{StaticResource AccentButtonStyle}" Click="Connect_Click" />
-                        <Button x:Name="DisconnectButton" Content="Use the offline demo" Click="Disconnect_Click" Visibility="Collapsed" />
-                        <ProgressRing x:Name="ServerProgress" IsActive="False" Width="20" Height="20" />
-                    </StackPanel>
-
-                    <!-- The server on this computer: started and stopped here, never automatically. -->
-                    <MenuFlyoutSeparator />
-                    <TextBlock Text="Server on this computer" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                    <!-- Server folders found on this computer, plus Browse… for one elsewhere. -->
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <ComboBox x:Name="ServerFolderBox" Header="Server folder" PlaceholderText="Looking for the server on this computer…"
-                                  MinWidth="420" MaxWidth="620" SelectionChanged="ServerFolder_SelectionChanged" />
-                        <ProgressRing x:Name="ServerSearchProgress" IsActive="False" Width="20" Height="20" VerticalAlignment="Bottom" Margin="0,0,0,6" />
-                    </StackPanel>
-                    <TextBlock x:Name="ServerFolderNote" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
-                    <TextBlock x:Name="LocalServerText" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="StartServerButton" Content="Start server" Click="StartServer_Click" />
-                        <Button x:Name="StopServerButton" Content="Stop server" Click="StopServer_Click" />
-                        <ProgressRing x:Name="LocalServerProgress" IsActive="False" Width="20" Height="20" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource CardStyle}">
                 <StackPanel Spacing="8">
                     <TextBlock Text="Appearance" Style="{StaticResource SectionHeaderStyle}" />
                     <RadioButtons x:Name="ThemeButtons" Header="Theme" SelectionChanged="Theme_SelectionChanged">
@@ -59,8 +28,6 @@
                                Text="For developers and IT staff. Shows connection settings, compute status and diagnostic readouts." />
 
                     <StackPanel x:Name="TechnicalPanel" Spacing="12" Visibility="Collapsed">
-                        <TextBox x:Name="ServerBox" Header="HoloRepository server address" PlaceholderText="http://127.0.0.1:8000/" MinWidth="320" MaxWidth="420"
-                                 HorizontalAlignment="Left" LostFocus="Server_LostFocus" />
                         <ComboBox x:Name="BackendBox" Header="Preferred acceleration backend" MinWidth="260" SelectionChanged="Backend_SelectionChanged" />
                         <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                                    Text="The prototype always renders on the CPU. The preference is passed to the daemon so a GPU/NPU backend can be selected once implemented." />

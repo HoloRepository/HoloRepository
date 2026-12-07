@@ -1,7 +1,7 @@
 namespace HoloRepository.Core.Segmentation;
 
 /// <summary>
-/// Rules for the HoloRepository server address typed under Settings: how it is read, where scans may be sent, and
+/// Rules for the HoloRepository server address typed on the Server page: how it is read, where scans may be sent, and
 /// when the app may start the server itself.
 /// </summary>
 public static class ServerAddress

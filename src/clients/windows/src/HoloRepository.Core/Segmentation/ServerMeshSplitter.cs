@@ -49,6 +49,41 @@ public static class ServerMeshSplitter
         return byLabel.ToDictionary(kv => kv.Key, kv => Build(mesh, kv.Value));
     }
 
+    /// <summary>
+    /// One mesh per label from the server's own table of where each label's surface sits (<see cref="ApiMeshPart"/>),
+    /// so nothing is guessed. Null when the table does not fit the mesh (another job's table, or a mesh whose faces
+    /// cross from one label's vertices into another's): then <see cref="SplitByLabel"/> is used instead.
+    /// </summary>
+    public static Dictionary<byte, SurfaceMesh>? SplitByParts(SurfaceMesh mesh, IReadOnlyList<ApiMeshPart> parts)
+    {
+        if (parts.Count == 0) return null;
+        long vertices = 0, faces = 0;
+        var byLabel = new Dictionary<byte, List<Block>>();
+        foreach (var part in parts)
+        {
+            if (part.Label is < 1 or > 255 || part.VertexCount <= 0 || part.FaceCount <= 0 || part.FirstVertex < 0 || part.FirstFace < 0
+                || (long)part.FirstVertex + part.VertexCount > mesh.VertexCount || (long)part.FirstFace + part.FaceCount > mesh.TriangleCount)
+                return null;
+            vertices += part.VertexCount;
+            faces += part.FaceCount;
+            var block = new Block(part.FirstVertex, part.FirstVertex + part.VertexCount - 1);
+            for (int t = part.FirstFace; t < part.FirstFace + part.FaceCount; t++)
+            {
+                for (int k = 0; k < 3; k++)
+                {
+                    int v = mesh.Indices[t * 3 + k];
+                    if (v < block.First || v > block.Last) return null;
+                }
+                block.Triangles.Add(t);
+            }
+            byte label = (byte)part.Label;
+            if (!byLabel.TryGetValue(label, out var list)) byLabel[label] = list = new List<Block>();
+            list.Add(block);
+        }
+        if (vertices != mesh.VertexCount || faces != mesh.TriangleCount) return null;
+        return byLabel.ToDictionary(kv => kv.Key, kv => Build(mesh, kv.Value));
+    }
+
     /// <summary>A run of vertices [First, Last] and the triangles that use them.</summary>
     internal sealed record Block(int First, int Last)
     {
