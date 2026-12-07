@@ -15,7 +15,7 @@ Prototype of the **HoloRepository 2027** Windows client: a native WinUI 3 applic
 | Viewing | Axial / coronal / sagittal MPR and a 3D view rendered on the GPU by the bundled [NiiVue](https://github.com/niivue/niivue) viewer (organ surfaces, shown and hidden one by one), with CPU volume compositing and MIP as alternatives. Any of the four views can be made full screen | FR-02, FR-04 |
 | Finding organs | *Find organs* sends the scan to the HoloRepository server with the `nv-segment-ct` model and any optional add-ons (kidney cysts, liver vessels), then shows the returned segmentation as colour on every slice and as 3D surfaces. While the server works, a progress bar shows how far along the scan is, the time left and the scans ahead of it, from the server's estimate. An offline demo is used until you connect to the server | FR-10 |
 | Organ list | Grouped by body region (Ribcage, Spine, Lungs and airways, …), with each organ's volume as the server measured it. A group's checkbox shows or hides all of it; expand it for single organs. Each organ and each group has an opacity slider for 3D (a group reads *Mixed* once its organs differ). In 3D, hovering over an organ shows its name and clicking it finds it in the list | FR-10 |
-| Server page | The scans already on the server, opened in the Viewer with their organs without running the model again, plus the connection and a *Start server* / *Stop server* for a server on this computer | FR-10 |
+| Server page | The scans already on the server, opened in the Viewer with their organs without running the model again, renamed or deleted from their ⋯ menu, plus the connection and a *Start server* / *Stop server* for a server on this computer | FR-10 |
 | Compute daemon | All imaging work goes through `IComputeDaemonClient`. The prototype runs it in-process, detects CUDA / Intel GPU / ARM64 hardware, and renders on the CPU | FR-03, FR-04, FR-08 |
 
 The interface is written for clinicians. Engineering details (compute status, server address, HU and window readouts) are hidden until **Settings › Advanced › Show technical details** is turned on.
@@ -49,7 +49,7 @@ The client talks to the HoloRepository FastAPI server in [`src/server`](../../se
    - `mz3` meshes, `coloured` and `textured`: the organ surfaces in 3D. The server puts every organ in one file; the app splits it back into one surface per organ (`ServerMeshSplitter`), so organs can be shown and hidden one by one without meshing the scan again here. It uses the server's table of which part is which organ (`GET /viewer/mesh-parts/{job_id}`, the route the server's own viewer reads) when the server has one, and matches the pieces to the label map otherwise. An organ it cannot match is meshed here, in the server's look for its tissue (`ServerTissues`).
    - `label_table`: the server's name, parent and volume in mL for each structure. The organ list shows these volumes; each volume's tooltip says whether it came from the server or was counted here. Older servers don't send this file: names then come from the copy bundled as `ServerLabels.json`, and volumes are counted on the label map.
 5. The label map is resampled onto the open series through patient coordinates, and the `.mz3` mesh is converted from RAS (NiiVue convention) into the series' space.
-6. The **Server** page lists the server's records that hold a scan (`GET /records`, files of type `nifti`). Opening one downloads the scan and its results (`GET /files/{id}`) and shows them in the Viewer, without running the model again. Renaming and deleting scans wait for the API to support them (issue #44).
+6. The **Server** page lists the server's records that hold a scan (`GET /records`, files of type `nifti`). Opening one downloads the scan and its results (`GET /files/{id}`) and shows them in the Viewer, without running the model again. A scan's ⋯ menu renames it (`PATCH /records/{id}`, 1 to 100 characters; the list shows the name in place of "Scan 77e7605e") or deletes it with everything found on it, after asking (`DELETE /records/{id}`). Both change the server for everyone who uses it. The server refuses to delete a scan while its job is running or a file of it is open (409), and the app says to try again; a server from before these routes answers 405, and the app says it needs updating.
 
 ![Server page with the scans on the server](docs/images/server.png)
 
@@ -84,12 +84,12 @@ Day-to-day builds run **unpackaged**, so no certificate or Developer Mode is nee
 dotnet test tests/HoloRepository.Core.Tests --collect:"XPlat Code Coverage"
 ```
 
-The core library has 203 unit tests, with over 90% line coverage. They cover:
+The core library has 207 unit tests, with over 90% line coverage. They cover:
 
 - DICOM reading (compressed syntaxes, Enhanced multi-frame, ZIP archives, scouts), NIfTI reading and opening, MPR geometry and rendering
 - grouping the server's structures for the organ list, and each structure's tissue look
 - MZ3 meshes, surface extraction, and splitting the server's mesh per organ (by its table of parts, or by the label map)
-- the server API client, run against an in-memory fake of the contract: uploads (DICOM and NIfTI), the job progress estimate, listing and opening the server's scans, the label table's names and volumes, and ignoring unknown file types
+- the server API client, run against an in-memory fake of the contract: uploads (DICOM and NIfTI), the job progress estimate, listing, opening, renaming and deleting the server's scans, the label table's names and volumes, and ignoring unknown file types
 
 CI fails if coverage drops below 80%.
 
@@ -116,7 +116,7 @@ Pushes and pull requests that touch `src/clients/windows/` run the [Windows clie
 ## Trying it out
 
 1. **Studies**: choose *Open sample chest CT*, *Open scan folder…* or *Open scan files…* (DICOM files, `.zip` archives, or a NIfTI `.nii` / `.nii.gz` file), or drag a scan onto the page. If several series are found, pick the one to open.
-2. **Server**: connect to the server, or start one on this computer. The *Scans* list shows the scans already on it, newest first; click one to open it in the Viewer with the organs found on it.
+2. **Server**: connect to the server, or start one on this computer. The *Scans* list shows the scans already on it, newest first; click one to open it in the Viewer with the organs found on it. Its ⋯ menu renames or deletes it on the server.
 3. **Viewer**: use the mouse wheel to change slice and right-drag for brightness and contrast. Drag the 3D view to rotate it. Use the corner button on any view (or double-click the 3D view) for full screen, and press Esc to return.
 4. **Find organs**: optionally tick extra detail (kidney cysts, liver vessels; server only), then *Start*. With the server, a progress bar shows how far along the scan is and the time left. Structures appear in colour on the slices and in 3D, and the side panel lists them in body groups. Untick a group (for example *Ribcage*) to hide all of it, or expand it to show and hide single organs; each shows its volume. Hover over an organ in 3D to see its name, click it to find it in the list, and use the sliders to make single organs or whole groups see-through.
 

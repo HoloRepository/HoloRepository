@@ -55,7 +55,7 @@ Pages never touch voxel data directly. They ask `IComputeDaemonClient` for slice
 4. Find the new record with `GET /records`.
 5. Download the `nifti_segmented` and `mz3` files.
 
-The Server page's *Scans* list is `GET /records` (the records holding a `nifti` scan). Opening one downloads that scan, then reads its labels and meshes the same way (`RemoteSegmentationService.OpenScanAsync`), so it opens with its organs without running the model again.
+The Server page's *Scans* list is `GET /records` (the records holding a `nifti` scan). Opening one downloads that scan, then reads its labels and meshes the same way (`RemoteSegmentationService.OpenScanAsync`), so it opens with its organs without running the model again. Its ⋯ menu renames the record (`PATCH /records/{id}`, shown as `Record.name`) or deletes it (`DELETE /records/{id}`), through `RemoteSegmentationService.RenameScanAsync` and `DeleteScanAsync`.
 
 The Viewer lists a result's structures in body groups from `StructureGroups`, which places each of the server's label names (the label table has no groups of its own). A group can be hidden at once or opened to hide single organs. Names and volumes come from the record's `label_table` file when the server lists one (`HoloRepositoryApiClient.GetLabelTableAsync`, applied in `RemoteSegmentationService.BuildStructures`); `GetRecordsAsync` drops file types it does not know. In 3D, the NiiVue page (`NiiVue/holo-niivue.js`) picks the organ under the cursor with an off-screen 1×1 draw, shows its name on hover and posts `select:<label>` on a click, which the viewer turns into a highlighted, scrolled-to row; per-organ opacity goes the other way with `holo.setOrganOpacity`.
 

@@ -42,7 +42,8 @@ public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null, int? Q
 /// <summary>A file in a record. <see cref="MeshStyle"/> is set for mz3 files only.</summary>
 public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle? MeshStyle = null);
 
-public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files);
+/// <summary>A record on the server: one upload's files. <see cref="Name"/> is set once someone renames it, else null.</summary>
+public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files, string? Name = null);
 
 /// <summary>
 /// One structure in a job's label table (file type <c>label_table</c>): its name, the label id of the organ it is
@@ -179,10 +180,40 @@ public sealed class HoloRepositoryApiClient : IDisposable
     {
         using var response = await SendAsync(HttpMethod.Get, "records", null, cancellationToken).ConfigureAwait(false);
         var records = await ReadAsync<List<WireRecord>>(response, cancellationToken).ConfigureAwait(false);
-        return records.Select(r => new ApiRecord(r.Id, r.Files.Select(ReadFile).OfType<ApiFileRecord>().ToList())).ToList();
+        return records.Select(r => new ApiRecord(r.Id, r.Files.Select(ReadFile).OfType<ApiFileRecord>().ToList(),
+            string.IsNullOrWhiteSpace(r.Name) ? null : r.Name)).ToList();
     }
 
-    private sealed record WireRecord(string Id, List<JsonElement> Files);
+    private sealed record WireRecord(string Id, List<JsonElement> Files, string? Name = null);
+
+    /// <summary>The longest record name the server takes.</summary>
+    public const int MaxRecordName = 100;
+
+    /// <summary>
+    /// Renames a finished record (PATCH /records/{id}). The name is trimmed and must be 1 to <see cref="MaxRecordName"/>
+    /// characters; 404 when the record is gone.
+    /// </summary>
+    public async Task RenameRecordAsync(string id, string name, CancellationToken cancellationToken = default)
+    {
+        name = name.Trim();
+        if (name.Length is 0 or > MaxRecordName)
+            throw new ArgumentException($"A name must be 1 to {MaxRecordName} characters.", nameof(name));
+        using var content = JsonContent.Create(new { name }, options: Json);
+        using var response = await SendAsync(HttpMethod.Patch, $"records/{Uri.EscapeDataString(id)}", content, cancellationToken)
+            .ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deletes a record and all its files (DELETE /records/{id}). 409 while its job is queued or running or one of its
+    /// files is open; 404 when it is already gone.
+    /// </summary>
+    public async Task DeleteRecordAsync(string id, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Delete, $"records/{Uri.EscapeDataString(id)}", null, cancellationToken)
+            .ConfigureAwait(false);
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+    }
 
     private static ApiFileRecord? ReadFile(JsonElement file)
     {
@@ -252,6 +283,9 @@ public sealed class HoloRepositoryApiClient : IDisposable
     /// <summary>Turns FastAPI error bodies ({"detail": "..."} or validation lists) into a readable sentence.</summary>
     internal static string DescribeError(HttpStatusCode status, string body)
     {
+        // A server from before a route was added answers 405 ("Method Not Allowed") to it.
+        if (status == HttpStatusCode.MethodNotAllowed)
+            return "This HoloRepository server can't do that yet. It needs updating to a newer version.";
         try
         {
             // Any JSON can come back (a proxy's "Bad Gateway" string, an array, a non-string msg): read only what has
