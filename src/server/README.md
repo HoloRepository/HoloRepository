@@ -51,7 +51,7 @@ curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver ht
 | `abdominal_arteries` | celiac trunk, superior mesenteric artery, renal arteries | a kidney | TotalSegmentator licence |
 | `venous_sinuses` | the brain's venous sinuses | the brain | TotalSegmentator licence |
 
-Each vessel add-on keeps only its model's vessels (the lung model's airways, the neck model's bones and the heart model's chambers are left out: the base map has those). The viewer's **All vessels add-ons** box ticks every add-on but `kidney`.
+Each vessel add-on keeps only its model's vessels (the lung model's airways, the neck model's bones and the heart model's chambers are left out: the base map has those). In the viewer they are under **Vessel add-ons**, a dropdown: its box ticks every vessel add-on (all but `kidney`), and opening it picks single ones.
 
 The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and the four models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
 

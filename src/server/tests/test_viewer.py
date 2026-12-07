@@ -51,5 +51,5 @@ def test_viewer_offers_every_addon_and_groups_the_vessel_ones():
 
     boxes = re.findall(r'name="addons" value="([a-z_]+)"', VIEWER_HTML)
     assert sorted(boxes) == sorted(ADDONS)
-    vessel_list = VIEWER_HTML.split('<div id="vessel-addons">')[1].split("</div>")[0]
+    vessel_list = VIEWER_HTML.split('<div id="vessel-list">')[1].split("</div>")[0]
     assert re.findall(r'value="([a-z_]+)"', vessel_list) == list(VESSELS)  # what "All vessels" ticks

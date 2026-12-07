@@ -77,8 +77,14 @@ VIEWER_HTML = """<!doctype html>
   h1 { font-size: 16px; margin: 0; }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
   label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
-  #vessel-addons { margin-left: 22px; }
-  #vessel-addons label { margin: 4px 0; }
+  #vessel-addons { margin: 6px 0; }
+  #vessel-addons summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  #vessel-addons summary label { margin: 0; }
+  #vessel-addons summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
+  #vessel-addons[open] summary::after { content: "▾"; }
+  #vessel-count { color: var(--muted); font-size: 12px; }
+  #vessel-list { margin-left: 22px; }
+  #vessel-list label { margin: 4px 0; }
   .hint { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
   input[type=file] { width: 100%; color: var(--muted); }
   input[type=range] { flex: 1; }
@@ -152,8 +158,13 @@ VIEWER_HTML = """<!doctype html>
     <form id="upload">
       <input id="file" type="file" accept=".nii,.nii.gz,.zip" required>
       <label><input type="checkbox" name="addons" value="kidney"> Kidney cysts add-on</label>
-      <label><input id="all-vessels" type="checkbox"> All vessels add-ons</label>
-      <div id="vessel-addons">
+      <!-- A dropdown: the box ticks every vessel add-on; the rest of the line opens the list to pick some. -->
+      <details id="vessel-addons">
+        <summary>
+          <label><input id="all-vessels" type="checkbox" aria-label="All vessels add-ons"></label>
+          <span>Vessel add-ons</span> <span id="vessel-count">(none)</span>
+        </summary>
+        <div id="vessel-list">
         <label><input type="checkbox" name="addons" value="liver"> Liver vessels</label>
         <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
         <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
@@ -162,7 +173,8 @@ VIEWER_HTML = """<!doctype html>
         <label><input type="checkbox" name="addons" value="abdominal_arteries"> Abdominal arteries *</label>
         <label><input type="checkbox" name="addons" value="venous_sinuses"> Brain venous sinuses *</label>
         <p class="hint">* Needs a TotalSegmentator licence on the server.</p>
-      </div>
+        </div>
+      </details>
       <button id="run" type="submit">Segment</button>
     </form>
     <p id="status"></p>
@@ -1047,14 +1059,16 @@ async function poll(jobId) {
 }
 
 // "All vessels" ticks or clears every vessel add-on, and shows whether some, all or none are ticked.
-const vesselBoxes = [...document.querySelectorAll("#vessel-addons input[name=addons]")];
+const vesselBoxes = [...document.querySelectorAll("#vessel-list input[name=addons]")];
 function syncAllVessels() {
   const ticked = vesselBoxes.filter((box) => box.checked).length;
   $("all-vessels").checked = ticked === vesselBoxes.length;
   $("all-vessels").indeterminate = ticked > 0 && ticked < vesselBoxes.length;
+  $("vessel-count").textContent = ticked === vesselBoxes.length ? "(all)" : ticked ? `(${ticked} of ${vesselBoxes.length})` : "(none)";
 }
 $("all-vessels").onchange = () => {
   for (const box of vesselBoxes) box.checked = $("all-vessels").checked;
+  syncAllVessels();
 };
 for (const box of vesselBoxes) box.onchange = syncAllVessels;
 
