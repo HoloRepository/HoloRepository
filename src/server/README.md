@@ -22,7 +22,7 @@ Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.3 GB of
 uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
 ```
 
-Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). The Organs sidebar hides organs or fades them, one at a time or by group. Finished jobs from earlier runs are listed there too.
+Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). The Organs sidebar hides organs or fades them, one at a time or by group. While it is open, clicking an organ in 3D selects it there. Finished jobs from earlier runs are listed there too.
 
 The server answers requests straight away and loads the model in the background: the log says `Ready in … s` when it can run jobs (about 10 s on an M4; the first start also downloads 1.3 GB of model files). Uploads sent meanwhile wait in the queue. If loading fails (e.g. no internet for the first download), the jobs waiting fail with the reason and the next upload tries again.
 

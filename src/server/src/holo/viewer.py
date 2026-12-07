@@ -115,7 +115,8 @@ VIEWER_HTML = """<!doctype html>
   .organ-opacity input { min-width: 0; height: 14px; }
   .organ-opacity output { width: 36px; text-align: right; }
   .organ-group details > .organ-opacity { padding: 0 4px 6px; }
-  .organ-row:hover, .organ-row:focus-within { background: var(--line); }
+  .organ-row:hover, .organ-row:focus-within, .organ-row.selected { background: var(--line); }
+  .organ-row.selected { box-shadow: inset 3px 0 0 var(--accent); }
   .organ-row input, .organ-group-toggle input { margin: 0; accent-color: var(--accent); }
   .organ-swatch { width: 20px; height: 20px; border: 1px solid #ffffff30; border-radius: 4px;
     background-position: center; background-size: cover; }
@@ -383,6 +384,39 @@ function clearMeshHover() {
   meshHover.hidden = true;
 }
 
+// The organ shown under the pointer in the 3D view, or 0.
+function organAt({ clientX, clientY }) {
+  const mesh = nv.meshes[0];
+  if (!meshPicker || !mesh?.visible || mesh.opacity <= 0 || mesh.indexCount < 3) return 0;
+  const { left, top, width, height } = $("gl").getBoundingClientRect();
+  const x = Math.floor((clientX - left) * nv.gl.canvas.width / width);
+  const y = nv.gl.canvas.height - 1 - Math.floor((clientY - top) * nv.gl.canvas.height / height);
+  const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
+  const label = inside ? pickOrgan(mesh, x, y) : 0;
+  return hiddenLabels.has(label) || alphaOf(label) <= 0 ? 0 : label;
+}
+
+// Highlights the organ's row in the sidebar and scrolls to it; label 0 clears the highlight.
+function selectOrgan(label) {
+  const list = $("organ-list");
+  list.querySelector(".organ-row.selected")?.classList.remove("selected");
+  const row = list.querySelector(`.organ-row input[value="${label}"]`)?.closest(".organ-row");
+  if (!row) return;
+  row.classList.add("selected");
+  for (let group = row.closest("details"); group; group = group.parentElement.closest("details")) group.open = true;
+  row.scrollIntoView({ block: "center" });
+}
+
+// A press and release in the same place is a click; anything further is rotating the view.
+let press = null;
+$("gl").addEventListener("pointerdown", (event) => { press = event.button === 0 ? event : null; });
+$("gl").addEventListener("pointerup", (event) => {
+  const clicked = press && event.button === 0
+    && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) < 5;
+  press = null;
+  if (clicked && mode === "3d" && !$("organ-sidebar").hidden) selectOrgan(organAt(event));
+});
+
 $("gl").addEventListener("pointerleave", clearMeshHover);
 $("gl").addEventListener("pointerdown", clearMeshHover);
 $("gl").addEventListener("pointermove", (event) => {
@@ -391,18 +425,9 @@ $("gl").addEventListener("pointermove", (event) => {
   if (hoverFrame) return;
   hoverFrame = requestAnimationFrame(() => {
     hoverFrame = 0;
-    const mesh = nv.meshes[0];
-    if (!meshPicker || !mesh?.visible || mesh.opacity <= 0 || mesh.indexCount < 3) {
-      meshHover.hidden = true;
-      return;
-    }
-    const { left, top, width, height } = $("gl").getBoundingClientRect();
-    const x = Math.floor((pointer.clientX - left) * nv.gl.canvas.width / width);
-    const y = nv.gl.canvas.height - 1 - Math.floor((pointer.clientY - top) * nv.gl.canvas.height / height);
-    const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
-    const label = inside ? pickOrgan(mesh, x, y) : 0;
-    meshHover.hidden = !label || hiddenLabels.has(label) || alphaOf(label) <= 0;
-    if (!meshHover.hidden) meshHover.textContent = organName(label);
+    const label = organAt(pointer);
+    meshHover.hidden = !label;
+    if (label) meshHover.textContent = organName(label);
   });
 });
 
