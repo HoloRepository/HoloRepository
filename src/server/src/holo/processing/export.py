@@ -3,6 +3,7 @@
 import gzip
 import json
 import struct
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,8 @@ from holo.processing.texturing import LABELS, TISSUES, Tissue, VertexColours, co
 
 MZ3_MAGIC = 0x5A4D  # "MZ"
 MZ3_FACES, MZ3_VERTICES, MZ3_RGBA = 1, 2, 4  # header attribute bits
+GZIP_LEVEL = 1  # ~15x faster than the default 9 on these files, and no bigger: float vertices barely compress
+WORKERS = 8  # labels shaded and files written at once (numpy, scipy and zlib release the GIL)
 
 
 def combine(meshes: dict[int, trimesh.Trimesh]) -> tuple[trimesh.Trimesh, list[dict[str, int]]]:
@@ -39,14 +42,17 @@ def combine(meshes: dict[int, trimesh.Trimesh]) -> tuple[trimesh.Trimesh, list[d
     return trimesh.Trimesh(vertices=np.concatenate(vertices), faces=np.concatenate(faces), process=False), parts
 
 
-def write_mz3(mesh: trimesh.Trimesh, colours: VertexColours, path: Path) -> None:
-    """Write `mesh` with per-vertex RGBA colours as an MZ3 file."""
+def mz3_geometry(mesh: trimesh.Trimesh) -> bytes:
+    """The MZ3 header, faces and vertices of `mesh`: the part every style of it shares."""
     faces, vertices = np.asarray(mesh.faces), np.asarray(mesh.vertices)
     header = struct.pack("<HHIII", MZ3_MAGIC, MZ3_FACES | MZ3_VERTICES | MZ3_RGBA, len(faces), len(vertices), 0)
-    with gzip.open(path, "wb") as f:
-        f.write(header)
-        f.write(faces.astype("<i4").tobytes())
-        f.write(vertices.astype("<f4").tobytes())
+    return header + faces.astype("<i4").tobytes() + vertices.astype("<f4").tobytes()
+
+
+def write_mz3(geometry: bytes, colours: VertexColours, path: Path) -> None:
+    """Write `geometry` (from mz3_geometry) with per-vertex RGBA colours as an MZ3 file."""
+    with gzip.open(path, "wb", compresslevel=GZIP_LEVEL) as f:
+        f.write(geometry)
         f.write(np.ascontiguousarray(colours, dtype=np.uint8).tobytes())
 
 
@@ -62,20 +68,22 @@ def export_mesh_variants(
     if not meshes:
         return {}
     geometry, parts = combine(meshes)
-    looks = {i: TISSUES[LABELS.get(i, Tissue.other)] for i in meshes}
-    styles = {
-        MeshStyle.coloured: {i: colour_flat(mesh, looks[i].colour) for i, mesh in meshes.items()},
-        MeshStyle.textured: {
-            i: textured(
-                mesh, LABELS.get(i, Tissue.other), occlusion(mesh.vertices, mesh.vertex_normals) if occlusion else None
-            )
-            for i, mesh in meshes.items()
-        },
-    }
-    written = {}
-    for style, colours in styles.items():
-        path = out_dir / store.FILES[f"mesh-{style}"][0]
-        write_mz3(geometry, np.concatenate([colours[part["label"]] for part in parts]), path)
-        written[style] = path
+    packed = mz3_geometry(geometry)
+    paths = {style: out_dir / store.FILES[f"mesh-{style}"][0] for style in MeshStyle}
+    order = [part["label"] for part in parts]
+
+    def shade(label: int) -> VertexColours:
+        mesh, tissue = meshes[label], LABELS.get(label, Tissue.other)
+        return textured(mesh, tissue, occlusion(mesh.vertices, mesh.vertex_normals) if occlusion else None)
+
+    with ThreadPoolExecutor(WORKERS) as pool:
+        # the coloured file is written first, while the other threads shade the textured style
+        coloured = np.concatenate([colour_flat(meshes[i], TISSUES[LABELS.get(i, Tissue.other)].colour) for i in order])
+        writes = [pool.submit(write_mz3, packed, coloured, paths[MeshStyle.coloured])]
+        shaded = {i: pool.submit(shade, i) for i in order}
+        rgba = np.concatenate([shaded[i].result() for i in order])
+        writes.append(pool.submit(write_mz3, packed, rgba, paths[MeshStyle.textured]))
+        for write in writes:
+            write.result()
     (out_dir / store.MESH_PARTS).write_text(json.dumps(parts, indent=2), encoding="utf-8")
-    return written
+    return paths

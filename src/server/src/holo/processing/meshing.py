@@ -1,6 +1,8 @@
 """Label map → one smoothed surface mesh per label, in RAS millimetres."""
 
+import math
 from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import numpy.typing as npt
@@ -12,6 +14,7 @@ from skimage.measure import marching_cubes
 GRID_MM = 1.0  # each label is resampled to this isotropic grid before meshing
 MIN_SIGMA_MM = 1.5  # then blurred by this much, or 0.4 of the coarsest spacing: 2 mm rounds off 5 mm slices' ramps
 PAD = 4  # voxels around a label's crop: room for the blur to fall to 0
+WORKERS = 8  # labels meshed at once: scipy, scikit-image and numpy release the GIL for most of the work
 
 
 def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64]) -> trimesh.Trimesh | None:
@@ -64,17 +67,22 @@ def mesh_labels(
     Returns a mesh per non-zero label (or per label in `only`), keyed by label value, so each structure can
     get its own colour or texture. Labels with no voxels are left out.
     """
-    meshes: dict[int, trimesh.Trimesh] = {}
     # find_objects gives each label's bounding box, so each label is meshed on its own small crop
-    for index, box in enumerate(ndimage.find_objects(data.astype(np.int32))):
-        if box is None:
-            continue
-        label = index + 1
-        if only is not None and label not in only:
-            continue
+    boxes = {
+        index + 1: box
+        for index, box in enumerate(ndimage.find_objects(data.astype(np.int32)))
+        if box is not None and (only is None or index + 1 in only)
+    }
+
+    def crop(label: int) -> trimesh.Trimesh | None:
+        box = boxes[label]
         crop_affine = affine.copy()
         crop_affine[:3, 3] = apply_affine(affine, [axis.start for axis in box])  # the crop's first voxel
-        mesh = meshing(data[box] == label, crop_affine)
-        if mesh is not None:
-            meshes[label] = mesh
-    return meshes
+        return meshing(data[box] == label, crop_affine)
+
+    # largest crops first, so a big organ doesn't start last and leave the other threads idle
+    by_size = sorted(boxes, key=lambda label: -math.prod(axis.stop - axis.start for axis in boxes[label]))
+    with ThreadPoolExecutor(WORKERS) as pool:
+        futures = {label: pool.submit(crop, label) for label in by_size}
+    meshes = {label: futures[label].result() for label in boxes}  # back in label order
+    return {label: mesh for label, mesh in meshes.items() if mesh is not None}
