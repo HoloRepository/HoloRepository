@@ -503,7 +503,7 @@ def test_segment_end_to_end():
     assert {"preprocessing", "inference", "mapping back"} <= set(timer.report()["stages"])
 
 
-def test_cuda_runs_give_the_same_labels_every_time(monkeypatch):
+def test_cuda_uses_deterministic_kernels(monkeypatch):
     """cudnn's autotuning picks algorithms per run: the labels would differ between runs by a few voxels."""
     import holo.segmentation.engines.nv_segment_ct as engine_module
 
