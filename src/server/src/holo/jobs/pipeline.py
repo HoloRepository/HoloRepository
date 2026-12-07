@@ -107,7 +107,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
                 second = None if second is None else addon.hand_back(second)
                 model_grid_second = None if model_grid_second is None else addon.hand_back(model_grid_second)
             label_map, model_grid, record.height_check, record.warnings = _clean_up(
-                label_map, model_grid, second, model_grid_second, frozenset(from_addons)
+                label_map, model_grid, second, model_grid_second, frozenset(from_addons), job.ct
             )
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
@@ -176,6 +176,7 @@ def _clean_up(
     second: sitk.Image | None = None,
     model_grid_second: sitk.Image | None = None,
     from_addons: frozenset[int] = frozenset(),
+    ct: sitk.Image | None = None,
 ) -> tuple[sitk.Image, sitk.Image | None, store.HeightCheck, list[str]]:
     """Both maps cleaned (postprocess.clean_up), with one height scale and one midline, from the finer map, so that
     the slices and the mesh agree; each map's pieces are still judged on that map. Add-on labels are left to the
@@ -189,8 +190,8 @@ def _clean_up(
     judged = None if isinstance(scale, str) else scale
     midline = None
     if model_grid is not None:
-        model_grid, _, midline = clean_up(model_grid, judged, None, model_grid_second)
-    label_map, check.dropped_ml, _ = clean_up(label_map, judged, midline, second, from_addons)
+        model_grid, _, midline = clean_up(model_grid, judged, None, model_grid_second, ct=ct)
+    label_map, check.dropped_ml, _ = clean_up(label_map, judged, midline, second, from_addons, ct)
     if judged is not None and (missing := missing_organs(label_map, judged)):
         log.warning("Major organs missing though the scan covers them: %s", missing)
         warnings += [f"No {organ} found, though the scan covers it" for organ in missing]
