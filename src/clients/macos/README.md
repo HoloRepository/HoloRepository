@@ -2,7 +2,7 @@
 
 # HoloRepository for macOS
 
-The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view.
+The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it.
 
 ![The app showing a liver CT](docs/screenshots/viewer.jpg)
 
@@ -14,6 +14,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 - Pan, zoom and measure distances.
 - Show the 3D view as Standard, Bone or Skin.
 - Keep a list of recent scans for quick access. The app remembers where each scan is and never copies it.
+- Send a CT scan to the HoloRepository server for segmentation, and follow its progress.
 
 ![Measuring across the liver](docs/screenshots/viewing-tools.jpg)
 
@@ -35,6 +36,17 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 
 ![Choosing a scan from a folder](docs/screenshots/import-picker.jpg)
 
+## Segment a scan on the server
+
+The organs are found by the team's HoloRepository server (`src/server` in this repository), not by the app.
+
+1. Start the server (see its README), on this Mac or another computer on the network.
+2. In the app, open **HoloRepository2027 ▸ Settings…** and set the server's address. On this Mac it is `http://127.0.0.1:8000` (**Use This Mac**). Click **Test Connection**.
+3. Select a CT scan and click **Segment** (or **File ▸ Segment on Server…**, ⇧⌘U). Optionally tick **Kidney cysts** or **Liver vessels**, then **Send to Server**.
+4. The job appears under **Server jobs** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
+
+Over plain http, the app only talks to a server on this Mac or the local network. Use an https address for anything further away.
+
 ## App icon
 
 The icon artwork is `docs/branding/app-icon-source.png`. To change it, replace that file and run `python3 scripts/make_app_icon.py`, which needs Pillow (`pip install pillow`). The script makes every icon size Xcode needs.
@@ -45,7 +57,9 @@ The window, buttons and Recent scans list are written in Swift (SwiftUI). The sc
 
 ## Privacy
 
-Scans are always read from where they already are, such as a hospital drive or a USB stick. The app never copies them and never sends them anywhere. Recent scans only stores a small bookmark to each scan's location.
+Scans are always read from where they already are, such as a hospital drive or a USB stick. The app never copies them. Recent scans only stores a small bookmark to each scan's location.
+
+A scan leaves the Mac only when you choose **Segment on Server**, and only to the server address you set. DICOM files are sent with their headers, which can include the patient's details; the server keeps the scan and its results. While sending, the app writes the upload to a temporary file and deletes it as soon as the upload ends. The list of server jobs stores only job ids, scan names and statuses.
 
 ## Credits
 
@@ -54,6 +68,5 @@ Scans are always read from where they already are, such as a hospital drive or a
 
 ## Coming next
 
-- Sign in to the HoloRepository server.
-- Send scans to the server for segmentation, then show the organs it finds in 2D and 3D.
+- Show the organs the server finds, in 2D and 3D.
 - Unit tests.

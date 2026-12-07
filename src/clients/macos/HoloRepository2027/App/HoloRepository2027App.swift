@@ -4,7 +4,8 @@ import SwiftUI
 ///
 /// - `RecentScans`: scans kept for quick access (bookmarks to their files, never copies).
 /// - `ViewerController`: drives the NiiVue viewer that runs inside a WKWebView.
-/// - `AppModel`: ties them together (opening files, Recent scans).
+/// - `ServerJobs`: scans sent to the HoloRepository server for segmentation.
+/// - `AppModel`: ties them together (opening files, Recent scans, sending scans).
 @main
 struct HoloRepository2027App: App {
     @State private var model = AppModel()
@@ -17,10 +18,15 @@ struct HoloRepository2027App: App {
                 .environment(model)
                 .environment(model.recents)
                 .environment(model.viewer)
+                .environment(model.serverJobs)
                 .frame(minWidth: 1000, minHeight: 640)
         }
         .defaultSize(width: 1500, height: 920)
         .commands { AppCommands(model: model) }
+
+        Settings {
+            ServerSettingsView()
+        }
     }
 }
 
@@ -45,6 +51,10 @@ private struct AppCommands: Commands {
             }
             .keyboardShortcut("s")
             .disabled(model.selectedScan?.isRecent ?? true)
+            Divider()
+            Button("Segment on Server…") { model.segmentSelectedScan() }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
+                .disabled(!model.canSegment(model.selectedScan))
         }
         // Added to the standard View menu (a CommandMenu would create a second "View").
         CommandGroup(before: .toolbar) {
