@@ -1,5 +1,6 @@
 """Add-ons that refine the base label map with TotalSegmentator models, looked up by name."""
 
+import itertools
 import logging
 import os
 import shutil
@@ -12,10 +13,12 @@ from typing import Any, ClassVar
 import nibabel as nib
 import numpy as np
 import SimpleITK as sitk
+from scipy import ndimage
 
 from holo.ct_input import ras_affine
 from holo.devices import Device
 from holo.segmentation import labels
+from holo.segmentation.postprocess import CONNECTIVITY, STRAY_FRACTION
 from holo.settings import data_dir, totalseg_license
 
 # TotalSegmentator keeps its weights and config under this folder; set before any of its modules is imported.
@@ -162,8 +165,20 @@ class TotalSegmentatorAddOn(AddOn):
         return max(int(counts[i]) for i in self.main_ids) * float(np.prod(label_map.GetSpacing())) / 1000
 
     def crop_mask(self, label_map: sitk.Image) -> np.ndarray:
-        """The crop organs' voxels, [Z, Y, X] uint8 on the label map's grid."""
-        return np.isin(sitk.GetArrayViewFromImage(label_map), list(self.crop_ids)).astype(np.uint8)
+        """The crop organs' main pieces, [Z, Y, X] uint8 on the label map's grid. The add-ons run before clean-up, and
+        a stray scrap far away (some "heart" in the pelvis) would stretch the crop over the whole scan: on a whole-body
+        CT that made the add-ons 5-25 times slower. So, as clean-up does, each organ's pieces smaller than
+        STRAY_FRACTION of its largest are left out; an organ in several real pieces (the colon) keeps them."""
+        array = sitk.GetArrayViewFromImage(label_map)
+        mask = np.zeros(array.shape, np.uint8)
+        for box, organ_id in zip(ndimage.find_objects(array), itertools.count(1), strict=False):
+            if box is None or organ_id not in self.crop_ids:
+                continue
+            pieces, _ = ndimage.label(array[box] == organ_id, structure=CONNECTIVITY)
+            sizes = np.bincount(pieces.ravel())
+            sizes[0] = 0
+            mask[box][np.isin(pieces, np.flatnonzero(sizes >= STRAY_FRACTION * sizes.max()))] = 1
+        return mask
 
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
         ml = self.main_organ_ml(label_map)

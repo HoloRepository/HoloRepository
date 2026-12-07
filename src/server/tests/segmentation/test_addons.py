@@ -101,6 +101,16 @@ def test_crop_mask_is_exactly_the_crop_organs():
     assert not mask[m == ID["aorta"]].any() and not mask[m == LEFT_CYST].any()
 
 
+def test_crop_mask_leaves_out_stray_scraps_but_keeps_real_pieces():
+    """A scrap of liver far away would stretch the crop over the whole scan; a colon in two big pieces keeps both."""
+    m = base_map()
+    m[10:, 35:, 18:22] = 0  # the colon cut in two (180 and 162 voxels)
+    m[19, 39, 39] = ID["liver"]  # one stray voxel of liver
+    mask = ready(KidneyAddOn).crop_mask(image(m))
+    assert mask[m == ID["colon"]].all() and mask[m == ID["spleen"]].all()
+    assert not mask[19, 39, 39] and mask[m == ID["liver"]].sum() == (m == ID["liver"]).sum() - 1
+
+
 def test_lps_ras_round_trip():
     """Different values in every voxel, oblique and anisotropic: same voxel, same world position, back unchanged."""
     array = np.arange(6 * 5 * 4, dtype=np.int16).reshape(6, 5, 4)
