@@ -73,7 +73,7 @@ class Record(BaseModel):
 
     id: str
     files: list[FileRecord]
-    name: str | None = None
+    name: str | None = Field(None, description="Display name set with PATCH /records/{id}; null until renamed.")
 
 
 class RecordRename(BaseModel):

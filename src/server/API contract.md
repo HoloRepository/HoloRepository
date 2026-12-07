@@ -76,7 +76,8 @@ Type: [`RecordRename`](#recordrename)
 
 ### `DELETE /records/{id}`
 
-Delete a finished or failed job and all its files. Returns 404 if missing and 409 while queued or running.
+Delete a finished or failed job and all its files. Returns 404 if missing, and 409 while queued or running or
+while one of its files is open.
 
 **Parameters**
 
@@ -155,7 +156,7 @@ A record, linking all the files that belong to one upload.
 | -- | -- | -- | -- |
 | `id` | `string` | yes |  |
 | `files` | list of [`FileRecord`](#filerecord) | yes |  |
-| `name` | `string` \| `null` | no |  |
+| `name` | `string` \| `null` | no | Display name set with PATCH /records/{id}; null until renamed. |
 
 ### `RecordRename`
 

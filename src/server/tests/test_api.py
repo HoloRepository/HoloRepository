@@ -306,6 +306,30 @@ def test_delete_removes_record_and_files(server, tmp_path):
     assert server.client.patch(f"/records/{job_id}", json={"name": "Missing scan"}).status_code == 404
 
 
+def test_record_with_an_open_file_is_kept_whole(server, tmp_path, monkeypatch):
+    job_id = "1" * 32
+    folder = folder_of(job_id, tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps({"status": "done"}), encoding="utf-8")
+    (folder / "ct.nii").write_bytes(b"scan output")
+    rename = Path.rename
+
+    def in_use(self, target):  # how Windows refuses to move a folder while one of its files is open
+        if self == folder:
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", in_use)
+    assert server.client.delete(f"/records/{job_id}").status_code == 409
+    assert (folder / "ct.nii").read_bytes() == b"scan output"
+    assert [record["id"] for record in server.client.get("/records").json()] == [job_id]
+
+    monkeypatch.setattr(Path, "rename", rename)
+    assert server.client.delete(f"/records/{job_id}").status_code == 204
+    assert not folder.exists()
+    assert not (tmp_path / "deleted").exists()
+
+
 def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
     engine = Engine(hold=True)
     server = start_server(engine=engine)

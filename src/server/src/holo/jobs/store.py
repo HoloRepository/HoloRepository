@@ -156,13 +156,27 @@ def rename_record(job_id: str, name: str) -> bool:
         return True
 
 
+class RecordInUse(Exception):
+    """A file in the record's folder is open (on Windows), so the folder can't be moved yet."""
+
+
 def delete_record(job_id: str) -> Status | None:
-    """Remove a terminal job's folder and return its status. Active jobs are left in place."""
+    """Remove a terminal job's folder and return its status. Active jobs are left in place.
+
+    The folder is first moved out of jobs/ in one step, so the record is either fully gone or untouched: on Windows the
+    move fails while any of its files is open, which raises RecordInUse. The moved folder is then removed, along with
+    any earlier one that could not be removed completely."""
     with _records_lock:
         if (path := folder(job_id)) is None or (saved := read_run(path)) is None:
             return None
         if saved.status in (Status.done, Status.error):
-            shutil.rmtree(path)
+            trash = data_dir() / "deleted"
+            trash.mkdir(exist_ok=True)
+            try:
+                path.rename(trash / f"{job_id}-{uuid.uuid4().hex}")
+            except OSError as error:
+                raise RecordInUse(job_id) from error
+            shutil.rmtree(trash, ignore_errors=True)
         return saved.status
 
 

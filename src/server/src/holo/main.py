@@ -143,12 +143,16 @@ def rename_record(id: str, update: RecordRename) -> None:
     status_code=status.HTTP_204_NO_CONTENT,
     responses={
         404: {"description": "No record with that ID."},
-        409: {"description": "The job is queued or running."},
+        409: {"description": "The job is queued or running, or one of its files is in use. Try again later."},
     },
 )
 def delete_record(id: str) -> None:
-    """Delete a finished or failed job and all its files. Returns 404 if missing and 409 while queued or running."""
-    found = runner.delete_record(id)
+    """Delete a finished or failed job and all its files. Returns 404 if missing, and 409 while queued or running or
+    while one of its files is open."""
+    try:
+        found = runner.delete_record(id)
+    except store.RecordInUse:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"A file of record {id} is in use. Try again later.") from None
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No record {id}.")
     if found in (Status.in_queue, Status.in_progress):

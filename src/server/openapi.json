@@ -176,7 +176,7 @@
           "records"
         ],
         "summary": "Delete Record",
-        "description": "Delete a finished or failed job and all its files. Returns 404 if missing and 409 while queued or running.",
+        "description": "Delete a finished or failed job and all its files. Returns 404 if missing, and 409 while queued or running or\nwhile one of its files is open.",
         "operationId": "delete_record_records__id__delete",
         "parameters": [
           {
@@ -197,7 +197,7 @@
             "description": "No record with that ID."
           },
           "409": {
-            "description": "The job is queued or running."
+            "description": "The job is queued or running, or one of its files is in use. Try again later."
           },
           "422": {
             "description": "Validation Error",
@@ -436,7 +436,8 @@
                 "type": "null"
               }
             ],
-            "title": "Name"
+            "title": "Name",
+            "description": "Display name set with PATCH /records/{id}; null until renamed."
           }
         },
         "type": "object",
