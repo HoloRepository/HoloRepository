@@ -250,6 +250,77 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     assert ct == (folder_of(job_id, tmp_path) / "ct.nii").read_bytes()
 
 
+def test_record_name_is_trimmed_and_persists_across_restart(start_server, tmp_path, monkeypatch):
+    from holo.main import app
+
+    job_id = "1" * 32
+    folder = folder_of(job_id, tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps({"status": "done"}), encoding="utf-8")
+    start_server()  # install the engine stand-in
+    runner.stop()
+    assert runner._thread is not None
+    runner._thread.join(5)
+    assert not runner._thread.is_alive()
+    monkeypatch.setattr(runner, "_queue", queue.Queue())
+
+    with TestClient(app) as client:
+        assert client.get("/records").json() == [{"id": job_id, "files": [], "name": None}]
+        response = client.patch(f"/records/{job_id}", json={"name": "  Follow-up CT  "})
+        assert response.status_code == 204
+        assert response.content == b""
+    assert runner._thread is not None
+    runner._thread.join(5)
+    assert not runner._thread.is_alive()
+
+    with TestClient(app) as client:
+        assert client.get("/records").json() == [{"id": job_id, "files": [], "name": "Follow-up CT"}]
+
+
+@pytest.mark.parametrize("name", ["", "  \t ", "x" * 101])
+def test_invalid_record_name_is_rejected(server, tmp_path, name):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(server, job_id, "done")
+    assert server.client.patch(f"/records/{job_id}", json={"name": name}).status_code == 422
+    assert server.client.get("/records").json()[0]["name"] is None
+
+
+def test_delete_removes_record_and_files(server, tmp_path):
+    job_id = "1" * 32
+    folder = folder_of(job_id, tmp_path)
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps({"status": "done"}), encoding="utf-8")
+    for name in ("ct.nii", "labels.nii", "labels.json", "mesh-coloured.mz3", "mesh-textured.mz3"):
+        (folder / name).write_bytes(b"scan output")
+    (record,) = server.client.get("/records").json()
+    assert len(record["files"]) == 5
+
+    response = server.client.delete(f"/records/{job_id}")
+    assert response.status_code == 204
+    assert response.content == b""
+    assert not folder.exists()
+    assert server.client.get("/records").json() == []
+    for file in record["files"]:
+        assert server.client.get(f"/files/{file['id']}").status_code == 404
+    assert server.client.delete(f"/records/{job_id}").status_code == 404
+    assert server.client.patch(f"/records/{job_id}", json={"name": "Missing scan"}).status_code == 404
+
+
+def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
+    engine = Engine(hold=True)
+    server = start_server(engine=engine)
+    running = server.post(nifti(tmp_path)).json()["id"]
+    try:
+        assert engine.halfway.wait(5)
+        queued = server.post(nifti(tmp_path)).json()["id"]
+        for job_id in (running, queued):
+            assert server.client.delete(f"/records/{job_id}").status_code == 409
+    finally:
+        engine.release.set()
+    for job_id in (running, queued):
+        wait(server, job_id, "done")
+
+
 @pytest.mark.parametrize("file_id", ["0" * 32 + "-ct", "..-ct", "{job}-run.json", "{job}"])
 def test_unknown_files_and_jobs_get_404(server, tmp_path, file_id):
     job_id = server.post(nifti(tmp_path)).json()["id"]

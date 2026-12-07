@@ -14,6 +14,7 @@ from holo.models import (
     Job,
     JobStatus,
     Record,
+    RecordRename,
     SegmentationAddon,
     SegmentationModel,
     Status,
@@ -119,9 +120,39 @@ def get_job_status(job_id: str) -> JobStatus:
 
 
 @app.get("/records", tags=["records"])
-async def list_records() -> list[Record]:
+def list_records() -> list[Record]:
     """List records. Each record links all the files that belong to one upload."""
     return store.list_records()
+
+
+@app.patch(
+    "/records/{id}",
+    tags=["records"],
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"description": "No completed record with that ID."}},
+)
+def rename_record(id: str, update: RecordRename) -> None:
+    """Set a completed record's name. Returns 404 if the record isn't found and 422 for an invalid name."""
+    if not store.rename_record(id, update.name):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No record {id}.")
+
+
+@app.delete(
+    "/records/{id}",
+    tags=["records"],
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        404: {"description": "No record with that ID."},
+        409: {"description": "The job is queued or running."},
+    },
+)
+def delete_record(id: str) -> None:
+    """Delete a finished or failed job and all its files. Returns 404 if missing and 409 while queued or running."""
+    found = runner.delete_record(id)
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No record {id}.")
+    if found in (Status.in_queue, Status.in_progress):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Job {id} is queued or running.")
 
 
 @app.get(

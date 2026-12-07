@@ -1,6 +1,7 @@
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 
 class Status(StrEnum):
@@ -72,6 +73,13 @@ class Record(BaseModel):
 
     id: str
     files: list[FileRecord]
+    name: str | None = None
+
+
+class RecordRename(BaseModel):
+    """A new display name. Surrounding whitespace is trimmed before validation."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
 class JobStatus(BaseModel):

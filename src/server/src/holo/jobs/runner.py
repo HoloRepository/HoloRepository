@@ -55,6 +55,14 @@ def submit(job: Job) -> None:
     _queue.put(job)
 
 
+def delete_record(job_id: str) -> Status | None:
+    """Prevent deletion until the worker has finished handling the job."""
+    with _lock:
+        if _running is not None and _running[0].id == job_id:
+            return Status.in_progress
+        return store.delete_record(job_id)
+
+
 def estimate(job_id: str) -> tuple[int, int | None] | None:
     """For a job waiting or running: how many jobs run before it, and the seconds until it is done (None until the
     engine has loaded, or when it can't be worked out). None for any other job."""

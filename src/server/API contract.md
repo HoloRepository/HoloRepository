@@ -58,6 +58,34 @@ List records. Each record links all the files that belong to one upload.
 
 **Response `200`:** list of [`Record`](#record)
 
+### `PATCH /records/{id}`
+
+Set a completed record's name. Returns 404 if the record isn't found and 422 for an invalid name.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| -- | -- | -- | -- | -- |
+| `id` | path | `string` | yes |  |
+
+**Request body** (`application/json`)
+
+Type: [`RecordRename`](#recordrename)
+
+**Response `204`:** empty
+
+### `DELETE /records/{id}`
+
+Delete a finished or failed job and all its files. Returns 404 if missing and 409 while queued or running.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| -- | -- | -- | -- | -- |
+| `id` | path | `string` | yes |  |
+
+**Response `204`:** empty
+
 ### `GET /files/{file_id}`
 
 Download a file's raw bytes.
@@ -127,6 +155,15 @@ A record, linking all the files that belong to one upload.
 | -- | -- | -- | -- |
 | `id` | `string` | yes |  |
 | `files` | list of [`FileRecord`](#filerecord) | yes |  |
+| `name` | `string` \| `null` | no |  |
+
+### `RecordRename`
+
+A new display name. Surrounding whitespace is trimmed before validation.
+
+| Field | Type | Required | Description |
+| -- | -- | -- | -- |
+| `name` | `string` | yes | min length `1`, max length `100` |
 
 ### `SegmentationAddon`
 
