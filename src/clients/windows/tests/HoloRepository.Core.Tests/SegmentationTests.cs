@@ -229,6 +229,16 @@ public class SegmentationModelTests
     }
 
     [Fact]
+    public void Volume_text_matches_the_servers_viewer()
+    {
+        static string Text(double ml) => new SegmentedStructure(1, "x", default, 1, ml, null).VolumeText;
+        Assert.Equal("151 mL", Text(151.25));
+        Assert.Equal("1.7 mL", Text(1.728));
+        Assert.Equal("0.1 mL", Text(0.1));
+        Assert.Equal("< 0.1 mL", Text(0.004));
+    }
+
+    [Fact]
     public void Describe_labels_reports_volumes_and_meshes()
     {
         var v = new Volume(10, 10, 10, VoxelSpacing.Isotropic(2));
@@ -240,7 +250,7 @@ public class SegmentationModelTests
         var s = Assert.Single(SegmentationResult.DescribeLabels(v, labels, meshStep: 1));
         Assert.Equal(216, s.VoxelCount);
         Assert.Equal(1.728, s.VolumeMl, 3);
-        Assert.Equal("1.7 ml", s.VolumeText);
+        Assert.Equal("1.7 mL", s.VolumeText);
         Assert.NotNull(s.Mesh);
         Assert.Equal("Structure 5", s.Name);
     }
@@ -823,11 +833,11 @@ public class RemoteSegmentationTests
         Assert.Equal("Left kidney", structure.Name);
         Assert.Equal(151.25, structure.VolumeMl);
         Assert.True(structure.VolumeFromServer);
-        Assert.Equal("151 ml", structure.VolumeText);
+        Assert.Equal("151 mL", structure.VolumeText);
     }
 
     [Fact]
-    public async Task Counts_volumes_itself_without_a_label_table()
+    public async Task Counts_volumes_itself_when_the_label_table_cannot_be_read()
     {
         var (server, series) = Setup();
         server.LabelTable = "not json";

@@ -377,11 +377,14 @@ void main() {
       return (solid.length > 0 ? pickMesh(solid, x, y) : null) ?? pickMesh(meshes, x, y);
     };
 
-    // Click (not drag) on an organ in 3D: the app selects it in the organ list ("select:<label>", 0 for none).
+    // Click or tap (not drag) on an organ in 3D: the app selects it in the organ list ("select:<label>", 0 for none).
+    // A press that leaves the canvas or is cancelled doesn't count, so a press outside and release inside isn't a click.
     let pressed = null;
     canvas.addEventListener('pointerdown', (event) => {
-      pressed = event.button === 0 && event.pointerType !== 'touch' ? { x: event.clientX, y: event.clientY } : null;
+      pressed = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
     });
+    canvas.addEventListener('pointerleave', () => { pressed = null; });
+    canvas.addEventListener('pointercancel', () => { pressed = null; });
     canvas.addEventListener('pointerup', (event) => {
       const start = pressed;
       pressed = null;

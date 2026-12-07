@@ -982,6 +982,7 @@ public sealed partial class ViewerPage : Page
         bool several = structures.Count > 1;
         ShowAllButton.Visibility = several && _hiddenStructures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         HideAllButton.Visibility = several && structures.Any(s => !_hiddenStructures.Contains(s.Label)) ? Visibility.Visible : Visibility.Collapsed;
+        ResetOrgansButton.Visibility = several ? Visibility.Visible : Visibility.Collapsed;
         ViewControls.Visibility = structures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         SurfaceStylePanel.Visibility = _services.SegmentationFor(_seriesId)?.TexturedSurfaces == true ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -1025,6 +1026,19 @@ public sealed partial class ViewerPage : Page
         foreach (var s in _services.SegmentationFor(_seriesId)?.Structures ?? []) _hiddenStructures.Add(s.Label);
         SyncStructureRows();
         await RefreshAllAsync();
+    }
+
+    /// <summary>Reset: every organ shown again, at full opacity.</summary>
+    private async void ResetOrgans_Click(object sender, RoutedEventArgs e)
+    {
+        _hiddenStructures.Clear();
+        _organOpacity.Clear();
+        foreach (var group in StructureList.ItemsSource as IEnumerable<StructureGroupRow> ?? [])
+        foreach (var row in group.Rows)
+            row.Opacity = 100;
+        SyncStructureRows();
+        await RefreshAllAsync();
+        PushOrganOpacity();
     }
 
     /// <summary>The organ list takes up to half the side panel and scrolls beyond that, leaving room for the view controls.</summary>

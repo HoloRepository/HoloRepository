@@ -13,7 +13,6 @@
     </Page.KeyboardAccelerators>
 
     <Page.Resources>
-        <!-- One organ: tick box, colour, name and volume. -->
         <!-- An organ: tick box, colour, name and volume, then how solid it is drawn in 3D. Highlighted when clicked in 3D. -->
         <DataTemplate x:Key="StructureRowTemplate" x:DataType="local:StructureRow">
             <Grid ColumnSpacing="8" Padding="4,2" CornerRadius="4" Background="{x:Bind Background, Mode=OneWay}">
@@ -135,10 +134,13 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="Organs and structures" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                             <HyperlinkButton x:Name="ShowAllButton" Grid.Column="1" Content="Show all" Padding="4,0" Click="ShowAllStructures_Click" Visibility="Collapsed" />
                             <HyperlinkButton x:Name="HideAllButton" Grid.Column="2" Content="Hide all" Padding="4,0" Click="HideAllStructures_Click" Visibility="Collapsed" />
+                            <Button x:Name="ResetOrgansButton" Grid.Column="3" Content="Reset" Padding="8,2" Margin="4,0,0,0" Click="ResetOrgans_Click" Visibility="Collapsed"
+                                    ToolTipService.ToolTip="Show every organ, fully solid" />
                         </Grid>
                         <!-- Finding organs: what is happening, and how far along it is once the server can tell. -->
                         <StackPanel x:Name="SegmentProgressPanel" Spacing="4" Visibility="Collapsed">
