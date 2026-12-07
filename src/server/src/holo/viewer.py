@@ -109,8 +109,12 @@ VIEWER_HTML = """<!doctype html>
   .organ-group summary { padding: 9px 32px 9px 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
   .organ-group-toggle { position: absolute; top: 0; right: 0; display: grid; place-items: center end;
     width: 30px; height: 35px; padding-right: 4px; margin: 0; cursor: pointer; }
-  .organ-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 9px;
-    margin: 0; padding: 6px 4px; border-radius: 4px; cursor: pointer; }
+  .organ-row { padding: 6px 4px; border-radius: 4px; }
+  .organ-name { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 9px; margin: 0; cursor: pointer; }
+  .organ-opacity { margin: 2px 0 0; padding-left: 29px; color: var(--muted); font-size: 11px; }
+  .organ-opacity input { min-width: 0; height: 14px; }
+  .organ-opacity output { width: 36px; text-align: right; }
+  .organ-group details > .organ-opacity { padding: 0 4px 6px; }
   .organ-row:hover, .organ-row:focus-within { background: var(--line); }
   .organ-row input, .organ-group-toggle input { margin: 0; accent-color: var(--accent); }
   .organ-swatch { width: 20px; height: 20px; border: 1px solid #ffffff30; border-radius: 4px;
@@ -213,7 +217,8 @@ window.nv = nv; // for poking at the scene from the browser console
 let names = {}; // label id → {name, parent}, from the job's labels.json
 let parts = [];
 const hiddenLabels = new Set();
-let fullTriangles = null;
+const organAlpha = new Map(); // label id → 0..1; missing means opaque
+const alphaOf = (label) => organAlpha.get(label) ?? 1;
 const organName = (id) => (names[id]?.name ?? `Label ${id}`)
   .replace(/(^|[ -])[a-z]/g, (letter) => letter.toUpperCase());
 nv.onLocationChange = (data) => {
@@ -326,7 +331,16 @@ function pickOrgan(mesh, x, y) {
   gl.useProgram(meshPicker.program);
   gl.uniformMatrix4fv(meshPicker.mvp, false, mvp);
   gl.bindVertexArray(mesh.vao);
-  gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+  if (parts.length) {
+    // Faint organs first, then the others over a fresh depth buffer: hovering looks through a faint organ to a more
+    // solid one behind it, and still names the faint one where there is nothing else.
+    const visible = visibleParts();
+    visible.filter(({ label }) => alphaOf(label) < 0.5).forEach(drawPart);
+    gl.clearBufferfv(gl.DEPTH, 0, [1]);
+    visible.filter(({ label }) => alphaOf(label) >= 0.5).forEach(drawPart);
+  } else {
+    gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0);
+  }
   gl.readPixels(0, 0, 3, 3, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pickPixels);
 
   gl.bindVertexArray(vao);
@@ -387,7 +401,7 @@ $("gl").addEventListener("pointermove", (event) => {
     const y = nv.gl.canvas.height - 1 - Math.floor((pointer.clientY - top) * nv.gl.canvas.height / height);
     const inside = x >= 0 && y >= 0 && x < nv.gl.canvas.width && y < nv.gl.canvas.height;
     const label = inside ? pickOrgan(mesh, x, y) : 0;
-    meshHover.hidden = !label || hiddenLabels.has(label);
+    meshHover.hidden = !label || hiddenLabels.has(label) || alphaOf(label) <= 0;
     if (!meshHover.hidden) meshHover.textContent = organName(label);
   });
 });
@@ -557,25 +571,74 @@ function setStatus(text, kind = "") {
   $("status").className = kind;
 }
 
-function applyOrganVisibility(mesh) {
-  if (!mesh || !fullTriangles) return;
-  let tris = fullTriangles;
-  if (hiddenLabels.size) {
-    const visible = parts.filter(({ label }) => !hiddenLabels.has(label));
-    const count = visible.reduce((sum, part) => sum + part.face_count * 3, 0);
-    tris = new Uint32Array(count);
-    let offset = 0;
-    for (const { first_face, face_count } of visible) {
-      const indices = fullTriangles.subarray(first_face * 3, (first_face + face_count) * 3);
-      tris.set(indices, offset);
-      offset += indices.length;
-    }
-  }
-  if (mesh.tris === tris) return;
-  clearMeshHover();
-  mesh.tris = tris;
-  mesh.updateMesh(nv.gl);
+const visibleParts = () => parts.filter(({ label }) => !hiddenLabels.has(label) && alphaOf(label) > 0);
+
+// One organ's triangles, from the mesh VAO already bound.
+function drawPart({ first_face, face_count }) {
+  nv.gl.drawElements(nv.gl.TRIANGLES, face_count * 3, nv.gl.UNSIGNED_INT, first_face * 12); // 3 uint32 per face
 }
+
+function partCentre(points, { first_vertex, vertex_count }) {
+  const sum = [0, 0, 0];
+  for (let i = first_vertex * 3; i < (first_vertex + vertex_count) * 3; i++) sum[i % 3] += points[i];
+  return sum.map((total) => total / vertex_count);
+}
+
+// NiiVue has one opacity per mesh and all organs share a mesh, so draw it organ by organ: opaque ones first, then the
+// see-through ones from far to near, blended and without writing depth so that they don't hide each other. Their
+// triangles aren't in depth order (folds of one organ, organs wrapped round each other), so a surface at the back can
+// land on top of one in front. The front-most see-through surface is therefore found and drawn once more over the rest:
+// without that, whole sections seem to vanish as soon as an organ is a little less than opaque.
+const drawWholeMeshes = nv.drawMesh3D.bind(nv);
+nv.drawMesh3D = (...args) => {
+  const [, , mvp, , normal] = args;
+  const mesh = nv.meshes[0];
+  if (!mesh || !parts.length || !mvp) return drawWholeMeshes(...args);
+  if (!mesh.visible || mesh.opacity <= 0) return;
+  const gl = nv.gl;
+  const picking = nv.uiData.mouseDepthPicker; // NiiVue finding what was clicked
+  const shader = picking ? nv.pickingMeshShader : nv.meshShaders[SOFT_SHADER].shader;
+  const alpha = (part) => (picking ? 1 : mesh.opacity * alphaOf(part.label));
+  const depth = ({ centre: [x, y, z] }) => mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14];
+  const visible = visibleParts();
+  const solid = visible.filter((part) => alpha(part) >= 1);
+  const clear = visible.filter((part) => alpha(part) < 1).sort((a, b) => depth(b) - depth(a));
+
+  shader.use(gl);
+  gl.uniformMatrix4fv(shader.uniforms.mvpMtx, false, mvp);
+  gl.uniformMatrix4fv(shader.uniforms.normMtx, false, normal);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.enable(gl.CULL_FACE);
+  gl.cullFace(gl.BACK);
+  gl.bindVertexArray(mesh.vao);
+
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  gl.uniform1f(shader.uniforms.opacity, 1);
+  solid.forEach(drawPart);
+
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); // canvas stays opaque
+  const blend = (strength) => (part) => {
+    gl.uniform1f(shader.uniforms.opacity, strength(alpha(part)));
+    drawPart(part);
+  };
+  gl.depthMask(false);
+  clear.forEach(blend((a) => a / 2));
+  gl.colorMask(false, false, false, false); // depth only: where the front-most see-through surface is
+  gl.depthMask(true);
+  clear.forEach(drawPart);
+  gl.colorMask(true, true, true, true);
+  gl.depthMask(false);
+  // Passes the depth test on that surface alone. With the half above, it ends up exactly as opaque as its slider says.
+  clear.forEach(blend((a) => a / (2 - a)));
+
+  gl.disable(gl.BLEND);
+  gl.depthMask(true);
+  gl.bindVertexArray(nv.unusedVAO);
+  nv.readyForSync = true;
+};
 
 const organGroups = ["Internal Organs", "Blood Vessels", "Bones", "Muscles", "Nervous System", "Other Structures"];
 const tissueGroups = {
@@ -631,7 +694,7 @@ function renderOrgans(note = "Organ visibility is unavailable for this result.")
     if (!members.length) continue;
     list.append(organGroup(name, members, organGroupRows(name, members), !list.firstElementChild));
   }
-  syncOrganCheckboxes();
+  syncOrganControls();
   updateOrganSwatches();
 }
 
@@ -662,15 +725,17 @@ function organGroup(name, members, rows, open = false) {
   group.open = open;
   const heading = document.createElement("summary");
   heading.textContent = name;
-  group.append(heading, ...rows);
+  group.append(heading, opacityControl(name, members), ...rows);
   section.append(toggle, group);
   return section;
 }
 
 function organRow(part) {
   const { label, first_vertex } = part;
-  const row = document.createElement("label");
+  const row = document.createElement("div");
   row.className = "organ-row";
+  const toggle = document.createElement("label");
+  toggle.className = "organ-name";
   const swatch = document.createElement("span");
   swatch.className = "organ-swatch";
   swatch.dataset.label = label;
@@ -680,13 +745,31 @@ function organRow(part) {
   box.type = "checkbox";
   box.value = label;
   box.onchange = () => setOrgansVisible([part], box.checked);
-  row.append(swatch, organName(label), box);
+  toggle.append(swatch, organName(label), box);
+  row.append(toggle, opacityControl(organName(label), [part]));
   return row;
 }
 
-function syncOrganCheckboxes() {
-  for (const group of $("organ-list").querySelectorAll(".organ-group")) {
-    const members = group.querySelectorAll(".organ-row input");
+// An opacity slider for one organ, or for every organ of a group.
+function opacityControl(name, members) {
+  const control = document.createElement("label");
+  control.className = "organ-opacity";
+  control.dataset.labels = members.map(({ label }) => label).join();
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.min = 0;
+  slider.max = 1;
+  slider.step = 0.05;
+  slider.setAttribute("aria-label", `${name} opacity`);
+  slider.oninput = () => setOrganAlpha(members, Number(slider.value));
+  control.append(slider, document.createElement("output"));
+  return control;
+}
+
+function syncOrganControls() {
+  const list = $("organ-list");
+  for (const group of list.querySelectorAll(".organ-group")) {
+    const members = group.querySelectorAll(".organ-row input[type=checkbox]");
     let visibleCount = 0;
     for (const box of members) {
       box.checked = !hiddenLabels.has(Number(box.value));
@@ -696,6 +779,16 @@ function syncOrganCheckboxes() {
     toggle.checked = visibleCount === members.length;
     toggle.indeterminate = visibleCount > 0 && !toggle.checked;
   }
+  for (const control of list.querySelectorAll(".organ-opacity")) {
+    const labels = control.dataset.labels.split(",").map(Number);
+    const values = labels.map(alphaOf);
+    const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const slider = control.querySelector("input");
+    slider.value = average;
+    slider.disabled = labels.every((label) => hiddenLabels.has(label));
+    control.querySelector("output").textContent =
+      values.every((value) => value === values[0]) ? `${Math.round(average * 100)}%` : "Mixed";
+  }
 }
 
 function setOrgansVisible(members, visible) {
@@ -703,8 +796,17 @@ function setOrgansVisible(members, visible) {
     if (visible) hiddenLabels.delete(label);
     else hiddenLabels.add(label);
   }
-  syncOrganCheckboxes();
-  applyOrganVisibility(nv.meshes[0]);
+  redrawOrgans();
+}
+
+function setOrganAlpha(members, alpha) {
+  for (const { label } of members) organAlpha.set(label, alpha);
+  redrawOrgans();
+}
+
+function redrawOrgans() {
+  clearMeshHover();
+  syncOrganControls();
   nv.drawScene();
 }
 
@@ -740,7 +842,7 @@ async function load(record) {
   const stale = () => current !== record.id;
   parts = [];
   hiddenLabels.clear();
-  fullTriangles = null;
+  organAlpha.clear();
   renderOrgans("Loading organs…");
   setStatus("Loading result…", "busy");
   const has = (kind) => hasFile(record, kind);
@@ -779,8 +881,7 @@ async function loadMesh(record, stale) {
   if (!kind) return false;
   const mesh = await NVMesh.loadFromUrl({ url: `/files/${record.id}-${kind}`, name: `${kind}.mz3`, gl: nv.gl });
   if (stale()) return false;
-  fullTriangles = mesh.tris;
-  applyOrganVisibility(mesh);
+  for (const part of parts) part.centre = partCentre(mesh.pts, part);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
   const program = nv.meshShaders[SOFT_SHADER].shader.program;
   nv.gl.useProgram(program);
