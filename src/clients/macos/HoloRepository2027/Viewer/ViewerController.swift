@@ -126,7 +126,8 @@ struct Organ: Identifiable, Hashable {
     let name: String
     /// The structure this is part of (a liver's vessels are part of the liver), if any.
     let parent: Int?
-    let millilitres: Double
+    /// Its volume as the server measured it. Nil when the server didn't say (older servers).
+    let millilitres: Double?
 
     /// From the page's description: `{ id, name, parent, millilitres }`.
     init?(_ object: [String: Any]) {
@@ -134,7 +135,7 @@ struct Organ: Identifiable, Hashable {
         self.id = id
         self.name = name
         parent = object["parent"] as? Int
-        millilitres = object["millilitres"] as? Double ?? 0
+        millilitres = object["millilitres"] as? Double
     }
 }
 
@@ -283,6 +284,10 @@ final class ViewerController {
         if let labels = job.labelsFile {
             kinds.append("labels")
             sources.append(client.fileURL(labels.id))
+            if let table = job.labelTableFile {
+                kinds.append("table")
+                sources.append(client.fileURL(table.id))
+            }
         }
         if let mesh {
             kinds.append("mesh")

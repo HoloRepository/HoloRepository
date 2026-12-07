@@ -218,9 +218,10 @@ private struct OrgansSection: View {
             }
         } footer: {
             if !viewer.organs.isEmpty {
-                Text(viewer.hidesOrgansIn3D
+                let volumes = viewer.organs.contains { $0.millilitres != nil } ? " Volumes are as the server measured them." : ""
+                Text((viewer.hidesOrgansIn3D
                      ? "Click an organ to move the crosshair to it. Untick an organ to hide it on the slices and in the 3D model. Right-click an organ to show only that one."
-                     : "Click an organ to move the crosshair to it. Untick an organ to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ.")
+                     : "Click an organ to move the crosshair to it. Untick an organ to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ.") + volumes)
                     .font(.caption2)
             }
         }
@@ -247,10 +248,12 @@ private struct OrganRow: View {
                         .foregroundStyle(hidden ? .secondary : .primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(Self.volume(organ.millilitres))
-                        .font(.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    if let millilitres = organ.millilitres {
+                        Text(Self.volume(millilitres))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .contentShape(.rect)
             }
@@ -266,7 +269,7 @@ private struct OrganRow: View {
         }
     }
 
-    /// "1,520 mL", "4.2 mL", "< 0.1 mL"
+    /// The server's measurement: "1,520 mL", "4.2 mL", "< 0.1 mL"
     private static func volume(_ millilitres: Double) -> String {
         if millilitres < 0.05 { return "< 0.1 mL" }
         let digits = millilitres < 10 ? 1 : 0

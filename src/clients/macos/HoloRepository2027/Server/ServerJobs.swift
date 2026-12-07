@@ -48,6 +48,8 @@ extension ServerJob {
     var ctFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti" } }
     /// One label id per voxel: which organ each voxel is.
     var labelsFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti_segmented" } }
+    /// Each label's name, parent organ and volume in mL. Results from older servers don't have one.
+    var labelTableFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "label_table" } }
 
     /// The 3D model of the organs in a style, if the server made one.
     func meshFile(_ style: MeshStyle) -> ServerClient.FileRecord? {

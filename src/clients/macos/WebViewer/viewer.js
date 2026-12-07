@@ -329,20 +329,45 @@ async function runLoad(job, key, name, format, urls, names) {
 // ---- Server results ------------------------------------------------------
 //
 // A finished server job: the CT as the server read it, its label map (one id per organ, on the same
-// grid) and a 3D model of the organs. The server writes the model in a coloured and a textured
-// style; the app shows the textured one (older results have only the coloured one). The app
-// downloads them from the server into memory as the page asks; nothing is saved on this Mac.
+// grid), a label table with each organ's name and volume, and a 3D model of the organs. The server
+// writes the model in a coloured and a textured style; the app shows the textured one (older results
+// have only the coloured one). The app downloads them from the server into memory as the page asks;
+// nothing is saved on this Mac.
 //
 // Slices show the CT with the labels over it, each organ in the colour it has in the model. The 3D view shows only
 // the model: a 3D rendering of the CT would hide it (and NiiVue would draw it every frame even when
 // fully transparent, which is slow for a big CT).
 
-// The server's label names, the same for every model (copied from src/server/src/holo/segmentation/labels.json).
-let labelNames = {}
-const labelTable = fetch('labels.json').then((r) => r.json()).then((table) => { labelNames = table }).catch(() => {})
+// A copy of the server's label names (src/server/src/holo/segmentation/labels.json), for servers that
+// don't send a label table with each result. Newer servers do, and their names are used instead.
+let bundledLabels = {}
+const bundledLabelsLoaded = fetch('labels.json').then((r) => r.json()).then((table) => { bundledLabels = table }).catch(() => {})
+
+/**
+ * Reads a result's label table (a file the server lists as `label_table`): `{"<id>": {name, parent, ml}}`,
+ * with the volume in mL the server measured. Returns null when it can't be read, so the bundled names are used.
+ */
+async function fetchLabelTable(url) {
+  try {
+    const response = await fetch(url)
+    if (!response.ok) return null
+    const table = await response.json()
+    if (!table || typeof table !== 'object' || Array.isArray(table)) return null
+    const entries = Object.entries(table).filter(([id, entry]) =>
+      /^\d+$/.test(id) && typeof entry?.name === 'string' && entry.name.length > 0)
+    return entries.length ? Object.fromEntries(entries) : null
+  } catch {
+    return null
+  }
+}
+
+/** The names on screen: the result's own label table when it has one, else the bundled copy. */
+function labelEntry(id) {
+  return state.result?.labels?.[id] ?? bundledLabels[id]
+}
 
 function labelName(id) {
-  const name = labelNames[id]?.name ?? `Structure ${id}`
+  const name = labelEntry(id)?.name ?? `Structure ${id}`
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
@@ -398,7 +423,7 @@ const TISSUE_COLOURS = {
 
 /** An organ's colour on the slices: its tissue's colour in the model on screen. */
 function labelColour(id, style) {
-  const name = labelNames[id]?.name ?? ''
+  const name = labelEntry(id)?.name ?? ''
   return (TISSUE_COLOURS[style] ?? TISSUE_COLOURS.textured)[tissueOf(name)]
 }
 
@@ -470,9 +495,9 @@ async function download(url, what, job, report) {
 }
 
 /**
- * The organs in a label map: for each label id, its name, colour, volume, and a point inside it
- * that "go to" moves the crosshair to (its centre, or the nearest voxel of it for curved ones).
- * `style` is the model's, for the colours.
+ * The organs in a label map: for each label id, its name, colour, the volume the server measured
+ * (when its label table says), and a point inside it that "go to" moves the crosshair to (its
+ * centre, or the nearest voxel of it for curved ones). `style` is the model's, for the colours.
  */
 function findOrgans(vol, style) {
   const [, nx, ny, nz] = vol.hdr.dims
@@ -524,16 +549,18 @@ function findOrgans(vol, style) {
   // voxel → mm with the file's own affine (the voxel order above is the file's)
   const a = vol.hdr.affine
   const toMM = ([x, y, z]) => [0, 1, 2].map((r) => a[r][0] * x + a[r][1] * y + a[r][2] * z + a[r][3])
-  const [, sx, sy, sz] = vol.hdr.pixDims
-  const voxelML = Math.abs(sx * sy * sz) / 1000
-  const organs = [...centre.keys()].map((id) => ({
-    id,
-    name: labelName(id),
-    parent: labelNames[id]?.parent ?? null,
-    rgb: labelColour(id, style),
-    millilitres: count[id] * voxelML,
-    mm: toMM(centre.get(id)),
-  }))
+  const organs = [...centre.keys()].map((id) => {
+    const entry = labelEntry(id)
+    return {
+      id,
+      name: labelName(id),
+      parent: Number.isInteger(entry?.parent) ? entry.parent : null,
+      rgb: labelColour(id, style),
+      // Only the server's own measurement, from the result's label table; none for older servers.
+      millilitres: Number.isFinite(state.result?.labels?.[id]?.ml) ? state.result.labels[id].ml : null,
+      mm: toMM(centre.get(id)),
+    }
+  })
   // Numbers in order: "Right rib 5" before "Right rib 10".
   organs.sort((p, q) => p.name.localeCompare(q.name, undefined, { numeric: true }))
   return { organs, maxId: size - 1 }
@@ -661,9 +688,9 @@ async function showMesh(buffer, style) {
 }
 
 /**
- * Opens a server result. `files` holds the URLs to download: `ct`, and `labels`, `mesh` and `parts`
- * when the result has them; `style` is the mesh style `files.mesh` is in (textured, or coloured for
- * older results). `options` holds the overlay settings.
+ * Opens a server result. `files` holds the URLs to download: `ct`, and `labels`, `table` (the label
+ * table), `mesh` and `parts` when the result has them; `style` is the mesh style `files.mesh` is in
+ * (textured, or coloured for older results). `options` holds the overlay settings.
  */
 function loadResult(id, files, style, options) {
   currentLoad = id
@@ -678,13 +705,15 @@ async function runResultLoad(job, files, style, options) {
     clearVolumes()
     nv.updateGLVolume()
     const report = (message) => job.send({ type: 'progress', message })
-    // The organ table is small; it is fetched alongside the other files. It never fails the load.
+    // The two tables are small; they are fetched alongside the other files. Neither fails the load.
     const partsTable = files.mesh && files.parts ? fetchMeshParts(files.parts) : null
+    const namesTable = files.table ? fetchLabelTable(files.table) : null
     const ct = await download(files.ct, 'the scan', job, report)
     const labels = files.labels ? await download(files.labels, 'the organ labels', job, report) : null
     const mesh = files.mesh ? await download(files.mesh, 'the 3D model', job, report) : null
     const parts = mesh ? await partsTable : null
-    await labelTable
+    const names = await namesTable
+    await bundledLabelsLoaded
     job.check()
 
     report('Uploading to GPU…')
@@ -703,14 +732,17 @@ async function runResultLoad(job, files, style, options) {
     const vol = nv.volumes[0]
     if (!vol) throw new Error("NiiVue could not read the server's scan.")
     report('Finding the organs…')
-    const found = nv.volumes[1] ? findOrgans(nv.volumes[1], style || 'textured') : { organs: [], maxId: 0 }
+    if (files.table && !names) log("The result's label table couldn't be read, so the app's own copy of the names is used")
     state.result = {
-      ...found,
+      organs: [],
+      maxId: 0,
+      labels: names, // the result's own names and volumes, or null (older servers)
       hidden: new Set(options.hidden ?? []),
       labelOpacity: options.labelOpacity ?? 0.5,
       meshOpacity: options.meshOpacity ?? 1,
       parts: null, // where each organ is in the model, so organs can be hidden in 3D
     }
+    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], style || 'textured'))
     if (mesh) {
       await showMesh(mesh, style)
       job.check()

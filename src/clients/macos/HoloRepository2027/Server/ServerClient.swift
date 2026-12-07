@@ -163,7 +163,8 @@ extension ServerClient {
     nonisolated struct FileRecord: Codable, Sendable, Hashable {
         /// Use with `GET /files/{id}`.
         let id: String
-        /// `nifti` (the CT), `nifti_segmented` (the label map) or `mz3` (a mesh).
+        /// `nifti` (the CT), `nifti_segmented` (the label map), `label_table` (each label's name and
+        /// volume, as JSON) or `mz3` (a mesh). Types the app doesn't know are ignored.
         let fileType: String
         /// `coloured` or `textured`, for meshes only.
         let meshStyle: String?
