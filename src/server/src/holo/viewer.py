@@ -156,7 +156,8 @@ VIEWER_HTML = """<!doctype html>
   <section>
     <h2>New job</h2>
     <form id="upload">
-      <input id="file" type="file" accept=".nii,.nii.gz,.zip" required>
+      <!-- .gz too: macOS file pickers match only the last extension, so .nii.gz alone greys out .nii.gz files -->
+      <input id="file" type="file" accept=".nii,.nii.gz,.gz,.zip" required>
       <label><input type="checkbox" name="addons" value="kidney"> Kidney cysts add-on</label>
       <!-- A dropdown: the box ticks every vessel add-on; the rest of the line opens the list to pick some. -->
       <details id="vessel-addons">
