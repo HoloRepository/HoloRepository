@@ -17,7 +17,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from typing import NamedTuple, cast
 
@@ -47,14 +47,22 @@ _pool: ThreadPoolExecutor | None = None
 
 
 def _each[T, R](check: Callable[[T], R], items: Sequence[T], size: Callable[[T], int]) -> list[R]:
-    """`check` on each item on the thread pool, the largest (`size`) first; the results in `items`' order."""
+    """`check` on each item on the thread pool, the largest (`size`) first; the results in `items`' order. When a check
+    raises, the checks not yet started are cancelled and the running ones finished before it is raised again: they edit
+    the caller's arrays."""
     if THREADS == 1 or len(items) <= 1:
         return [check(item) for item in items]
     global _pool
     if _pool is None:
         _pool = ThreadPoolExecutor(THREADS, thread_name_prefix="clean-up")
     futures = {i: _pool.submit(check, items[i]) for i in sorted(range(len(items)), key=lambda i: -size(items[i]))}
-    return [futures[i].result() for i in range(len(items))]
+    try:
+        return [futures[i].result() for i in range(len(items))]
+    except BaseException:
+        for future in futures.values():
+            future.cancel()
+        wait(futures.values())
+        raise
 
 
 def _volume(box: Box) -> int:

@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -673,3 +675,20 @@ def test_each_raises_what_a_check_raises():
 
     with pytest.raises(ValueError, match="bad"):
         postprocess._each(check, [1, 2, 3], size=lambda n: n)
+
+
+def test_each_finishes_the_running_checks_before_raising():
+    started, finished = threading.Event(), []
+
+    def check(n: int) -> int:
+        if n == 0:
+            started.wait(5)
+            raise ValueError("bad")
+        started.set()
+        time.sleep(0.3)  # still running when the other check raises
+        finished.append(n)
+        return n
+
+    with pytest.raises(ValueError, match="bad"):
+        postprocess._each(check, [0, 1], size=lambda n: n)  # 1 starts first (larger), 0's result is awaited first
+    assert finished == [1]
