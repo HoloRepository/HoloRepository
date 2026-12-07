@@ -27,3 +27,17 @@ def test_viewer_serves_mesh_parts_and_returns_404_for_older_jobs(tmp_path, monke
     invalid_folder.mkdir()
     (invalid_folder / "mesh-parts.json").write_text(json.dumps(parts), encoding="utf-8")
     assert client.get("/viewer/mesh-parts/invalid").status_code == 404
+
+
+def test_viewer_serves_the_label_table_with_volumes(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_DATA_DIR", str(tmp_path))
+    job_id, folder = store.new_job_folder()
+    client = TestClient(app)
+    assert client.get(f"/viewer/labels/{job_id}").status_code == 404
+
+    table = {
+        "1": {"name": "liver", "parent": None, "ml": 1532.4},
+        "116": {"name": "left kidney cyst", "parent": 14, "ml": 2.5},
+    }
+    (folder / "labels.json").write_text(json.dumps(table), encoding="utf-8")
+    assert client.get(f"/viewer/labels/{job_id}").json() == table

@@ -46,13 +46,13 @@ Each job writes to `jobs/<id>/` in the data folder:
 |---|---|
 | `ct.nii` | the CT as read (Int16 HU, original grid) |
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
-| `labels.json` | `{"<id>": {"name", "parent"}}` for every id present (`parent`: e.g. a kidney cyst's kidney) |
+| `labels.json` | `{"<id>": {"name", "parent", "ml"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL); listed in `/records` as `label_table` |
 | `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`); not written when there are no labels |
-| `run.json` | status, versions, model settings, add-on outcomes, label clean-up, time and memory per stage; on failure the error and traceback |
+| `run.json` | status, versions, model settings, add-on outcomes, label clean-up, `warnings` (a result that may be incomplete: the height check skipped, a major organ missing though the scan covers it), time and memory per stage; on failure the error and traceback |
 
 Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.
 
-While a job waits or runs, `GET /job-status` also gives `queue_position` and `eta_seconds` (`src/holo/jobs/eta.py`). The estimate scales the scan's size in model windows by per-device rates. These start from defaults for the device type and are updated from every job that finishes on this machine. While inference runs, the time left comes from the job's own pace. Estimates start over at each restart.
+While a job waits or runs, `GET /job-status` also gives `queue_position` and `eta_seconds` (`src/holo/jobs/eta.py`). The estimate scales the scan's size in model windows by per-device rates. These start from defaults for the device type and are updated from every job that finishes on this machine. While inference runs, the time left comes from the job's own pace. The learned rates are kept in `learned.json` in the data folder, per device, so estimates carry over restarts; delete it to start from the defaults again.
 
 ## Settings and limits
 
@@ -78,7 +78,14 @@ The add-on slow tests run on two public CTs, kept out of the repo for size: set 
 
 ## Label clean-up
 
-Before saving, `src/holo/segmentation/postprocess.py` drops pieces lying more than 2 vertebrae above or below where their structure belongs (6 for a structure's largest piece, so a real organ out of place stays), e.g. "skull" on a hand by the thigh; then stray pieces of single-piece organs. Heights are measured from the scan's own vertebrae, once per job, so the slices and the mesh agree; the check is skipped when fewer than 3 vertebrae are visible or they are out of order. `run.json` records what was dropped (`height_check`). The ranges in `heights.json` are learned from whole-body reference labels; the humeri and scapulae are left out (they move with the arms) and the femurs' lower end is open. To rebuild them, point the tool at a folder whose `library.json` declares them (the TotalSegmentator test split):
+NV-Segment-CT labels the release's 117 structures and, in the same pass, the airway: the bronchi, laid over background and lung voxels. Before saving, `src/holo/segmentation/postprocess.py` cleans the label map in four steps:
+
+1. Pieces lying more than 2 vertebrae above or below where their structure belongs (6 for a structure's largest piece, so a real organ out of place stays), e.g. "skull" on a hand by the thigh, take the model's second-best label there when it scores it as present (a "femur" piece at the shoulder becomes the humerus), else background.
+2. Stray pieces of single-piece organs are dropped.
+3. Pieces of the limb-girdle bones and glutei whose centre lies more than 40 mm on the other side of the spine take the other side's label, unless both arms (or legs) lie on one side.
+4. Pieces more than 100 mm from the rest of their structure are dropped (not single-piece organs, costal cartilages, colon, airway or add-on labels, which really come in pieces).
+
+Heights and the midline are measured from the scan's own vertebrae, once per job, so the slices and the mesh agree; a vertebra label out of order (a stray "C5" in an abdomen scan) is left out. The height check is skipped when fewer than 3 vertebrae in order are visible. `run.json` records what was dropped (`height_check`) and adds a warning when the check was skipped. The ranges in `heights.json` are learned from whole-body reference labels; the humeri and scapulae, which move with the arms, are bounded below only, and the femurs' lower end is open. To rebuild them, point the tool at a folder whose `library.json` declares them (the TotalSegmentator test split):
 
 ```sh
 uv run python tools/learn_heights.py <folder> --workers 8

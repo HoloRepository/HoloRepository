@@ -46,11 +46,16 @@ def test_parents():
     assert parent_of["liver"] is None
 
 
-def test_table_for_returns_only_given_ids():
-    assert labels.table_for([0, 116, 1, 1]) == {
-        "1": {"name": "liver", "parent": None},
-        "116": {"name": "left kidney cyst", "parent": 14},
+def test_table_for_returns_present_ids_with_their_volumes():
+    assert labels.table_for({0: 900, 116: 3, 1: 1500}, voxel_ml=1.5) == {
+        "1": {"name": "liver", "parent": None, "ml": 2250.0},
+        "116": {"name": "left kidney cyst", "parent": 14, "ml": 4.5},
     }
+
+
+def test_table_for_keeps_volumes_to_a_thousandth_of_a_ml():
+    assert labels.table_for({1: 75}, voxel_ml=0.001)["1"]["ml"] == 0.075  # shown as "< 0.1 mL", not "0.1 mL"
+    assert labels.table_for({1: 1}, voxel_ml=0.0003375)["1"]["ml"] == 0.0
 
 
 def test_unknown_name_or_id_raises():
@@ -59,4 +64,4 @@ def test_unknown_name_or_id_raises():
     with pytest.raises(KeyError, match="Unknown label id"):
         labels.name_of(9999)
     with pytest.raises(KeyError):
-        labels.table_for([9999])
+        labels.table_for({9999: 1}, voxel_ml=1.0)

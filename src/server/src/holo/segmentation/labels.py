@@ -1,7 +1,7 @@
 """The shared label list (labels.json, from tools/make_labels.py): the same ids and names for every model."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
 
@@ -35,7 +35,8 @@ def name_of(label_id: int) -> str:
     return BY_ID[label_id].name
 
 
-def table_for(ids: Iterable[int]) -> dict[str, dict[str, str | int | None]]:
-    """The job's labels.json for meshing: {"<id>": {"name", "parent"}} for the given ids, background skipped."""
-    present = sorted({int(i) for i in ids} - {0})
-    return {str(i): {"name": name_of(i), "parent": BY_ID[i].parent} for i in present}
+def table_for(voxels: Mapping[int, int], voxel_ml: float) -> dict[str, dict[str, str | int | float | None]]:
+    """The job's labels.json: {"<id>": {"name", "parent", "ml"}} from each id's voxel count, background skipped.
+    `ml` to a thousandth: clients round it for display (the viewer's "< 0.1 mL")."""
+    present = sorted((int(i), int(n)) for i, n in voxels.items() if int(i) != 0)
+    return {str(i): {"name": name_of(i), "parent": BY_ID[i].parent, "ml": round(n * voxel_ml, 3)} for i, n in present}

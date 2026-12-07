@@ -60,6 +60,12 @@ class AddOn(ABC):
     def describe(self) -> dict[str, Any]:
         """TotalSegmentator version, task id and settings, for the job's run.json."""
 
+    def hand_back(self, image: sitk.Image) -> sitk.Image:
+        """`image` with the base model's voxels of this add-on's structures given to their parent organ: what a run
+        does to the base map before writing its own; also applied to the second labels, which the height check falls
+        back to, so it can't bring a replaced structure back."""
+        return image
+
 
 class TotalSegmentatorAddOn(AddOn):
     """An add-on backed by one TotalSegmentator task, run with that task's own settings."""
@@ -128,13 +134,19 @@ class TotalSegmentatorAddOn(AddOn):
             return None
         return self.merge(label_map, self.predict(ct, label_map))
 
+    def hand_back(self, image: sitk.Image) -> sitk.Image:
+        array = sitk.GetArrayFromImage(image)  # a copy
+        for shared_id in self.outputs.values():
+            if (parent := labels.BY_ID[shared_id].parent) is not None:
+                array[array == shared_id] = parent
+        handed = sitk.GetImageFromArray(array)
+        handed.CopyInformation(image)
+        return handed
+
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
         their parent organ (NV-Segment-CT's kidney cysts → kidney), then the add-on's voxels are written over."""
-        merged = sitk.GetArrayFromImage(label_map)  # a copy
-        for shared_id in self.outputs.values():
-            if (parent := labels.BY_ID[shared_id].parent) is not None:
-                merged[merged == shared_id] = parent
+        merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
             merged[found == value] = shared_id

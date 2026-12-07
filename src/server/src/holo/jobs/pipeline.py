@@ -28,7 +28,7 @@ from holo.processing.occlusion import Occlusion
 from holo.segmentation import labels
 from holo.segmentation.addons import ADDONS, AddOn
 from holo.segmentation.engines import ENGINES, Engine
-from holo.segmentation.postprocess import remove_out_of_place_pieces, remove_stray_pieces, spine_scale
+from holo.segmentation.postprocess import clean_up, missing_organs, spine_scale
 from holo.timing import StageTimer
 
 log = logging.getLogger(__name__)
@@ -97,16 +97,25 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         engine = loaded.engines[job.model]
         record.engine = engine.describe()
         segmentation = engine.segment(job.ct, timer, progress.inference if progress else None)
-        label_map = _run_addons(job, loaded, segmentation.labels, timer, outcome, progress)
+        label_map, ran = _run_addons(job, loaded, segmentation.labels, timer, outcome, progress)
         model_grid = _finer(segmentation.model_grid, label_map)
         with timer("post-processing"):
             from_addons = _written_by_addons(segmentation.labels, label_map)
-            label_map, model_grid, record.height_check = _clean_up(label_map, model_grid)
+            second = segmentation.second
+            model_grid_second = segmentation.model_grid_second if model_grid is not None else None
+            for addon in ran:  # the second labels can't bring back a structure an add-on replaced
+                second = None if second is None else addon.hand_back(second)
+                model_grid_second = None if model_grid_second is None else addon.hand_back(model_grid_second)
+            label_map, model_grid, record.height_check, record.warnings = _clean_up(
+                label_map, model_grid, second, model_grid_second, frozenset(from_addons)
+            )
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
-            ids = np.unique(sitk.GetArrayViewFromImage(label_map))
-            (job.folder / store.LABEL_TABLE).write_text(json.dumps(labels.table_for(ids), indent=2), encoding="utf-8")
+            ids, counts = np.unique(sitk.GetArrayViewFromImage(label_map), return_counts=True)
+            voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000  # mm³ to mL
+            table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml)
+            (job.folder / store.LABEL_TABLE).write_text(json.dumps(table, indent=2), encoding="utf-8")
         with timer("meshing"):
             _mesh(label_map, job.folder, model_grid, from_addons)
         record.status = Status.done
@@ -129,8 +138,10 @@ def _run_addons(
     timer: StageTimer,
     outcome: store.AddonOutcome,
     progress: eta.Progress | None = None,
-) -> sitk.Image:
-    """Record the outcome of each requested add-on in ADDONS order and continue even if one fails."""
+) -> tuple[sitk.Image, list[AddOn]]:
+    """Record the outcome of each requested add-on in ADDONS order and continue even if one fails; the merged map and
+    the add-ons that ran."""
+    ran: list[AddOn] = []
     for name in ADDONS:
         if name not in job.addons:
             continue
@@ -155,28 +166,35 @@ def _run_addons(
         else:
             label_map = merged
             outcome.run.append(addon.describe())
-    return label_map
+            ran.append(addon)
+    return label_map, ran
 
 
 def _clean_up(
-    label_map: sitk.Image, model_grid: sitk.Image | None
-) -> tuple[sitk.Image, sitk.Image | None, store.HeightCheck]:
-    """Out-of-place pieces dropped, then stray ones: the other way round, a misplaced piece larger than the real organ
-    would get the organ dropped as stray. Both maps use one height scale, from the finer map, so that the slices and the
-    mesh agree; each map's pieces are still judged on that map."""
+    label_map: sitk.Image,
+    model_grid: sitk.Image | None,
+    second: sitk.Image | None = None,
+    model_grid_second: sitk.Image | None = None,
+    from_addons: frozenset[int] = frozenset(),
+) -> tuple[sitk.Image, sitk.Image | None, store.HeightCheck, list[str]]:
+    """Both maps cleaned (postprocess.clean_up), with one height scale and one midline, from the finer map, so that
+    the slices and the mesh agree; each map's pieces are still judged on that map. Add-on labels are left to the
+    add-ons' own rules. Also the warnings for run.json: the height check skipped, major organs missing."""
     scale = spine_scale(model_grid if model_grid is not None else label_map)
-    check = store.HeightCheck()
+    check, warnings = store.HeightCheck(), []
     if isinstance(scale, str):
         log.info("Height check skipped: %s", scale)
         check.skipped = scale
-    else:
-        label_map, check.dropped_ml = remove_out_of_place_pieces(label_map, scale)
-        if model_grid is not None:
-            model_grid, _ = remove_out_of_place_pieces(model_grid, scale)
-    label_map = remove_stray_pieces(label_map)
+        warnings.append(f"Height check skipped: {scale}")
+    judged = None if isinstance(scale, str) else scale
+    midline = None
     if model_grid is not None:
-        model_grid = remove_stray_pieces(model_grid)
-    return label_map, model_grid, check
+        model_grid, _, midline = clean_up(model_grid, judged, None, model_grid_second)
+    label_map, check.dropped_ml, _ = clean_up(label_map, judged, midline, second, from_addons)
+    if judged is not None and (missing := missing_organs(label_map, judged)):
+        log.warning("Major organs missing though the scan covers them: %s", missing)
+        warnings += [f"No {organ} found, though the scan covers it" for organ in missing]
+    return label_map, model_grid, check, warnings
 
 
 def _finer(model_grid: sitk.Image | None, label_map: sitk.Image) -> sitk.Image | None:

@@ -37,8 +37,8 @@ class Engine:
     """Liver block, spleen block, one stray liver voxel; optionally raises, or holds halfway through inference until
     `release` is set. Its work is WORK units for any CT."""
 
-    def __init__(self, error=None, hold=False):
-        self.error, self.running, self.most_at_once = error, 0, 0
+    def __init__(self, error=None, hold=False, second=False):
+        self.error, self.running, self.most_at_once, self.second = error, 0, 0, second
         self.halfway, self.release = threading.Event(), threading.Event()
         if not hold:
             self.release.set()
@@ -69,7 +69,11 @@ class Engine:
             array[STRAY] = LIVER
             image = sitk.GetImageFromArray(array)
             image.CopyInformation(ct)
-            return Segmentation(image)
+            if not self.second:
+                return Segmentation(image)
+            fallback = sitk.GetImageFromArray(np.full(array.shape, VESSEL, np.uint8))  # every second label a vessel
+            fallback.CopyInformation(ct)
+            return Segmentation(image, second=fallback)
         finally:
             self.running -= 1
 
@@ -82,6 +86,13 @@ class AddOn:
 
     def describe(self):
         return {"addon": self.behaviour}
+
+    def hand_back(self, image):
+        array = sitk.GetArrayFromImage(image)
+        array[array == VESSEL] = LIVER  # as the liver add-on: the base model's vessels go back to the liver
+        handed = sitk.GetImageFromArray(array)
+        handed.CopyInformation(image)
+        return handed
 
     def run(self, ct, label_map):
         if self.behaviour == "fail":
@@ -194,8 +205,10 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     assert array[STRAY] == 0  # post-processing ran
 
     table = json.loads((folder / "labels.json").read_text(encoding="utf-8"))
-    assert table == labels.table_for(np.unique(array))
+    voxel_ml = np.prod(label_map.GetSpacing()) / 1000
     assert set(table) == {str(LIVER), str(SPLEEN)}
+    for label_id, entry in table.items():
+        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml)[label_id]
 
 
 def test_run_json_records_the_job(server, tmp_path):
@@ -209,6 +222,7 @@ def test_run_json_records_the_job(server, tmp_path):
     stages = record["timing"]["stages"]
     assert {"writing ct", "inference", "post-processing", "writing labels", "meshing"} <= set(stages)
     assert {"peak_device_gb", "peak_ram_gb"} <= set(record["timing"]) and record["seconds"] >= 0
+    assert record["warnings"] == ["Height check skipped: 0 vertebrae to measure from, fewer than 3"]  # no spine
 
 
 def test_done_job_listed_with_downloadable_files(server, tmp_path):
@@ -226,8 +240,11 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     assert [(f["id"], f["file_type"], f["mesh_style"]) for f in record["files"]] == [
         (f"{job_id}-ct", "nifti", None),
         (f"{job_id}-labels", "nifti_segmented", None),
+        (f"{job_id}-label-table", "label_table", None),
         (f"{job_id}-mesh-coloured", "mz3", "coloured"),
     ]
+    table = server.client.get(f"/files/{job_id}-label-table").json()
+    assert table == json.loads((folder_of(job_id, tmp_path) / "labels.json").read_text(encoding="utf-8"))
     assert server.client.get(f"/files/{job_id}-mesh-coloured").content == b"mesh"
     ct = server.client.get(f"/files/{job_id}-ct").content
     assert ct == (folder_of(job_id, tmp_path) / "ct.nii").read_bytes()
@@ -376,7 +393,18 @@ def test_addon_outcomes_recorded_and_job_continues(start_server, tmp_path, ready
     table = json.loads((folder / "labels.json").read_text(encoding="utf-8"))
     assert (str(VESSEL) in table) == expected["ran"]
     if expected["ran"]:
-        assert table[str(VESSEL)] == {"name": "hepatic vessel", "parent": LIVER}
+        assert (table[str(VESSEL)]["name"], table[str(VESSEL)]["parent"]) == ("hepatic vessel", LIVER)
+
+
+@pytest.mark.parametrize(("sent", "handed_back"), [("liver", True), ("", False)])
+def test_second_labels_lose_the_structures_an_addon_replaced(start_server, tmp_path, monkeypatch, sent, handed_back):
+    seen = []
+    clean_up = pipeline._clean_up
+    monkeypatch.setattr(pipeline, "_clean_up", lambda *args: seen.append(args[2]) or clean_up(*args))
+    server = start_server(engine=Engine(second=True), addons={"liver": AddOn("vessels")})
+    wait(server, server.post(nifti(tmp_path), addons=sent).json()["id"], "done")
+    (second,) = seen
+    assert set(np.unique(sitk.GetArrayViewFromImage(second))) == {LIVER if handed_back else VESSEL}
 
 
 @pytest.mark.parametrize("data", [{}, {"addons": ""}])  # Swagger UI sends one empty item by default
