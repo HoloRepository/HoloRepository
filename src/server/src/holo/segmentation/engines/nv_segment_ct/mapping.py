@@ -37,8 +37,8 @@ def choose(scores: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
     Label: the release's rule, the best of EVERYTHING's channels (the first on a tie), 0 where every score is ≤ 0;
     then the airway where its score is > 0 and the label is background or a lung lobe (the bronchi run inside the
-    lungs). Second label: the next best channel where its score is > 0, else 0; what a piece the height check drops
-    becomes. `scores` is left as it was (changed in place meanwhile: no copy of it is made).
+    lungs). Second label: the next best channel where its score is > 0, else 0; where the airway is laid, the label it
+    displaced (the lung lobe, or 0); what a piece the height check drops becomes. `scores` is left as it was (changed in place meanwhile: no copy of it is made).
     """
     ids, lungs = _tables(scores.device)
     classes = scores[:-1]
@@ -52,6 +52,7 @@ def choose(scores: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     classes.scatter_(0, winner, kept)
     second = torch.where(runner_up > 0, ids[second_channel], 0)
     airway = (scores[-1] > 0) & ((best <= 0) | lungs[channel])
+    second = torch.where(airway, labels, second)
     return torch.where(airway, AIRWAY, labels).to(torch.uint8), second.to(torch.uint8)
 
 

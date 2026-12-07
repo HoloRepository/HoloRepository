@@ -395,6 +395,16 @@ def test_the_airway_is_laid_over_background_and_lung(best, airway, expected):
     assert choose(scores)[0].item() == expected
 
 
+def test_where_the_airway_is_laid_the_second_label_is_what_it_displaced():
+    scores = torch.full((len(CHANNELS), 3), -1.0)
+    scores[LUNG, 0], scores[0, 0] = 2.0, 1.0  # over a lobe whose runner-up is channel 0
+    scores[0, 1] = 1.0  # over channel 0: not laid
+    scores[-1] = 0.5  # the airway everywhere; column 2 is background
+    labels, second = choose(scores)
+    assert labels.tolist() == [AIRWAY, EVERYTHING[0], AIRWAY]
+    assert second.tolist() == [EVERYTHING[LUNG], 0, 0]
+
+
 def test_the_model_is_asked_for_the_airway_after_the_117_classes():
     assert len(EVERYTHING) == 117 and AIRWAY not in EVERYTHING and CHANNELS == (*EVERYTHING, AIRWAY)
 
