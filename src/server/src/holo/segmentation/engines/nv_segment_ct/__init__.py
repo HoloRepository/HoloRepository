@@ -33,7 +33,10 @@ class NVSegmentCT(Engine):
         start = time.perf_counter()
         weights = ensure_weights()[WEIGHTS]
         if device.type == "cuda":
-            torch.backends.cudnn.benchmark = True  # fastest conv algorithms for the fixed window size
+            # The same labels on every run (with one window per pass, inference.per_pass): autotuned algorithms change
+            # between runs and differ by 30-120 voxels per scan. Costs about 11% of inference on cream (Quadro RTX 6000), saves the autotuning's 5 s first job.
+            torch.backends.cudnn.benchmark = False
+            torch.backends.cudnn.deterministic = True
         self.model = model.build(weights, device)
         loaded = time.perf_counter()
         self.window_gb = model.warm_up(self.model, device)
@@ -66,7 +69,9 @@ class NVSegmentCT(Engine):
             with timer("mapping back"):
                 label_map.add(slab)
         with timer("mapping back"):
-            segmentation = Segmentation(label_map.image(), label_map.model_grid_image())
+            segmentation = Segmentation(
+                label_map.image(), label_map.model_grid_image(), label_map.image(True), label_map.model_grid_image(True)
+            )
         if progress:  # the end: after the last slabs' mapping back, which the ETA counts as inference
             windows = sum(len(row.windows) for row in rows)
             progress(windows, windows)

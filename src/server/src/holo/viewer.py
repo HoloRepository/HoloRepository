@@ -30,8 +30,8 @@ async def viewer_texture(name: str) -> FileResponse:
 
 
 @router.get("/viewer/labels/{job_id}")
-async def viewer_labels(job_id: str) -> dict[str, dict[str, str | int | None]]:
-    """The job's labels.json: names for the label ids, shown when hovering a label."""
+async def viewer_labels(job_id: str) -> dict[str, dict[str, str | int | float | None]]:
+    """The job's labels.json: names and volumes for the label ids, shown in the organ list and when hovering."""
     if (folder := store.folder(job_id)) is None or not (path := folder / store.LABEL_TABLE).is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No labels for job {job_id}.")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -111,6 +111,7 @@ VIEWER_HTML = """<!doctype html>
     width: 30px; height: 35px; padding-right: 4px; margin: 0; cursor: pointer; }
   .organ-row { padding: 6px 4px; border-radius: 4px; }
   .organ-name { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 9px; margin: 0; cursor: pointer; }
+  .organ-ml { margin-left: 6px; color: var(--muted); font-size: 12px; white-space: nowrap; }
   .organ-opacity { margin: 2px 0 0; padding-left: 29px; color: var(--muted); font-size: 11px; }
   .organ-opacity input { min-width: 0; height: 14px; }
   .organ-opacity output { width: 36px; text-align: right; }
@@ -215,16 +216,24 @@ const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: fa
                         multiplanarShowRender: SHOW_RENDER.NEVER });
 await nv.attachTo("gl");
 window.nv = nv; // for poking at the scene from the browser console
-let names = {}; // label id → {name, parent}, from the job's labels.json
+let names = {}; // label id → {name, parent, ml}, from the job's labels.json
 let parts = [];
 const hiddenLabels = new Set();
 const organAlpha = new Map(); // label id → 0..1; missing means opaque
 const alphaOf = (label) => organAlpha.get(label) ?? 1;
 const organName = (id) => (names[id]?.name ?? `Label ${id}`)
   .replace(/(^|[ -])[a-z]/g, (letter) => letter.toUpperCase());
+// "1,739 mL", "4.5 mL", "< 0.1 mL"; "" when the job's labels.json has no volume
+function organVolume(id) {
+  const ml = names[id]?.ml;
+  if (typeof ml !== "number") return "";
+  if (ml < 0.1) return "< 0.1 mL";
+  return `${ml.toLocaleString("en-GB", { maximumFractionDigits: ml < 10 ? 1 : 0 })} mL`;
+}
+const organLabel = (id) => [organName(id), organVolume(id)].filter(Boolean).join(" · ");
 nv.onLocationChange = (data) => {
   const id = Math.round(data.values?.[1]?.value ?? 0);
-  $("hover").textContent = `${data.string}${id ? ` · ${organName(id)}` : ""}`;
+  $("hover").textContent = `${data.string}${id ? ` · ${organLabel(id)}` : ""}`;
 };
 
 let mode = "3d";
@@ -427,7 +436,7 @@ $("gl").addEventListener("pointermove", (event) => {
     hoverFrame = 0;
     const label = organAt(pointer);
     meshHover.hidden = !label;
-    if (label) meshHover.textContent = organName(label);
+    if (label) meshHover.textContent = organLabel(label);
   });
 });
 
@@ -770,7 +779,15 @@ function organRow(part) {
   box.type = "checkbox";
   box.value = label;
   box.onchange = () => setOrgansVisible([part], box.checked);
-  toggle.append(swatch, organName(label), box);
+  const name = document.createElement("span");
+  name.textContent = organName(label);
+  if (organVolume(label)) {
+    const volume = document.createElement("span");
+    volume.className = "organ-ml";
+    volume.textContent = organVolume(label);
+    name.append(volume);
+  }
+  toggle.append(swatch, name, box);
   row.append(toggle, opacityControl(organName(label), [part]));
   return row;
 }
@@ -944,6 +961,16 @@ async function loadRecords() {
   return lastRecords;
 }
 
+function duration(secs) {
+  return secs < 60 ? `${secs} s` : `${Math.floor(secs / 60)} min ${String(secs % 60).padStart(2, "0")} s`;
+}
+
+// The server's estimate (null while the engine loads or the scan's size is unknown): left out until there is one.
+function etaText(eta) {
+  if (eta == null) return "";
+  return eta > 0 ? ` · about ${duration(eta)} left` : " · almost done";
+}
+
 async function poll(jobId) {
   const started = Date.now();
   for (;;) {
@@ -952,7 +979,9 @@ async function poll(jobId) {
     const secs = Math.round((Date.now() - started) / 1000);
     if (s.status === "done") return;
     if (s.status === "error") throw new Error(s.msg || "The job failed.");
-    setStatus(`${s.status === "in_queue" ? "Waiting in queue" : "Segmenting"}… ${secs} s`, "busy");
+    const ahead = s.queue_position ? ` (${s.queue_position} ${s.queue_position === 1 ? "job" : "jobs"} ahead)` : "";
+    const what = s.status === "in_queue" ? `Waiting in queue${ahead}` : "Segmenting";
+    setStatus(`${what}… ${duration(secs)}${etaText(s.eta_seconds)}`, "busy");
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
 }

@@ -56,6 +56,28 @@ public sealed class NiftiImage
         return (i, j, k);
     }
 
+    /// <summary>Whether a path names a NIfTI file (.nii or .nii.gz), by its extension.</summary>
+    public static bool IsNiftiPath(string path) =>
+        path.EndsWith(".nii", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".nii.gz", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Reads a NIfTI scan from disk as a series. Its metadata names the file, which Find organs sends on unchanged.
+    /// </summary>
+    public static LoadedSeries LoadSeries(string path)
+    {
+        string name = Path.GetFileName(path);
+        string title = name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? name[..^3] : name;
+        title = title.EndsWith(".nii", StringComparison.OrdinalIgnoreCase) ? title[..^4] : title;
+        return Load(path).ToSeries(new StudyMetadata
+        {
+            SeriesDescription = title,
+            Source = "NIfTI",
+            SourcePath = path,
+            SourceFiles = [path],
+            SourceFormat = SeriesFormat.Nifti,
+        });
+    }
+
     public static NiftiImage Load(string path)
     {
         using var stream = File.OpenRead(path);

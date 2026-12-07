@@ -79,12 +79,12 @@ public sealed class AppServices
     // ---- HoloRepository server ----------------------------------------------------------------
 
     /// <summary>
-    /// Connected to the server at the address shown in Settings. A connection checked for another address does not
+    /// Connected to the server at the address set on the Server page. A connection checked for another address does not
     /// count: editing the address ends it, so no scan goes to a server that was not checked.
     /// </summary>
     public bool IsConnected => _api is not null && _apiAddress == ServerAddress.Parse(Settings.ServerAddress);
 
-    /// <summary>Starts and stops the server on this computer from the Settings page (see <see cref="LocalServer"/>).</summary>
+    /// <summary>Starts and stops the server on this computer from the Server page (see <see cref="LocalServer"/>).</summary>
     public LocalServer Server { get; }
 
     /// <summary>Checks the server at <see cref="AppSettings.ServerAddress"/> answers, then uses it for Find organs.</summary>
@@ -120,7 +120,7 @@ public sealed class AppServices
         ServerChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>Called when the server address in Settings was edited: a connection to another address ends.</summary>
+    /// <summary>Called when the server address on the Server page was edited: a connection to another address ends.</summary>
     public void ServerAddressEdited()
     {
         if (_api is not null && !IsConnected) Disconnect();
@@ -142,7 +142,17 @@ public sealed class AppServices
     /// </summary>
     public (ISegmentationService Service, IDisposable Lease) BeginSegmentation()
     {
-        if (!IsConnected || _api is not { } api) return (_demoSegmentation, new Lease(() => { }));
+        var (server, lease) = BeginServerWork();
+        return (server ?? (ISegmentationService)_demoSegmentation, lease);
+    }
+
+    /// <summary>
+    /// The server for work such as listing and opening its scans (null when not connected), and a lease that keeps its
+    /// client alive until the work ends, as <see cref="BeginSegmentation"/> does.
+    /// </summary>
+    public (RemoteSegmentationService? Server, IDisposable Lease) BeginServerWork()
+    {
+        if (!IsConnected || _api is not { } api) return (null, new Lease(() => { }));
         _inUse[api] = _inUse.GetValueOrDefault(api) + 1;
         return (new RemoteSegmentationService(api), new Lease(() =>
         {
@@ -169,7 +179,7 @@ public sealed class AppServices
     private (HoloRepositoryApiClient Api, Uri Address) CreateApi()
     {
         var uri = ServerAddress.Parse(Settings.ServerAddress)
-                  ?? throw new InvalidOperationException("The server address is not valid. Check it under Settings › Advanced.");
+                  ?? throw new InvalidOperationException("The server address is not valid. Check it on the Server page (shown with Settings › Advanced › Show technical details).");
         if (ServerAddress.WhyNotForScans(uri) is { } reason) throw new InvalidOperationException(reason);
         return (new HoloRepositoryApiClient(uri), uri);
     }

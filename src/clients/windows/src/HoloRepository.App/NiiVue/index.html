@@ -13,11 +13,16 @@
     /* Position, value and organ name under the cursor on the slices, as in the server's viewer. */
     #hover { position: absolute; left: 12px; bottom: 10px; color: #8b95a3; pointer-events: none;
              font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    /* The organ under the cursor in 3D, as in the server's viewer. */
+    #meshHover { position: absolute; right: 12px; top: 10px; padding: 4px 8px; border-radius: 6px; pointer-events: none;
+                 background: rgba(22, 27, 34, 0.9); border: 1px solid #30363d; color: #e6edf3;
+                 font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
   <div id="hover"></div>
+  <div id="meshHover" hidden></div>
   <script src="niivue.umd.js"></script>
   <script src="holo-niivue.js"></script>
 </body>

@@ -12,7 +12,7 @@ from monai.data.utils import dense_patch_slices
 from monai.inferers.utils import _get_scan_interval
 
 from holo.devices import GB, Device
-from holo.segmentation.engines.nv_segment_ct.model import EVERYTHING, VISTA3D, WINDOW, forward
+from holo.segmentation.engines.nv_segment_ct.model import CHANNELS, VISTA3D, WINDOW, forward
 from holo.timing import StageTimer
 
 log = logging.getLogger(__name__)
@@ -65,7 +65,14 @@ class Slab:
     """Finished scores for a run of Z slices: no later window can change them."""
 
     z: slice  # Z range in the unpadded image
-    scores: torch.Tensor  # [117, X, Y, dz] float32 on the device, averaged over the windows covering each voxel
+    scores: torch.Tensor  # [118, X, Y, dz] (CHANNELS) float32 on the device, averaged over the windows covering it
+
+
+def per_pass(device: Device, window_gb: float | None) -> int:
+    """Windows per forward call. One on CUDA: the scores depend slightly on how many windows run together (2 or 4
+    against 1: about 130 voxels of 20 M labelled differently on cream), and free memory would decide that, so the
+    labels would change with what else is on the GPU. Costs about 7% of inference there (3.31 → 3.54 s, amos_0004)."""
+    return 1 if device.type == "cuda" else windows_per_pass(device.free_gb(), window_gb)
 
 
 def windows_per_pass(free_gb: float | None, window_gb: float | None) -> int:
@@ -101,10 +108,10 @@ def stream(
         # The plan below reads the driver's free memory, which counts PyTorch's cache as used: hand back what
         # preprocessing (or a job before) left cached, so the plan sees all the memory there is.
         device.empty_cache()
-        where = buffer_device(len(EVERYTHING) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
-        score_buffer = torch.zeros(len(EVERYTHING), X, Y, WINDOW, device=where)  # sums over windows
+        where = buffer_device(len(CHANNELS) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
+        score_buffer = torch.zeros(len(CHANNELS), X, Y, WINDOW, device=where)  # sums over windows
         count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
-        n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
+        n = per_pass(device, window_gb)  # after the buffers, so their memory is counted
     base = 0  # padded Z of the buffers' first slice
 
     xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)

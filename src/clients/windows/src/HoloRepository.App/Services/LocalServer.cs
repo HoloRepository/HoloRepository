@@ -4,9 +4,9 @@ using HoloRepository.Core.Segmentation;
 namespace HoloRepository.App.Services;
 
 /// <summary>
-/// Starts and stops the HoloRepository server on this computer from the Settings page (Start server / Stop server), so
+/// Starts and stops the HoloRepository server on this computer from the Server page (Start server / Stop server), so
 /// nobody has to start it from a terminal. Only for a plain http address on this computer with no path
-/// (http://127.0.0.1:8000/), which is what the started server listens on, and a server folder set under Settings › Advanced. The server runs hidden; its output goes to logs\server-console.log. A server the
+/// (http://127.0.0.1:8000/), which is what the started server listens on, and a server folder set on the Server page. The server runs hidden; its output goes to logs\server-console.log. A server the
 /// app started is stopped when the app closes (it holds a lot of GPU memory); one started elsewhere is left alone.
 /// </summary>
 public sealed class LocalServer

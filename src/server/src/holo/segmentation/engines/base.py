@@ -17,6 +17,11 @@ class Segmentation:
     """uint16 label map on the CT's grid: what is saved and shown in the slice view."""
     model_grid: sitk.Image | None = None
     """The same labels on the grid the model predicted on (finer than thick-slice CT): meshed when it is finer."""
+    second: sitk.Image | None = None
+    """Per voxel of `labels`, the model's next best label where it scores it as present, else 0: what a piece the
+    clean-up finds out of place becomes. None: the engine has none."""
+    model_grid_second: sitk.Image | None = None
+    """The same on `model_grid`."""
 
 
 class Engine(ABC):

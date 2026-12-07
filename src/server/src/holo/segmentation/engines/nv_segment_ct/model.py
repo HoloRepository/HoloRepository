@@ -15,7 +15,11 @@ log = logging.getLogger(__name__)
 WINDOW = 128  # voxels per side
 # The release's EVERYTHING_LABEL: 1-132 minus parent classes (2, 20, 21), tumours/lesions and 16, 18, 25, 131, 132.
 EXCLUDED = {2, 16, 18, 20, 21, 23, 24, 25, 26, 27, 128, 129, 130, 131, 132}
-EVERYTHING = tuple(i for i in range(1, 133) if i not in EXCLUDED)  # 117 ids, in output channel order
+EVERYTHING = tuple(i for i in range(1, 133) if i not in EXCLUDED)  # 117 ids the label is chosen among
+# Also asked for the airway: left out of the release's everything mode, but it needs no clicks. Not chosen among the
+# others; laid over background and lung (mapping.choose). One more class: about 1/118 more inference work.
+AIRWAY = 132
+CHANNELS = (*EVERYTHING, AIRWAY)  # classes asked of the model, in output channel order
 
 
 def build(weights: Path, device: Device) -> VISTA3D:
@@ -27,11 +31,11 @@ def build(weights: Path, device: Device) -> VISTA3D:
 
 
 def forward(model: VISTA3D, windows: torch.Tensor, coords: Sequence[Sequence[slice]], device: Device) -> torch.Tensor:
-    """Scores [n, 117, 128³] for windows [n, 1, 128³], called as MONAI's sliding window does.
+    """Scores [n, 118, 128³] (CHANNELS) for windows [n, 1, 128³], called as MONAI's sliding window does.
 
     `coords`: each window's slices in the padded volume (with_coord=True).
     """
-    classes = torch.tensor(EVERYTHING, device=device.device).unsqueeze(1)  # [117, 1]
+    classes = torch.tensor(CHANNELS, device=device.device).unsqueeze(1)  # [118, 1]
     reduced = device.precision is not None
     with torch.inference_mode(), torch.autocast(device.type, dtype=device.precision, enabled=reduced):
         return model(windows, patch_coords=list(coords), class_vector=classes, transpose=True)
@@ -45,7 +49,7 @@ def warm_up(model: VISTA3D, device: Device) -> float | None:
     window = torch.zeros(1, 1, WINDOW, WINDOW, WINDOW, device=device.device)
     coords = [(slice(0, 1), slice(None), slice(0, WINDOW), slice(0, WINDOW), slice(0, WINDOW))]
     scores = forward(model, window, coords, device)
-    if scores.shape[1] != len(EVERYTHING):
-        raise RuntimeError(f"NV-Segment-CT returned {scores.shape[1]} classes, expected {len(EVERYTHING)}")
+    if scores.shape[1] != len(CHANNELS):
+        raise RuntimeError(f"NV-Segment-CT returned {scores.shape[1]} classes, expected {len(CHANNELS)}")
     peak, _ = device.peak_gb()  # syncs first
     return None if peak is None or before is None else round(max(peak - before, 0.0), 2)

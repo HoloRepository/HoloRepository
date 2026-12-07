@@ -8,22 +8,69 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using System.ComponentModel;
+using System.Globalization;
 using Windows.UI;
 
 namespace HoloRepository.App.Pages;
 
 /// <summary>Row shown in the organs list.</summary>
-public sealed class StructureRow(SegmentedStructure structure, bool visible)
+public sealed class StructureRow(SegmentedStructure structure, bool visible) : INotifyPropertyChanged
 {
+    private bool _isVisible = visible;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
     public byte Label => structure.Label;
     public string Name => structure.Name;
     public string VolumeText => structure.VoxelCount > 0 ? structure.VolumeText : string.Empty;
-    public bool IsVisible { get; } = visible;
     public SolidColorBrush Brush { get; } = new(Color.FromArgb(255, structure.Colour.R, structure.Colour.G, structure.Colour.B));
+
+    public bool IsVisible
+    {
+        get => _isVisible;
+        set
+        {
+            if (_isVisible == value) return;
+            _isVisible = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsVisible)));
+        }
+    }
 }
 
 /// <summary>
-/// Multi-planar + 3D workspace. Each instance (main window or a pop-out window) keeps its own camera.
+/// A group in the organs list (e.g. Ribcage): one tick box for the whole group, expanded to tick single organs. A group
+/// of one organ is shown as that organ's row alone.
+/// </summary>
+public sealed class StructureGroupRow : INotifyPropertyChanged
+{
+    public StructureGroupRow(StructureGroup group, ISet<byte> hidden)
+    {
+        Name = group.Name;
+        Rows = group.Structures.Select(s => new StructureRow(s, !hidden.Contains(s.Label))).ToList();
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public string Name { get; }
+    public IReadOnlyList<StructureRow> Rows { get; }
+    public string CountText => Rows.Count.ToString(CultureInfo.CurrentCulture);
+    public Visibility GroupVisibility => Rows.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SingleVisibility => Rows.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>Ticked when every organ is shown, cleared when none is, and in between otherwise.</summary>
+    public bool? State => Rows.All(r => r.IsVisible) ? true : Rows.Any(r => r.IsVisible) ? null : false;
+
+    /// <summary>Takes the shown and hidden organs from <paramref name="hidden"/>.</summary>
+    public void Sync(ISet<byte> hidden)
+    {
+        foreach (var row in Rows) row.IsVisible = !hidden.Contains(row.Label);
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(State)));
+    }
+}
+
+/// <summary>
+/// Multi-planar + 3D workspace.
 /// </summary>
 public sealed partial class ViewerPage : Page
 {
@@ -110,7 +157,6 @@ public sealed partial class ViewerPage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter is "secondary") NewWindowButton.Visibility = Visibility.Collapsed;
         await OpenSeriesAsync(_services.CurrentSeriesId);
     }
 
@@ -121,7 +167,6 @@ public sealed partial class ViewerPage : Page
     }
 
     // The page is cached while other pages are shown, so it stays subscribed and keeps following the open scan.
-    // Subscriptions are only dropped when the hosting window closes.
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (_subscribed) return;
@@ -129,18 +174,6 @@ public sealed partial class ViewerPage : Page
         _services.CurrentSeriesChanged += Services_CurrentSeriesChanged;
         _services.TechnicalDetailsChanged += Services_TechnicalDetailsChanged;
         _services.SegmentationChanged += Services_SegmentationChanged;
-    }
-
-    public void Detach()
-    {
-        if (!_subscribed) return;
-        _subscribed = false;
-        _services.CurrentSeriesChanged -= Services_CurrentSeriesChanged;
-        _services.TechnicalDetailsChanged -= Services_TechnicalDetailsChanged;
-        _services.SegmentationChanged -= Services_SegmentationChanged;
-        _segmentCts?.Cancel();
-        NiiVueHost.ReleaseScene(_niivueFolder);
-        _niivueFolder = null;
     }
 
     private void Services_CurrentSeriesChanged(object? sender, EventArgs e) =>
@@ -601,7 +634,7 @@ public sealed partial class ViewerPage : Page
             Title = connected ? "HoloRepository server" : "Offline demo",
             Message = connected
                 ? "The scan is sent to your hospital's HoloRepository server for analysis. Results come back to this computer."
-                : "You are not connected to the HoloRepository server, so a simple offline demo will be used instead of the hospital's models. Connect under Settings.",
+                : "You are not connected to the HoloRepository server, so a simple offline demo will be used instead of the hospital's models. Connect on the Server page.",
         };
 
         var dialog = new ContentDialog
@@ -730,7 +763,7 @@ public sealed partial class ViewerPage : Page
         }
 
         OrgansPanel.Visibility = Visibility.Visible;
-        StructureList.ItemsSource = result.Structures.Select(s => new StructureRow(s, !_hiddenStructures.Contains(s.Label))).ToList();
+        StructureList.ItemsSource = StructureGroups.Arrange(result.Structures).Select(g => new StructureGroupRow(g, _hiddenStructures)).ToList();
         UpdateShowHideAll();
         string header = $"{result.Description} · {result.Source} · {result.CompletedAt.ToLocalTime():HH:mm}";
         if (Technical)
@@ -746,8 +779,29 @@ public sealed partial class ViewerPage : Page
         if (sender is not CheckBox { Tag: byte label } box) return;
         if (box.IsChecked == true) _hiddenStructures.Remove(label);
         else _hiddenStructures.Add(label);
-        UpdateShowHideAll();
+        SyncStructureRows();
         await RefreshAllAsync();
+    }
+
+    /// <summary>A group's tick box: shows the whole group unless all of it is shown, which hides it.</summary>
+    private async void GroupCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { Tag: StructureGroupRow group }) return;
+        bool show = group.State != true;
+        foreach (var row in group.Rows)
+        {
+            if (show) _hiddenStructures.Remove(row.Label);
+            else _hiddenStructures.Add(row.Label);
+        }
+        SyncStructureRows();
+        await RefreshAllAsync();
+    }
+
+    /// <summary>Brings the organ and group tick boxes in line with the hidden organs, keeping open groups open.</summary>
+    private void SyncStructureRows()
+    {
+        foreach (var group in StructureList.ItemsSource as IEnumerable<StructureGroupRow> ?? []) group.Sync(_hiddenStructures);
+        UpdateShowHideAll();
     }
 
     private void UpdateShowHideAll()
@@ -790,14 +844,14 @@ public sealed partial class ViewerPage : Page
     private async void ShowAllStructures_Click(object sender, RoutedEventArgs e)
     {
         _hiddenStructures.Clear();
-        RefreshSegmentationUi();
+        SyncStructureRows();
         await RefreshAllAsync();
     }
 
     private async void HideAllStructures_Click(object sender, RoutedEventArgs e)
     {
         foreach (var s in _services.SegmentationFor(_seriesId)?.Structures ?? []) _hiddenStructures.Add(s.Label);
-        RefreshSegmentationUi();
+        SyncStructureRows();
         await RefreshAllAsync();
     }
 
@@ -885,32 +939,10 @@ public sealed partial class ViewerPage : Page
         Request3D();
     }
 
-    private async void Reset_Click(object sender, RoutedEventArgs e)
-    {
-        ResetView();
-        await RefreshAllAsync();
-    }
-
     private async void LoadSample_Click(object sender, RoutedEventArgs e)
     {
         var info = await _services.Daemon.LoadSampleAsync();
         _services.CurrentSeriesId = info.Id;
         await OpenSeriesAsync(info.Id);
-    }
-
-    private void NewWindow_Click(object sender, RoutedEventArgs e)
-    {
-        var frame = new Frame();
-        var window = new Window
-        {
-            Title = "HoloRepository · Viewer",
-            Content = frame,
-            SystemBackdrop = new MicaBackdrop(),
-        };
-        frame.Navigate(typeof(ViewerPage), "secondary");
-        WindowHelper.SizeAndCentre(window, 1280, 860);
-        window.Closed += (_, _) => (frame.Content as ViewerPage)?.Detach();
-        WindowHelper.Track(window);
-        window.Activate();
     }
 }
