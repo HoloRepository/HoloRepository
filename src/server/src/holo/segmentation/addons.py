@@ -89,6 +89,10 @@ class TotalSegmentatorAddOn(AddOn):
     kept: ClassVar[
         dict[str, str]
     ]  # the task's structures written to the label map (TotalSegmentator name → shared name)
+    # Base structures its voxels never replace (shared names): the lung-vessel model calls the left atrium "lung veins".
+    never_over: ClassVar[tuple[str, ...]] = ()
+    # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
+    absorbs: ClassVar[dict[str, str]] = {}
     # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
     config: dict[
         str, Any
@@ -99,6 +103,8 @@ class TotalSegmentatorAddOn(AddOn):
     margin: list[int]  # voxels added around the crop on each axis
     outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
     main_ids: frozenset[int]
+    protected_ids: frozenset[int]
+    absorbed_ids: dict[int, int]
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
@@ -114,6 +120,10 @@ class TotalSegmentatorAddOn(AddOn):
             value: labels.id_of(cls.kept[name]) for value, name in class_map[cls.task].items() if name in cls.kept
         }
         cls.main_ids = frozenset(labels.id_of(name) for name in cls.main)
+        cls.protected_ids = frozenset(labels.id_of(name) for name in cls.never_over)
+        if stray := set(cls.absorbs.values()) - set(cls.kept.values()):
+            raise KeyError(f"{cls.name} absorbs into {sorted(stray)}, which it doesn't write")
+        cls.absorbed_ids = {labels.id_of(base): labels.id_of(own) for base, own in cls.absorbs.items()}
 
     def __init__(self) -> None:
         self.device: Device | None = None
@@ -167,17 +177,21 @@ class TotalSegmentatorAddOn(AddOn):
         for shared_id in self.outputs.values():
             if (parent := labels.BY_ID[shared_id].parent) is not None:
                 array[array == shared_id] = parent
+        for base_id, own_id in self.absorbed_ids.items():
+            array[array == base_id] = own_id
         handed = sitk.GetImageFromArray(array)
         handed.CopyInformation(image)
         return handed
 
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
-        their parent organ (NV-Segment-CT's kidney cysts → kidney), then the add-on's voxels are written over."""
+        their parent organ (NV-Segment-CT's kidney cysts → kidney), structures it supersedes become its own, then the
+        add-on's voxels are written over, except on the structures it never replaces."""
         merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
+        free = ~np.isin(merged, list(self.protected_ids)) if self.protected_ids else np.True_
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
-            merged[found == value] = shared_id
+            merged[(found == value) & free] = shared_id
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
@@ -299,6 +313,8 @@ class LungVesselsAddOn(TotalSegmentatorAddOn):
         "lung_arteries": "lung arteries",
         "lung_veins": "lung veins",
     }  # not its airways: the base map has them
+    never_over = ("heart",)  # its "lung veins" reach into the left atrium: 116 mL of the heart on a whole-body scan
+    absorbs: ClassVar = {"pulmonary vein": "lung veins"}  # else left as scraps between its veins
 
 
 class NeckVesselsAddOn(TotalSegmentatorAddOn):
@@ -321,6 +337,7 @@ class PulmonaryArteryAddOn(TotalSegmentatorAddOn):
     kept: ClassVar = {
         "pulmonary_artery": "pulmonary artery"
     }  # not its heart chambers or aorta: the base map has the heart
+    never_over = ("heart",)  # the base heart keeps its shape: the trunk's root, inside it, stays heart
 
 
 class AbdominalArteriesAddOn(TotalSegmentatorAddOn):

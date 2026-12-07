@@ -25,6 +25,7 @@ from holo.segmentation.addons import (
     KidneyAddOn,
     LiverAddOn,
     LungVesselsAddOn,
+    PulmonaryArteryAddOn,
     from_nifti,
     to_nifti,
 )
@@ -314,6 +315,29 @@ def test_lung_vessels_merge_leaves_the_base_airway(predict):
     merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
     assert merged[0, 0, 0] == labels.id_of("airway")
     assert (merged[5, 5, 5], merged[5, 5, 6]) == (labels.id_of("lung arteries"), labels.id_of("lung veins"))
+
+
+def test_heart_side_addons_never_write_over_the_heart(predict):
+    heart, pv, veins = labels.id_of("heart"), labels.id_of("pulmonary vein"), labels.id_of("lung veins")
+    m = base_map()
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")  # 6400 voxels: enough to run
+    m[0:4, 0:20, 0:20] = heart  # 1600 voxels: 3.2 mL, enough for the heart add-ons to run
+    m[0, 30, 30] = pv
+    predict.output[0, 0:2, 0:2] = 4  # lung veins over the heart (its left atrium): stays heart
+    predict.output[3, 25, 0] = 4  # in the lung: written
+    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    assert (merged[0, 0:2, 0:2] == heart).all() and merged[3, 25, 0] == veins
+    assert merged[0, 30, 30] == veins  # the base pulmonary vein becomes lung veins
+    assert np.asarray(sitk.GetArrayViewFromImage(LungVesselsAddOn().hand_back(image(m))))[0, 30, 30] == veins
+
+    predict.output[...] = 0
+    predict.output[0, 0:2, 0:2] = 1  # heartchambers_highres's pulmonary artery... over the heart: stays heart
+    predict.output[5, 10, 10] = 1  # outside it (here liver: written)
+    pa = PulmonaryArteryAddOn
+    value = next(v for v, i in pa.outputs.items() if i == labels.id_of("pulmonary artery"))
+    predict.output[predict.output == 1] = value
+    merged = sitk.GetArrayViewFromImage(ready(pa).run(image(m), image(m)))
+    assert (merged[0, 0:2, 0:2] == heart).all() and merged[5, 10, 10] == labels.id_of("pulmonary artery")
 
 
 def test_addon_without_crop_organs_runs_on_the_whole_scan(predict):
