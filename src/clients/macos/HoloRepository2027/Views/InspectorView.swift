@@ -147,7 +147,7 @@ private struct ResultViewSection: View {
         } footer: {
             Text(viewer.shownMeshStyle == nil
                  ? "The server made no 3D model for this scan."
-                 : "The 3D view shows the model; the slices show the scan with the organs coloured in.")
+                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model.")
                 .font(.caption2)
         }
     }
@@ -243,10 +243,6 @@ private struct OrganRow: View {
                 viewer.goTo(organ)
             } label: {
                 HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(organ.colour)
-                        .frame(width: 12, height: 12)
-                        .opacity(hidden ? 0.3 : 1)
                     Text(organ.name)
                         .foregroundStyle(hidden ? .secondary : .primary)
                         .lineLimit(1)

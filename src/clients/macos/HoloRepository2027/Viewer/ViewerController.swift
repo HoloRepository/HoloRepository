@@ -126,18 +126,14 @@ struct Organ: Identifiable, Hashable {
     let name: String
     /// The structure this is part of (a liver's vessels are part of the liver), if any.
     let parent: Int?
-    /// Its colour on the slices.
-    let colour: Color
     let millilitres: Double
 
-    /// From the page's description: `{ id, name, parent, rgb: [r, g, b], millilitres }`.
+    /// From the page's description: `{ id, name, parent, millilitres }`.
     init?(_ object: [String: Any]) {
         guard let id = object["id"] as? Int, let name = object["name"] as? String else { return nil }
         self.id = id
         self.name = name
         parent = object["parent"] as? Int
-        let rgb = (object["rgb"] as? [Double] ?? [128, 128, 128]).map { $0 / 255 }
-        colour = Color(red: rgb[0], green: rgb[1], blue: rgb[2])
         millilitres = object["millilitres"] as? Double ?? 0
     }
 }

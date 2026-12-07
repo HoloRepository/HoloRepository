@@ -333,7 +333,7 @@ async function runLoad(job, key, name, format, urls, names) {
 // style; the app shows the textured one (older results have only the coloured one). The app
 // downloads them from the server into memory as the page asks; nothing is saved on this Mac.
 //
-// Slices show the CT with the labels over it, each organ in its own colour. The 3D view shows only
+// Slices show the CT with the labels over it, each organ in the colour it has in the model. The 3D view shows only
 // the model: a 3D rendering of the CT would hide it (and NiiVue would draw it every frame even when
 // fully transparent, which is slow for a big CT).
 
@@ -346,14 +346,60 @@ function labelName(id) {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
-/** A clear colour for each label id, the same in every result: hues spread round the wheel by the golden angle. */
-function labelColour(id) {
-  const h = (id * 137.508) % 360 / 60
-  const s = 0.7, l = id % 3 === 0 ? 0.62 : 0.52
-  const c = (1 - Math.abs(2 * l - 1)) * s
-  const x = c * (1 - Math.abs((h % 2) - 1))
-  const [r, g, b] = h < 1 ? [c, x, 0] : h < 2 ? [x, c, 0] : h < 3 ? [0, c, x] : h < 4 ? [0, x, c] : h < 5 ? [x, 0, c] : [c, 0, x]
-  return [r, g, b].map((v) => Math.round((v + l - c / 2) * 255))
+// Each organ is coloured on the slices as it looks in the 3D model. The server gives each label a
+// tissue from its name (src/server/src/holo/processing/texturing.py, `KEYWORDS` and `tissue_of`), and
+// draws all organs of one tissue alike. Checked in order: findings, then vessels, then organs.
+const BONE_WORDS = ['bone', 'vertebrae', 'rib', 'humerus', 'scapula', 'clavicula', 'femur', 'hip', 'sacrum', 'skull', 'sternum', 'cartilage']
+const TISSUE_WORDS = [
+  [['tumor', 'cyst', 'mass', 'lesion', 'cancer'], 'other'],
+  [['artery', 'aorta', 'trunk'], 'artery'],
+  [['vein', 'vena', 'vessel'], 'vein'],
+  [['liver', 'hepatic'], 'liver'],
+  [['kidney'], 'kidney'],
+  [['spleen'], 'spleen'],
+  [BONE_WORDS, 'bone'],
+  [['heart'], 'heart'],
+  [['gluteus', 'autochthon', 'iliopsoas'], 'muscle'],
+  [['lung'], 'lung'],
+  [['gallbladder'], 'gallbladder'],
+  [['bladder'], 'bladder'],
+  [['stomach', 'duodenum', 'bowel', 'colon', 'esophagus', 'rectum'], 'gut'],
+  [['pancreas'], 'pancreas'],
+  [['adrenal'], 'adrenal'],
+  [['thyroid'], 'thyroid'],
+  [['prostate'], 'prostate'],
+  [['brain'], 'brain'],
+  [['spinal cord'], 'nerve'],
+]
+
+function tissueOf(name) {
+  const words = name.toLowerCase()
+  return TISSUE_WORDS.find(([keys]) => keys.some((key) => words.includes(key)))?.[1] ?? 'other'
+}
+
+// Textured models: the average colour of each tissue's texture (textures/<tissue>.jpg).
+// Coloured models (older results): the server's flat colour per tissue (`TISSUES` in texturing.py).
+const TISSUE_COLOURS = {
+  textured: {
+    liver: [130, 50, 38], spleen: [103, 35, 52], kidney: [131, 52, 39], pancreas: [178, 143, 106],
+    adrenal: [204, 144, 57], thyroid: [138, 57, 45], prostate: [184, 132, 115], gallbladder: [64, 94, 59],
+    heart: [121, 33, 37], muscle: [117, 34, 35], bone: [223, 212, 182], lung: [212, 139, 141],
+    gut: [198, 142, 128], bladder: [213, 171, 162], artery: [180, 65, 60], vein: [78, 67, 122],
+    nerve: [223, 209, 172], brain: [213, 178, 168], other: [189, 148, 134],
+  },
+  coloured: {
+    liver: [150, 60, 50], spleen: [130, 50, 70], kidney: [170, 80, 70], pancreas: [225, 185, 140],
+    adrenal: [215, 170, 80], thyroid: [160, 80, 65], prostate: [205, 160, 140], gallbladder: [95, 125, 65],
+    heart: [140, 50, 45], muscle: [180, 70, 70], bone: [230, 220, 195], lung: [225, 150, 160],
+    gut: [210, 150, 130], bladder: [225, 195, 185], artery: [185, 60, 58], vein: [80, 72, 135],
+    nerve: [235, 220, 175], brain: [215, 180, 175], other: [200, 170, 150],
+  },
+}
+
+/** An organ's colour on the slices: its tissue's colour in the model on screen. */
+function labelColour(id, style) {
+  const name = labelNames[id]?.name ?? ''
+  return (TISSUE_COLOURS[style] ?? TISSUE_COLOURS.textured)[tissueOf(name)]
 }
 
 /**
@@ -426,8 +472,9 @@ async function download(url, what, job, report) {
 /**
  * The organs in a label map: for each label id, its name, colour, volume, and a point inside it
  * that "go to" moves the crosshair to (its centre, or the nearest voxel of it for curved ones).
+ * `style` is the model's, for the colours.
  */
-function findOrgans(vol) {
+function findOrgans(vol, style) {
   const [, nx, ny, nz] = vol.hdr.dims
   const img = vol.img
   // The highest label, read from the voxels: NiiVue's global_max can fall short of it, which would
@@ -483,7 +530,7 @@ function findOrgans(vol) {
     id,
     name: labelName(id),
     parent: labelNames[id]?.parent ?? null,
-    rgb: labelColour(id),
+    rgb: labelColour(id, style),
     millilitres: count[id] * voxelML,
     mm: toMM(centre.get(id)),
   }))
@@ -656,7 +703,7 @@ async function runResultLoad(job, files, style, options) {
     const vol = nv.volumes[0]
     if (!vol) throw new Error("NiiVue could not read the server's scan.")
     report('Finding the organs…')
-    const found = nv.volumes[1] ? findOrgans(nv.volumes[1]) : { organs: [], maxId: 0 }
+    const found = nv.volumes[1] ? findOrgans(nv.volumes[1], style || 'textured') : { organs: [], maxId: 0 }
     state.result = {
       ...found,
       hidden: new Set(options.hidden ?? []),
@@ -694,7 +741,7 @@ async function runResultLoad(job, files, style, options) {
       type: 'loaded',
       looksLikeCT: state.looksLikeCT,
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
-      organs: state.result.organs.map(({ id, name, parent, rgb, millilitres }) => ({ id, name, parent, rgb, millilitres })),
+      organs: state.result.organs.map(({ id, name, parent, millilitres }) => ({ id, name, parent, millilitres })),
       hidesIn3D: state.result.parts !== null,
     })
     reportWindow()
