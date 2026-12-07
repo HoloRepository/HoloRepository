@@ -68,6 +68,13 @@ class Slab:
     scores: torch.Tensor  # [118, X, Y, dz] (CHANNELS) float32 on the device, averaged over the windows covering it
 
 
+def per_pass(device: Device, window_gb: float | None) -> int:
+    """Windows per forward call. One on CUDA: the scores depend slightly on how many windows run together (2 or 4
+    against 1: about 130 voxels of 20 M labelled differently on cream), and free memory would decide that, so the
+    labels would change with what else is on the GPU. Costs about 7% of inference there (3.31 → 3.54 s, amos_0004)."""
+    return 1 if device.type == "cuda" else windows_per_pass(device.free_gb(), window_gb)
+
+
 def windows_per_pass(free_gb: float | None, window_gb: float | None) -> int:
     """How many windows fit in free memory minus MARGIN_GB, between 1 and MAX_PER_PASS; 1 when either is unknown."""
     if not free_gb or not window_gb:
@@ -104,7 +111,7 @@ def stream(
         where = buffer_device(len(CHANNELS) * X * Y * WINDOW * 4 / 1024**3, device, window_gb)
         score_buffer = torch.zeros(len(CHANNELS), X, Y, WINDOW, device=where)  # sums over windows
         count_buffer = torch.zeros(X, Y, WINDOW, device=where)  # windows covering each voxel
-        n = windows_per_pass(device.free_gb(), window_gb)  # after the buffers, so their memory is counted
+        n = per_pass(device, window_gb)  # after the buffers, so their memory is counted
     base = 0  # padded Z of the buffers' first slice
 
     xs, ys = slice(x_before, X - x_after), slice(y_before, Y - y_after)

@@ -139,6 +139,17 @@ def test_windows_per_pass(free, window, expected):
     assert windows_per_pass(free, window) == expected
 
 
+@pytest.mark.parametrize(("kind", "expected"), [("cuda", 1), ("mps", 4), ("xpu", 4)])
+def test_one_window_per_pass_on_cuda_whatever_the_free_memory(kind, expected):
+    class FreeDevice:
+        type = kind
+
+        def free_gb(self):
+            return 40.0
+
+    assert inference.per_pass(FreeDevice(), window_gb=1.6) == expected
+
+
 # ---------------------------------------------------------------- streaming and mapping (small window, 5 channels)
 
 SMALL = 16
