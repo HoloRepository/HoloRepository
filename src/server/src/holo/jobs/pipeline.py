@@ -97,16 +97,17 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         engine = loaded.engines[job.model]
         record.engine = engine.describe()
         segmentation = engine.segment(job.ct, timer, progress.inference if progress else None)
-        label_map = _run_addons(job, loaded, segmentation.labels, timer, outcome, progress)
+        label_map, ran = _run_addons(job, loaded, segmentation.labels, timer, outcome, progress)
         model_grid = _finer(segmentation.model_grid, label_map)
         with timer("post-processing"):
             from_addons = _written_by_addons(segmentation.labels, label_map)
+            second = segmentation.second
+            model_grid_second = segmentation.model_grid_second if model_grid is not None else None
+            for addon in ran:  # the second labels can't bring back a structure an add-on replaced
+                second = None if second is None else addon.hand_back(second)
+                model_grid_second = None if model_grid_second is None else addon.hand_back(model_grid_second)
             label_map, model_grid, record.height_check, record.warnings = _clean_up(
-                label_map,
-                model_grid,
-                segmentation.second,
-                segmentation.model_grid_second if model_grid is not None else None,
-                frozenset(from_addons),
+                label_map, model_grid, second, model_grid_second, frozenset(from_addons)
             )
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
@@ -137,8 +138,10 @@ def _run_addons(
     timer: StageTimer,
     outcome: store.AddonOutcome,
     progress: eta.Progress | None = None,
-) -> sitk.Image:
-    """Record the outcome of each requested add-on in ADDONS order and continue even if one fails."""
+) -> tuple[sitk.Image, list[AddOn]]:
+    """Record the outcome of each requested add-on in ADDONS order and continue even if one fails; the merged map and
+    the add-ons that ran."""
+    ran: list[AddOn] = []
     for name in ADDONS:
         if name not in job.addons:
             continue
@@ -163,7 +166,8 @@ def _run_addons(
         else:
             label_map = merged
             outcome.run.append(addon.describe())
-    return label_map
+            ran.append(addon)
+    return label_map, ran
 
 
 def _clean_up(

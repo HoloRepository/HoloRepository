@@ -137,6 +137,15 @@ def test_liver_merge(predict):
     assert merged.GetPixelID() == sitk.sitkUInt16 and merged.GetDirection() == ct.GetDirection()
 
 
+def test_hand_back_gives_the_replaced_structures_to_their_parent():
+    m = base_map()
+    m[5, 5, 5] = VESSEL
+    kidney = sitk.GetArrayFromImage(ready(KidneyAddOn).hand_back(image(m)))
+    liver = sitk.GetArrayFromImage(ready(LiverAddOn).hand_back(image(m)))
+    assert (kidney[10, 20, 0], kidney[10, 20, 39], kidney[5, 5, 5]) == (ID["left kidney"], ID["right kidney"], VESSEL)
+    assert (liver[10, 20, 0], liver[5, 5, 5]) == (LEFT_CYST, ID["liver"])
+
+
 def test_both_addons_in_table_order(predict):
     m = base_map()
     ct = image(m)
