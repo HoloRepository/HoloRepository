@@ -123,6 +123,95 @@
         }
       }
     },
+    "/records/{id}": {
+      "patch": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Rename Record",
+        "description": "Set a completed record's name. Returns 404 if the record isn't found and 422 for an invalid name.",
+        "operationId": "rename_record_records__id__patch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordRename"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No completed record with that ID."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "records"
+        ],
+        "summary": "Delete Record",
+        "description": "Delete a finished or failed job and all its files. Returns 404 if missing, and 409 while queued or running or\nwhile one of its files is open.",
+        "operationId": "delete_record_records__id__delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No record with that ID."
+          },
+          "409": {
+            "description": "The job is queued or running, or one of its files is in use. Try again later."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/files/{file_id}": {
       "get": {
         "tags": [
@@ -337,6 +426,18 @@
             },
             "type": "array",
             "title": "Files"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name",
+            "description": "Display name set with PATCH /records/{id}; null until renamed."
           }
         },
         "type": "object",
@@ -346,6 +447,22 @@
         ],
         "title": "Record",
         "description": "A record, linking all the files that belong to one upload."
+      },
+      "RecordRename": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "RecordRename",
+        "description": "A new display name. Surrounding whitespace is trimmed before validation."
       },
       "SegmentationAddon": {
         "type": "string",

@@ -1,10 +1,13 @@
 """Job folders and the files stored in them."""
 
 import json
+import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -16,6 +19,7 @@ JOB_ID = re.compile(r"[0-9a-f]{32}")  # uuid4().hex
 RUN = "run.json"
 MESH_PARTS = "mesh-parts.json"
 MSG_CHARS = 200
+_records_lock = Lock()  # coordinate listing, renaming, and removing records
 
 # A file's id is "<job id>-<kind>"; each kind is one downloadable file.
 FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
@@ -48,6 +52,7 @@ class HeightCheck(BaseModel):
 
 class RunRecord(BaseModel):
     job: str
+    name: str | None = None
     started: str | None = None
     model: SegmentationModel | None = None
     voxels: int | None = None
@@ -108,11 +113,14 @@ def file_path(file_id: str) -> Path | None:
     return path if path.is_file() else None
 
 
-def write_run(folder: Path, record: RunRecord) -> None:
+def write_run(folder: Path, record: RunRecord, *, keep_times: bool = False) -> None:
     """Replace run.json atomically so a reader sees a complete record during updates."""
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete_on_close=False) as tmp:
         json.dump(record.model_dump(exclude_none=True), tmp, indent=2, default=str)
         tmp.close()
+        if keep_times:
+            previous = (folder / RUN).stat()
+            os.utime(tmp.name, ns=(previous.st_atime_ns, previous.st_mtime_ns))
         Path(tmp.name).replace(folder / RUN)
 
 
@@ -139,7 +147,45 @@ def fail_unfinished_jobs() -> None:
             write_run(path.parent, record)
 
 
+def rename_record(job_id: str, name: str) -> bool:
+    with _records_lock:
+        if (path := folder(job_id)) is None or (saved := read_run(path)) is None or saved.status != Status.done:
+            return False
+        saved.name = name
+        write_run(path, saved, keep_times=True)  # keep the record in its original list position
+        return True
+
+
+class RecordInUse(Exception):
+    """A file in the record's folder is open (on Windows), so the folder can't be moved yet."""
+
+
+def delete_record(job_id: str) -> Status | None:
+    """Remove a terminal job's folder and return its status. Active jobs are left in place.
+
+    The folder is first moved out of jobs/ in one step, so the record is either fully gone or untouched: on Windows the
+    move fails while any of its files is open, which raises RecordInUse. The moved folder is then removed, along with
+    any earlier one that could not be removed completely."""
+    with _records_lock:
+        if (path := folder(job_id)) is None or (saved := read_run(path)) is None:
+            return None
+        if saved.status in (Status.done, Status.error):
+            trash = data_dir() / "deleted"
+            trash.mkdir(exist_ok=True)
+            try:
+                path.rename(trash / f"{job_id}-{uuid.uuid4().hex}")
+            except OSError as error:
+                raise RecordInUse(job_id) from error
+            shutil.rmtree(trash, ignore_errors=True)
+        return saved.status
+
+
 def list_records() -> list[Record]:
+    with _records_lock:
+        return _list_records()
+
+
+def _list_records() -> list[Record]:
     runs = jobs_dir().glob(f"*/{RUN}")
     records = []
     for run in sorted(runs, key=lambda path: path.stat().st_mtime, reverse=True):  # newest first
@@ -151,5 +197,5 @@ def list_records() -> list[Record]:
             for kind, (name, file_type, style) in FILES.items()
             if (run.parent / name).is_file()
         ]
-        records.append(Record(id=run.parent.name, files=files))
+        records.append(Record(id=run.parent.name, files=files, name=saved.name))
     return records
