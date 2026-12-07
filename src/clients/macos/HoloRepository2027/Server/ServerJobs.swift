@@ -19,6 +19,8 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
     /// The server the job was sent to (each job keeps its own, if the address changes later).
     let server: URL
     let scanName: String
+    /// The name the job was given on the server (`PATCH /records/{id}`), if it was renamed there.
+    var name: String?
     let scanID: Scan.ID
     let addons: [ServerClient.Addon]
     let sentAt: Date
@@ -43,13 +45,60 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
     }
 }
 
+extension ServerJob {
+    /// What the job is called in the app: its name on the server, or else the scan's name.
+    var displayName: String { name ?? scanName }
+
+    /// The CT as the server read it. The label map and models are on its grid.
+    var ctFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti" } }
+    /// One label id per voxel: which organ each voxel is.
+    var labelsFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti_segmented" } }
+    /// Each label's name, parent organ and volume in mL. Results from older servers don't have one.
+    var labelTableFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "label_table" } }
+
+    /// The 3D model of the organs in a style, if the server made one.
+    func meshFile(_ style: MeshStyle) -> ServerClient.FileRecord? {
+        resultFiles.first { $0.fileType == "mz3" && $0.meshStyle == style.rawValue }
+    }
+
+    /// The model the app shows: the textured one, or the coloured one for results from before the
+    /// server made textured models. Nil when the server made no model.
+    var shownMesh: (file: ServerClient.FileRecord, style: MeshStyle)? {
+        for style in [MeshStyle.textured, .coloured] {
+            if let file = meshFile(style) { return (file, style) }
+        }
+        return nil
+    }
+
+    /// Finished or failed jobs the server knows about; it can rename (finished only) and delete these.
+    var isOnServer: Bool { serverID != nil && !isActive }
+
+    /// True when the job finished and its files are known, so its results can be shown.
+    var hasResults: Bool { state == .done && ctFile != nil }
+
+    /// True when the job finished but its list of files couldn't be fetched yet (the server was
+    /// busy or out of reach), so the app keeps asking.
+    var needsResults: Bool { state == .done && resultFiles.isEmpty && serverID != nil }
+
+    /// Waiting, running, or finished without its list of files: the server still has to be asked.
+    var needsChecking: Bool { serverID != nil && (isActive || needsResults) }
+}
+
+/// How the server's 3D model of the organs is drawn. Raw values are the server's `mesh_style`.
+nonisolated enum MeshStyle: String, Sendable {
+    /// Each organ with the look of its tissue. The app always shows this one when the server made it.
+    case textured
+    /// One plain colour per tissue. Only for results from servers that didn't make textured models.
+    case coloured
+}
+
 /// Scans sent to the server and what became of them. The list is saved, so jobs that finish while
 /// the app is closed are still found:
 ///
 ///     ~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/
 ///         Library/Application Support/HoloRepository2027/server-jobs.json
 ///
-/// It holds only job ids, scan names and states, never any image data.
+/// It holds only job ids, scan and job names and states, never any image data.
 @Observable
 final class ServerJobs {
     private(set) var jobs: [ServerJob] = []
@@ -59,12 +108,16 @@ final class ServerJobs {
     @ObservationIgnored private var poller: Task<Void, Never>?
     /// Jobs whose status is being checked right now (a check is never started twice).
     @ObservationIgnored private var checking: Set<UUID> = []
+    /// When each finished job without its list of files was last asked about.
+    @ObservationIgnored private var lastResultsCheck: [UUID: ContinuousClock.Instant] = [:]
 
     /// The server's only model so far.
     static let model = "nv-segment-ct"
     static let modelTitle = "NV-Segment-CT"
     /// How often a waiting or running job's status is checked.
     static let pollInterval: Duration = .seconds(2)
+    /// How often a finished job's list of files is asked for again, when it couldn't be fetched.
+    static let resultsRetryInterval: Duration = .seconds(15)
 
     init(storeURL: URL? = nil) {
         let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
@@ -73,7 +126,7 @@ final class ServerJobs {
         UploadPackage.removeLeftovers()
         load()
         pollIfNeeded()
-        fetchMissingResults()
+        refreshNames()
     }
 
     var hasActiveJobs: Bool { jobs.contains(where: \.isActive) }
@@ -139,19 +192,83 @@ final class ServerJobs {
         remove(job.id)
     }
 
+    // MARK: - Renaming and deleting on the server
+
+    /// The longest name the server takes.
+    static let maxNameLength = 100
+
+    /// Renames a finished job on the server, so it has this name everywhere it is shown. Surrounding
+    /// spaces are dropped; an empty name is refused.
+    func rename(_ job: ServerJob, to newName: String) async throws {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw ServerError("Type a name for the job.") }
+        guard name.count <= Self.maxNameLength else {
+            throw ServerError("The name is too long. Use at most \(Self.maxNameLength) characters.")
+        }
+        guard let serverID = job.serverID, job.state == .done else {
+            throw ServerError("Only finished jobs can be renamed.")
+        }
+        try await ServerClient(baseURL: job.server).renameRecord(serverID, to: name)
+        update(job.id) { $0.name = name }
+        save()
+    }
+
+    /// Deletes a finished or failed job and all its files from the server, then takes it off the list.
+    func deleteFromServer(_ job: ServerJob) async throws {
+        guard let serverID = job.serverID, !job.isActive else {
+            throw ServerError("A job can't be deleted while it is waiting or running.")
+        }
+        do {
+            try await ServerClient(baseURL: job.server).deleteRecord(serverID)
+        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No record") {
+            // Already gone from the server (deleted from another computer, say): just drop it here.
+        }
+        remove(job.id)
+    }
+
+    /// Picks up names given to finished jobs on the server since the app last looked (from another
+    /// computer, or the server's web page). Asks each server once; one that doesn't answer is skipped.
+    func refreshNames() {
+        let servers = Set(jobs.filter { $0.state == .done && $0.serverID != nil }.map(\.server))
+        for server in servers {
+            Task {
+                guard let records = try? await ServerClient(baseURL: server).records() else { return }
+                let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                var changed = false
+                for job in jobs where job.server == server && job.state == .done {
+                    guard let serverID = job.serverID, let record = byID[serverID] else { continue }
+                    if job.name != record.name || job.resultFiles != record.files {
+                        update(job.id) {
+                            $0.name = record.name
+                            $0.resultFiles = record.files
+                        }
+                        changed = true
+                    }
+                }
+                if changed { save() }
+            }
+        }
+    }
+
     // MARK: - Following jobs
 
-    /// Checks waiting and running jobs every few seconds until none are left.
+    /// Checks waiting and running jobs every few seconds until none are left. Finished jobs whose
+    /// list of files couldn't be fetched are asked about again, less often.
     ///
     /// Each job is checked on its own: a server that doesn't answer (switched off, or out of
     /// reach) takes a while to time out, and must not hold up jobs on other servers.
     private func pollIfNeeded() {
-        guard poller == nil, jobs.contains(where: { $0.serverID != nil && $0.isActive }) else { return }
+        guard poller == nil, jobs.contains(where: \.needsChecking) else { return }
         poller = Task {
             while !Task.isCancelled {
-                let active = jobs.filter { $0.serverID != nil && $0.isActive }
-                if active.isEmpty { break }
-                for job in active where !checking.contains(job.id) {
+                let waiting = jobs.filter(\.needsChecking)
+                if waiting.isEmpty { break }
+                let now = ContinuousClock.now
+                for job in waiting where !checking.contains(job.id) {
+                    if job.needsResults {
+                        if let last = lastResultsCheck[job.id], now - last < Self.resultsRetryInterval { continue }
+                        lastResultsCheck[job.id] = now
+                    }
                     checking.insert(job.id)
                     Task {
                         await refresh(job)
@@ -185,7 +302,10 @@ final class ServerJobs {
                 }
             }
             if finished { await fetchResults(job.id, serverID: serverID, client: client) }
-            if !(jobs.first { $0.id == job.id }?.isActive ?? false) { save() }
+            if !(jobs.first { $0.id == job.id }?.needsChecking ?? false) {
+                lastResultsCheck[job.id] = nil
+                save()
+            }
         } catch let error as ServerError where error.status == 404 {
             update(job.id) { $0.state = .failed("The server no longer has this job. Its data may have been cleared.") }
             save()
@@ -196,24 +316,14 @@ final class ServerJobs {
         }
     }
 
-    /// Finished jobs whose file list couldn't be fetched when they finished (the server was busy
-    /// or briefly unreachable) get another try at launch.
-    private func fetchMissingResults() {
-        let missing = jobs.filter { $0.state == .done && $0.resultFiles.isEmpty && $0.serverID != nil }
-        guard !missing.isEmpty else { return }
-        Task {
-            for job in missing {
-                await fetchResults(job.id, serverID: job.serverID!, client: ServerClient(baseURL: job.server))
-            }
-            save()
-        }
-    }
-
     /// Finds the finished job's files. The record has the same id as the job.
     private func fetchResults(_ id: UUID, serverID: String, client: ServerClient) async {
         guard let records = try? await client.records(),
               let record = records.first(where: { $0.id == serverID }) else { return }
-        update(id) { $0.resultFiles = record.files }
+        update(id) {
+            $0.resultFiles = record.files
+            $0.name = record.name
+        }
     }
 
     // MARK: - Helpers
@@ -231,6 +341,7 @@ final class ServerJobs {
 
     private func remove(_ id: UUID) {
         jobs.removeAll { $0.id == id }
+        lastResultsCheck[id] = nil
         save()
     }
 

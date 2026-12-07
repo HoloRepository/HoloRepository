@@ -19,8 +19,8 @@ struct ContentView: View {
                 }
         }
         .toolbar { MainToolbar(showInspector: $showInspector) }
-        .onChange(of: viewer.loadedScan == nil) { _, noScan in
-            if !noScan { showInspector = true }
+        .onChange(of: viewer.isShowingSomething) { _, showing in
+            if showing { showInspector = true }
         }
         .dropDestination(for: URL.self) { urls, _ in
             model.importItems(urls)
@@ -57,8 +57,17 @@ private struct ViewerPane: View {
             Divider()
             StatusBar()
         }
-        .navigationTitle(viewer.loadedScan?.name ?? "HoloRepository2027")
-        .navigationSubtitle(viewer.loadedScan.map { "\($0.format.title) · \($0.summary)" } ?? "")
+        .navigationTitle(viewer.loadedScan?.name ?? viewer.loadedResult?.displayName ?? "HoloRepository2027")
+        .navigationSubtitle(subtitle)
+    }
+
+    private var subtitle: String {
+        if let scan = viewer.loadedScan { return "\(scan.format.title) · \(scan.summary)" }
+        if viewer.loadedResult != nil {
+            let found = viewer.organs.count
+            return viewer.status == .ready ? "Server results · \(found) \(found == 1 ? "structure" : "structures") found" : "Server results"
+        }
+        return ""
     }
 
     @ViewBuilder private var overlay: some View {
@@ -73,13 +82,14 @@ private struct ViewerPane: View {
         switch viewer.status {
         case .starting:
             ProgressView("Starting viewer…").padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
-        case .idle where viewer.loadedScan == nil:
+        case .idle where !viewer.isShowingSomething:
             WelcomeView()
         case .loading(let message):
             ProgressView(message).padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
         case .failed(let message):
             ContentUnavailableView {
-                Label("Couldn't show this scan", systemImage: "exclamationmark.triangle")
+                Label(viewer.loadedResult != nil ? "Couldn't show these results" : "Couldn't show this scan",
+                      systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
             } actions: {

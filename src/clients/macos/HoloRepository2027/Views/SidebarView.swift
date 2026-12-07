@@ -9,6 +9,8 @@ struct SidebarView: View {
     @Environment(RecentScans.self) private var recents
     @Environment(ServerJobs.self) private var serverJobs
     @State private var scanBeingRenamed: Scan?
+    @State private var jobBeingRenamed: ServerJob?
+    @State private var jobToDelete: ServerJob?
     @State private var newName = ""
 
     var body: some View {
@@ -37,10 +39,33 @@ struct SidebarView: View {
         } message: {
             Text("Changes the name shown in the app. The scan's files are not renamed.")
         }
+        .alert("Rename Job", isPresented: Binding(get: { jobBeingRenamed != nil }, set: { if !$0 { jobBeingRenamed = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                if let job = jobBeingRenamed { model.renameJob(job, to: newName) }
+                jobBeingRenamed = nil
+            }
+            Button("Cancel", role: .cancel) { jobBeingRenamed = nil }
+        } message: {
+            Text("Renames the job on the server, so it has this name wherever it is shown. Up to \(ServerJobs.maxNameLength) characters.")
+        }
+        .confirmationDialog(
+            "Delete “\(jobToDelete?.displayName ?? "")” from the server?",
+            isPresented: Binding(get: { jobToDelete != nil }, set: { if !$0 { jobToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete from Server", role: .destructive) {
+                if let job = jobToDelete { model.deleteJobFromServer(job) }
+                jobToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { jobToDelete = nil }
+        } message: {
+            Text("The server deletes the scan it was sent and all its results. This can't be undone. Your own copy of the scan on this Mac isn't touched.")
+        }
     }
 
     private var list: some View {
-        List(selection: Binding(get: { model.selectedScanID }, set: { model.select($0) })) {
+        List(selection: Binding(get: { model.selectedID }, set: { model.select($0) })) {
             if !model.openedScans.isEmpty {
                 Section {
                     ForEach(model.openedScans) { scan in
@@ -77,14 +102,24 @@ struct SidebarView: View {
             if !serverJobs.jobs.isEmpty {
                 Section("Server jobs") {
                     ForEach(serverJobs.jobs) { job in
+                        // A finished job opens its results; the others can't be selected.
                         ServerJobRow(job: job)
-                            .selectionDisabled()
+                            .tag(job.id)
+                            .selectionDisabled(!job.hasResults)
                             .contextMenu {
                                 if case .uploading = job.state {
                                     Button("Stop Sending") { serverJobs.cancelUpload(job) }
                                 } else {
-                                    Button("Remove from List") { serverJobs.remove(job) }
+                                    if job.state == .done && job.serverID != nil {
+                                        Button("Rename…") { newName = job.displayName; jobBeingRenamed = job }
+                                    }
+                                    Divider()
+                                    Button("Remove from List") { model.removeJob(job) }
                                         .help("The results stay on the server")
+                                    if job.isOnServer {
+                                        Button("Delete from Server…") { jobToDelete = job }
+                                            .help("Deletes the job and all its results from the server")
+                                    }
                                 }
                             }
                     }
@@ -92,6 +127,10 @@ struct SidebarView: View {
             }
         }
         .onDeleteCommand {
+            if let job = model.selectedJob {
+                model.removeJob(job)
+                return
+            }
             guard let scan = model.selectedScan else { return }
             if scan.isRecent { model.removeFromRecents(scan) } else { model.close(scan) }
         }
@@ -108,7 +147,14 @@ struct SidebarView: View {
 
             Spacer()
 
-            if let scan = model.selectedScan {
+            if let job = model.selectedJob {
+                Button {
+                    model.removeJob(job)
+                } label: {
+                    Label("Remove", systemImage: "minus.circle")
+                }
+                .help("Remove from the list. The results stay on the server.")
+            } else if let scan = model.selectedScan {
                 if scan.isRecent {
                     Button {
                         model.removeFromRecents(scan)

@@ -202,7 +202,7 @@ struct ServerJobRow: View {
         HStack(spacing: 8) {
             icon.frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
-                Text(job.scanName).lineLimit(1)
+                Text(job.displayName).lineLimit(1)
                 Group {
                     if job.isActive {
                         // Updated every second, so the time left counts down between status checks.
@@ -273,8 +273,14 @@ struct ServerJobRow: View {
 
     private var helpText: String {
         var parts = ["Sent \(job.sentAt.formatted(date: .abbreviated, time: .shortened)) to \(job.server.absoluteString)"]
+        if let name = job.name, name != job.scanName { parts.insert("Scan: \(job.scanName)", at: 0) }
         if let problem = job.problem, job.isActive { parts.append(problem) }
         if !job.addons.isEmpty { parts.append("Also finding: " + job.addons.map(\.title).joined(separator: ", ")) }
+        if job.hasResults {
+            parts.append("Select to see the organs the server found")
+        } else if job.state == .done {
+            parts.append("The server's list of results couldn't be read yet. The app keeps trying.")
+        }
         return parts.joined(separator: "\n")
     }
 
