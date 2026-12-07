@@ -7,8 +7,9 @@ import Synchronization
 ///
 /// 1. `POST /new-job`: upload a ZIP of DICOM files or a NIfTI file, get a job id.
 /// 2. `GET /job-status?job_id=…`: poll until the job is done (with queue place and time left).
-/// 3. `GET /records`: the files of each finished job. A record's id is its job's id.
+/// 3. `GET /records`: the files and name of each finished job. A record's id is its job's id.
 /// 4. `GET /files/{id}`: download one file.
+/// 5. `PATCH /records/{id}` renames a finished job; `DELETE /records/{id}` deletes one.
 ///
 /// The server has no accounts. Nothing is sent until the user asks for a scan to be segmented.
 nonisolated struct ServerClient: Sendable {
@@ -79,6 +80,25 @@ nonisolated struct ServerClient: Sendable {
         return try decode([Record].self, from: try await send(request))
     }
 
+    /// Gives a finished job's record a name (`PATCH /records/{id}`), 1–100 characters.
+    func renameRecord(_ id: String, to name: String) async throws {
+        var request = URLRequest(url: url("records").appending(path: id))
+        request.httpMethod = "PATCH"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["name": name])
+        request.timeoutInterval = 20
+        _ = try await sendToRecordRoute(request, doing: "rename jobs")
+    }
+
+    /// Deletes a finished or failed job and all its files (`DELETE /records/{id}`). The server
+    /// refuses (409) while the job waits or runs, or while one of its files is being downloaded.
+    func deleteRecord(_ id: String) async throws {
+        var request = URLRequest(url: url("records").appending(path: id))
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 20
+        _ = try await sendToRecordRoute(request, doing: "delete jobs")
+    }
+
     /// Where to download one of a finished job's files (`GET /files/{id}`).
     func fileURL(_ fileID: String) -> URL {
         url("files").appending(path: fileID)
@@ -114,6 +134,16 @@ nonisolated struct ServerClient: Sendable {
             throw ServerError(status: http.statusCode, body: data)
         }
         return data
+    }
+
+    /// Sends a request to `/records/{id}`. Servers from before renaming and deleting have no such
+    /// route; FastAPI then answers "Not Found" or "Method Not Allowed", which says nothing useful.
+    private func sendToRecordRoute(_ request: URLRequest, doing what: String) async throws -> Data {
+        do {
+            return try await send(request)
+        } catch let error as ServerError where ["Not Found", "Method Not Allowed"].contains(error.message) {
+            throw ServerError("This server can't \(what). It may be an older version of the server.", status: error.status)
+        }
     }
 
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
@@ -158,6 +188,8 @@ extension ServerClient {
     nonisolated struct Record: Decodable, Sendable {
         let id: String
         let files: [FileRecord]
+        /// The name given with `PATCH /records/{id}`; nil until renamed (and on older servers).
+        let name: String?
     }
 
     nonisolated struct FileRecord: Codable, Sendable, Hashable {

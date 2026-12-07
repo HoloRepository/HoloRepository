@@ -9,6 +9,8 @@ struct SidebarView: View {
     @Environment(RecentScans.self) private var recents
     @Environment(ServerJobs.self) private var serverJobs
     @State private var scanBeingRenamed: Scan?
+    @State private var jobBeingRenamed: ServerJob?
+    @State private var jobToDelete: ServerJob?
     @State private var newName = ""
 
     var body: some View {
@@ -36,6 +38,29 @@ struct SidebarView: View {
             Button("Cancel", role: .cancel) { scanBeingRenamed = nil }
         } message: {
             Text("Changes the name shown in the app. The scan's files are not renamed.")
+        }
+        .alert("Rename Job", isPresented: Binding(get: { jobBeingRenamed != nil }, set: { if !$0 { jobBeingRenamed = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                if let job = jobBeingRenamed { model.renameJob(job, to: newName) }
+                jobBeingRenamed = nil
+            }
+            Button("Cancel", role: .cancel) { jobBeingRenamed = nil }
+        } message: {
+            Text("Renames the job on the server, so it has this name wherever it is shown. Up to \(ServerJobs.maxNameLength) characters.")
+        }
+        .confirmationDialog(
+            "Delete “\(jobToDelete?.displayName ?? "")” from the server?",
+            isPresented: Binding(get: { jobToDelete != nil }, set: { if !$0 { jobToDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Delete from Server", role: .destructive) {
+                if let job = jobToDelete { model.deleteJobFromServer(job) }
+                jobToDelete = nil
+            }
+            Button("Cancel", role: .cancel) { jobToDelete = nil }
+        } message: {
+            Text("The server deletes the scan it was sent and all its results. This can't be undone. Your own copy of the scan on this Mac isn't touched.")
         }
     }
 
@@ -85,8 +110,16 @@ struct SidebarView: View {
                                 if case .uploading = job.state {
                                     Button("Stop Sending") { serverJobs.cancelUpload(job) }
                                 } else {
+                                    if job.state == .done && job.serverID != nil {
+                                        Button("Rename…") { newName = job.displayName; jobBeingRenamed = job }
+                                    }
+                                    Divider()
                                     Button("Remove from List") { model.removeJob(job) }
                                         .help("The results stay on the server")
+                                    if job.isOnServer {
+                                        Button("Delete from Server…") { jobToDelete = job }
+                                            .help("Deletes the job and all its results from the server")
+                                    }
                                 }
                             }
                     }

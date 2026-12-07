@@ -304,6 +304,12 @@ final class ViewerController {
              load: loadID)
     }
 
+    /// Keeps the shown result's name and details current after it is renamed, without reloading it.
+    func updateLoadedResult(_ job: ServerJob) {
+        guard loadedResult?.id == job.id else { return }
+        loadedResult = job
+    }
+
     func setLabelOpacity(_ value: Double) {
         labelOpacity = value
         call("window.holo.setLabelOpacity(value)", ["value": value])

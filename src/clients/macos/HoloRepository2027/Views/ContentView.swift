@@ -57,7 +57,7 @@ private struct ViewerPane: View {
             Divider()
             StatusBar()
         }
-        .navigationTitle(viewer.loadedScan?.name ?? viewer.loadedResult?.scanName ?? "HoloRepository2027")
+        .navigationTitle(viewer.loadedScan?.name ?? viewer.loadedResult?.displayName ?? "HoloRepository2027")
         .navigationSubtitle(subtitle)
     }
 

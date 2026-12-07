@@ -19,6 +19,8 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
     /// The server the job was sent to (each job keeps its own, if the address changes later).
     let server: URL
     let scanName: String
+    /// The name the job was given on the server (`PATCH /records/{id}`), if it was renamed there.
+    var name: String?
     let scanID: Scan.ID
     let addons: [ServerClient.Addon]
     let sentAt: Date
@@ -44,6 +46,9 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
 }
 
 extension ServerJob {
+    /// What the job is called in the app: its name on the server, or else the scan's name.
+    var displayName: String { name ?? scanName }
+
     /// The CT as the server read it. The label map and models are on its grid.
     var ctFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti" } }
     /// One label id per voxel: which organ each voxel is.
@@ -64,6 +69,9 @@ extension ServerJob {
         }
         return nil
     }
+
+    /// Finished or failed jobs the server knows about; it can rename (finished only) and delete these.
+    var isOnServer: Bool { serverID != nil && !isActive }
 
     /// True when the job finished and its files are known, so its results can be shown.
     var hasResults: Bool { state == .done && ctFile != nil }
@@ -90,7 +98,7 @@ nonisolated enum MeshStyle: String, Sendable {
 ///     ~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/
 ///         Library/Application Support/HoloRepository2027/server-jobs.json
 ///
-/// It holds only job ids, scan names and states, never any image data.
+/// It holds only job ids, scan and job names and states, never any image data.
 @Observable
 final class ServerJobs {
     private(set) var jobs: [ServerJob] = []
@@ -118,6 +126,7 @@ final class ServerJobs {
         UploadPackage.removeLeftovers()
         load()
         pollIfNeeded()
+        refreshNames()
     }
 
     var hasActiveJobs: Bool { jobs.contains(where: \.isActive) }
@@ -181,6 +190,64 @@ final class ServerJobs {
     func remove(_ job: ServerJob) {
         cancelUpload(job)
         remove(job.id)
+    }
+
+    // MARK: - Renaming and deleting on the server
+
+    /// The longest name the server takes.
+    static let maxNameLength = 100
+
+    /// Renames a finished job on the server, so it has this name everywhere it is shown. Surrounding
+    /// spaces are dropped; an empty name is refused.
+    func rename(_ job: ServerJob, to newName: String) async throws {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw ServerError("Type a name for the job.") }
+        guard name.count <= Self.maxNameLength else {
+            throw ServerError("The name is too long. Use at most \(Self.maxNameLength) characters.")
+        }
+        guard let serverID = job.serverID, job.state == .done else {
+            throw ServerError("Only finished jobs can be renamed.")
+        }
+        try await ServerClient(baseURL: job.server).renameRecord(serverID, to: name)
+        update(job.id) { $0.name = name }
+        save()
+    }
+
+    /// Deletes a finished or failed job and all its files from the server, then takes it off the list.
+    func deleteFromServer(_ job: ServerJob) async throws {
+        guard let serverID = job.serverID, !job.isActive else {
+            throw ServerError("A job can't be deleted while it is waiting or running.")
+        }
+        do {
+            try await ServerClient(baseURL: job.server).deleteRecord(serverID)
+        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No record") {
+            // Already gone from the server (deleted from another computer, say): just drop it here.
+        }
+        remove(job.id)
+    }
+
+    /// Picks up names given to finished jobs on the server since the app last looked (from another
+    /// computer, or the server's web page). Asks each server once; one that doesn't answer is skipped.
+    func refreshNames() {
+        let servers = Set(jobs.filter { $0.state == .done && $0.serverID != nil }.map(\.server))
+        for server in servers {
+            Task {
+                guard let records = try? await ServerClient(baseURL: server).records() else { return }
+                let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                var changed = false
+                for job in jobs where job.server == server && job.state == .done {
+                    guard let serverID = job.serverID, let record = byID[serverID] else { continue }
+                    if job.name != record.name || job.resultFiles != record.files {
+                        update(job.id) {
+                            $0.name = record.name
+                            $0.resultFiles = record.files
+                        }
+                        changed = true
+                    }
+                }
+                if changed { save() }
+            }
+        }
     }
 
     // MARK: - Following jobs
@@ -253,7 +320,10 @@ final class ServerJobs {
     private func fetchResults(_ id: UUID, serverID: String, client: ServerClient) async {
         guard let records = try? await client.records(),
               let record = records.first(where: { $0.id == serverID }) else { return }
-        update(id) { $0.resultFiles = record.files }
+        update(id) {
+            $0.resultFiles = record.files
+            $0.name = record.name
+        }
     }
 
     // MARK: - Helpers

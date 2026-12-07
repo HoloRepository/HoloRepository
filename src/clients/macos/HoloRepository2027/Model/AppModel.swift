@@ -80,6 +80,30 @@ final class AppModel {
         serverJobs.remove(job)
     }
 
+    /// Renames a finished job on the server. A problem is shown to the user.
+    func renameJob(_ job: ServerJob, to name: String) {
+        Task {
+            do {
+                try await serverJobs.rename(job, to: name)
+                if let renamed = serverJobs.jobs.first(where: { $0.id == job.id }) { viewer.updateLoadedResult(renamed) }
+            } catch {
+                message = UserMessage(title: "Couldn't rename the job", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    /// Deletes a finished or failed job and its files from the server, and takes it off the list.
+    func deleteJobFromServer(_ job: ServerJob) {
+        Task {
+            do {
+                if selectedID == job.id { select(nil) } // its files can't be deleted while they're being read
+                try await serverJobs.deleteFromServer(job)
+            } catch {
+                message = UserMessage(title: "Couldn't delete the job from the server", detail: error.localizedDescription)
+            }
+        }
+    }
+
     init() {
         viewer.onDropFiles = { [weak self] urls in self?.importItems(urls) }
     }

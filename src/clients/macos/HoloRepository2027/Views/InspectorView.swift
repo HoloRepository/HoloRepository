@@ -113,6 +113,11 @@ private struct ResultSection: View {
 
     var body: some View {
         Section("Server results") {
+            if let name = job.name, name != job.scanName {
+                LabeledContent("Name") {
+                    Text(name).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                }
+            }
             LabeledContent("Scan") {
                 Text(job.scanName).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
