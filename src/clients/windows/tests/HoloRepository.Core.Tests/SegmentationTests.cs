@@ -360,7 +360,7 @@ internal sealed class FakeServer : HttpMessageHandler
     /// <summary>Answers DELETE /records/{id} with this (409 while a job runs) instead of deleting.</summary>
     public HttpStatusCode? RefuseDelete;
 
-    /// <summary>Has no PATCH or DELETE /records/{id}, as a server from before they were added (405).</summary>
+    /// <summary>Has no PATCH or DELETE /records/{id}, as a server from before they were added (FastAPI: 404 "Not Found").</summary>
     public bool NoRecordEdits;
 
     private bool _done;
@@ -414,7 +414,9 @@ internal sealed class FakeServer : HttpMessageHandler
                 _done = true;
                 return Json(HttpStatusCode.OK, """{"status":"done"}""");
             case $"records/{JobId}" when NoRecordEdits:
-                return Json(HttpStatusCode.MethodNotAllowed, """{"detail":"Method Not Allowed"}""");
+                return Json(HttpStatusCode.NotFound, """{"detail":"Not Found"}""");
+            case $"records/{JobId}" when request.Method != HttpMethod.Get && (!_done || _deleted):
+                return Json(HttpStatusCode.NotFound, $$"""{"detail":"No record {{JobId}}."}""");
             case $"records/{JobId}" when request.Method == HttpMethod.Patch && _done && !_deleted:
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
@@ -628,6 +630,8 @@ public class RemoteSegmentationTests
         Assert.Empty(await service.GetScansAsync());
         var gone = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => service.DeleteScanAsync(scan));
         Assert.Equal(HttpStatusCode.NotFound, gone.Status);
+        Assert.False(gone.Unsupported); // the record is gone, not the route
+        Assert.Equal($"No record {FakeServer.JobId}.", gone.Message);
     }
 
     [Fact]
@@ -655,10 +659,13 @@ public class RemoteSegmentationTests
         Assert.Equal(HttpStatusCode.Conflict, busy.Status);
         Assert.Contains("queued or running", busy.Message);
 
-        server.NoRecordEdits = true; // a server from before rename and delete
+        server.NoRecordEdits = true; // a server from before rename and delete: FastAPI answers 404 "Not Found"
         var old = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.RenameRecordAsync(FakeServer.JobId, "Chest"));
-        Assert.Equal(HttpStatusCode.MethodNotAllowed, old.Status);
-        Assert.Contains("needs updating", old.Message);
+        Assert.True(old.Unsupported);
+        Assert.Contains("can't rename scans", old.Message);
+        old = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.DeleteRecordAsync(FakeServer.JobId));
+        Assert.True(old.Unsupported);
+        Assert.Contains("can't delete scans", old.Message);
     }
 
     [Fact]

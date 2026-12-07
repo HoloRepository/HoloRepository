@@ -233,7 +233,7 @@ public sealed partial class ServerPage : Page
                 await change(server);
                 ShowStatus(InfoBarSeverity.Success, "Done", done);
             }
-            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.NotFound)
+            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.NotFound && !ex.Unsupported)
             {
                 ShowStatus(InfoBarSeverity.Warning, failedTitle, $"{row.Title} is no longer on the server. Someone may have deleted it.");
             }

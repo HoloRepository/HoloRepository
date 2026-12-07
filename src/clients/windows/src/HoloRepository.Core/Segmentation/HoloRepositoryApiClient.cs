@@ -60,6 +60,9 @@ public sealed record ApiMeshPart(int Label, int FirstVertex, int VertexCount, in
 public sealed class HoloRepositoryApiException(HttpStatusCode status, string message) : Exception(message)
 {
     public HttpStatusCode Status { get; } = status;
+
+    /// <summary>The server has no such route: it is from before the feature was added and needs updating.</summary>
+    public bool Unsupported { get; init; }
 }
 
 /// <summary>
@@ -191,7 +194,8 @@ public sealed class HoloRepositoryApiClient : IDisposable
 
     /// <summary>
     /// Renames a finished record (PATCH /records/{id}). The name is trimmed and must be 1 to <see cref="MaxRecordName"/>
-    /// characters; 404 when the record is gone.
+    /// characters; 404 when the record is gone, and <see cref="HoloRepositoryApiException.Unsupported"/> on a server
+    /// from before renaming.
     /// </summary>
     public async Task RenameRecordAsync(string id, string name, CancellationToken cancellationToken = default)
     {
@@ -201,17 +205,37 @@ public sealed class HoloRepositoryApiClient : IDisposable
         using var content = JsonContent.Create(new { name }, options: Json);
         using var response = await SendAsync(HttpMethod.Patch, $"records/{Uri.EscapeDataString(id)}", content, cancellationToken)
             .ConfigureAwait(false);
-        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        await EnsureRecordChangedAsync(response, "rename", cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Deletes a record and all its files (DELETE /records/{id}). 409 while its job is queued or running or one of its
-    /// files is open; 404 when it is already gone.
+    /// files is open; 404 when it is already gone, and <see cref="HoloRepositoryApiException.Unsupported"/> on a server
+    /// from before deleting.
     /// </summary>
     public async Task DeleteRecordAsync(string id, CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(HttpMethod.Delete, $"records/{Uri.EscapeDataString(id)}", null, cancellationToken)
             .ConfigureAwait(false);
+        await EnsureRecordChangedAsync(response, "delete", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// As <see cref="EnsureSuccessAsync"/>, telling a missing record from a missing route. Both are 404: the server says
+    /// "No record {id}." for a record that is gone, and FastAPI says "Not Found" when the server has no PATCH or DELETE
+    /// on /records/{id} at all (before they were added, the path had no methods, so it answers 404, not 405).
+    /// </summary>
+    private static async Task EnsureRecordChangedAsync(HttpResponseMessage response, string action, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            string detail = DescribeError(response.StatusCode, body);
+            if (detail == "Not Found")
+                throw new HoloRepositoryApiException(response.StatusCode,
+                    $"This HoloRepository server can't {action} scans. It needs updating to a newer version.") { Unsupported = true };
+            throw new HoloRepositoryApiException(response.StatusCode, detail);
+        }
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
     }
 
@@ -283,9 +307,6 @@ public sealed class HoloRepositoryApiClient : IDisposable
     /// <summary>Turns FastAPI error bodies ({"detail": "..."} or validation lists) into a readable sentence.</summary>
     internal static string DescribeError(HttpStatusCode status, string body)
     {
-        // A server from before a route was added answers 405 ("Method Not Allowed") to it.
-        if (status == HttpStatusCode.MethodNotAllowed)
-            return "This HoloRepository server can't do that yet. It needs updating to a newer version.";
         try
         {
             // Any JSON can come back (a proxy's "Bad Gateway" string, an array, a non-string msg): read only what has
