@@ -419,6 +419,7 @@ function selectOrgan(label) {
 // A press and release in the same place is a click; anything further is rotating the view.
 let press = null;
 $("gl").addEventListener("pointerdown", (event) => { press = event.button === 0 ? event : null; });
+for (const type of ["pointerleave", "pointercancel"]) $("gl").addEventListener(type, () => { press = null; });
 $("gl").addEventListener("pointerup", (event) => {
   const clicked = press && event.button === 0
     && Math.hypot(event.clientX - press.clientX, event.clientY - press.clientY) < 5;
@@ -625,9 +626,10 @@ function partCentre(points, { first_vertex, vertex_count }) {
 // without that, whole sections seem to vanish as soon as an organ is a little less than opaque.
 const drawWholeMeshes = nv.drawMesh3D.bind(nv);
 nv.drawMesh3D = (...args) => {
-  const [, , mvp, , normal] = args;
+  const [isDepthTest = true, globalAlpha = 1, mvp, , normal] = args;
   const mesh = nv.meshes[0];
-  if (!mesh || !parts.length || !mvp) return drawWholeMeshes(...args);
+  // A global alpha or no depth test (NiiVue's x-ray pass) isn't handled here: NiiVue draws those itself.
+  if (!mesh || !parts.length || !mvp || !isDepthTest || globalAlpha !== 1) return drawWholeMeshes(...args);
   if (!mesh.visible || mesh.opacity <= 0) return;
   const gl = nv.gl;
   const picking = nv.uiData.mouseDepthPicker; // NiiVue finding what was clicked
