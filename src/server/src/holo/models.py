@@ -52,16 +52,15 @@ class SegmentationModel(StrEnum):
 class SegmentationAddon(StrEnum):
     """Optional add-on run after the base model, each a TotalSegmentator model: kidney cysts (`kidney`), liver vessels
     (`liver`), lung arteries and veins (`lung_vessels`), internal carotid arteries and jugular veins
-    (`neck_vessels`), coronary arteries, the pulmonary artery, the celiac trunk, superior mesenteric and renal
-    arteries (`abdominal_arteries`), and the brain's venous sinuses. The last four need a TotalSegmentator licence on
-    the server; without one, they are reported as unavailable."""
+    (`neck_vessels`), coronary arteries, the celiac trunk, superior mesenteric and renal arteries
+    (`abdominal_arteries`), and the brain's venous sinuses. The last three need a TotalSegmentator licence on the
+    server; without one, they are reported as unavailable."""
 
     kidney = "kidney"
     liver = "liver"
     lung_vessels = "lung_vessels"
     neck_vessels = "neck_vessels"
     coronary_arteries = "coronary_arteries"
-    pulmonary_artery = "pulmonary_artery"
     abdominal_arteries = "abdominal_arteries"
     venous_sinuses = "venous_sinuses"
 

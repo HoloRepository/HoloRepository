@@ -33,10 +33,10 @@ class Rates:
 # Per device type, from measured runs (each says which). Meshing and the add-ons' pre- and post-processing run on the
 # CPU, so a machine's own rates (learned after its first job) can differ a lot from these.
 # The vessel add-ons, measured on cream's Quadro RTX 6000 (5 TotalSegmentator scans, means rounded up): lung 16-47 s,
-# neck 15-36 s, coronary 13-31 s, pulmonary artery 13-33 s, abdominal 13-21 s, venous sinuses 19 s (one scan); other
+# neck 15-36 s, coronary 13-31 s, abdominal 13-21 s, venous sinuses 19 s (one scan); other
 # devices scaled from the liver add-on's measured ratio to the GPU's.
 _VESSELS_CUDA = {
-    "lung_vessels": 35.0, "neck_vessels": 25.0, "coronary_arteries": 25.0, "pulmonary_artery": 25.0,
+    "lung_vessels": 35.0, "neck_vessels": 25.0, "coronary_arteries": 25.0,
     "abdominal_arteries": 20.0, "venous_sinuses": 20.0,
 }  # fmt: skip
 

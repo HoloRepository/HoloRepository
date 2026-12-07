@@ -178,7 +178,6 @@ VIEWER_HTML = """<!doctype html>
         <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
         <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
         <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
-        <label><input type="checkbox" name="addons" value="pulmonary_artery"> Pulmonary artery *</label>
         <label><input type="checkbox" name="addons" value="abdominal_arteries"> Abdominal arteries *</label>
         <label><input type="checkbox" name="addons" value="venous_sinuses"> Brain venous sinuses *</label>
         <p class="hint">* Needs a TotalSegmentator licence on the server.</p>

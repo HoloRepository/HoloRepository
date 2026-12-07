@@ -27,7 +27,7 @@ ADD_ONS = (
     "left internal jugular vein",
     "right internal jugular vein",
     "coronary arteries",
-    "pulmonary artery",
+    "pulmonary artery",  # no longer written (its add-on was dropped): kept so later ids stay
     "celiac trunk",
     "superior mesenteric artery",
     "renal arteries",

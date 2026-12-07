@@ -3,14 +3,13 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
-import nibabel as nib
 import numpy as np
 import psutil
 import pytest
 import SimpleITK as sitk
 import torch
-import totalsegmentator.nnunet
 
 from holo import devices
 from holo.ct_input import ras_affine
@@ -25,9 +24,7 @@ from holo.segmentation.addons import (
     KidneyAddOn,
     LiverAddOn,
     LungVesselsAddOn,
-    PulmonaryArteryAddOn,
-    from_nifti,
-    to_nifti,
+    TotalSegmentatorAddOn,
 )
 from holo.segmentation.engines.nv_segment_ct.inference import buffer_device
 
@@ -62,19 +59,48 @@ def base_map() -> np.ndarray:
 
 @pytest.fixture
 def predict(monkeypatch):
-    """TotalSegmentator's predict call replaced: returns `predict.output` on the CT's grid and records each call."""
+    """The model replaced: each crop gets `predict.output` inside its box; each call is recorded. Specks are kept, so
+    single voxels stand for structures (test_specks_are_left_to_the_base_map has the real size)."""
     state = SimpleNamespace(calls=[], fail_on_gpu=False, fail_on_cpu=False, output=np.zeros((20, 40, 40), np.uint8))
 
-    def fake(file_in, file_out, task_id, **kwargs):
-        state.calls.append({"ct": file_in, "task_id": task_id, "handling": sys.exc_info()[1], **kwargs})
-        if state.fail_on_gpu and isinstance(kwargs["device"], torch.device):
+    def fake(addon, ct, box, device):
+        state.calls.append({"addon": addon, "box": box, "device": device, "handling": sys.exc_info()[1]})
+        if state.fail_on_gpu and device.type != "cpu":
             raise RuntimeError("out of memory")
-        if state.fail_on_cpu and kwargs["device"] == "cpu":
+        if state.fail_on_cpu and device.type == "cpu":
             raise RuntimeError("broken scan")
-        return nib.Nifti1Image(state.output.transpose(2, 1, 0), file_in.affine), None, None
+        return state.output[box]
 
-    monkeypatch.setattr(totalsegmentator.nnunet, "nnUNet_predict_image", fake)
+    monkeypatch.setattr(TotalSegmentatorAddOn, "segment_box", fake)
+    monkeypatch.setattr(addons, "MIN_PIECE_ML", 0.0)
     return state
+
+
+class FakePredictor:
+    """Stands in for nnU-Net's predictor: records its settings, and "segments" voxels over 50."""
+
+    made: ClassVar[list] = []
+
+    def __init__(self, **kwargs) -> None:
+        self.settings, self.inputs = kwargs, []
+        FakePredictor.made.append(self)
+
+    def initialize_from_trained_model_folder(self, folder, use_folds, checkpoint_name) -> None:
+        self.folder, self.folds, self.checkpoint = folder, use_folds, checkpoint_name
+
+    def predict_single_npy_array(self, data, properties):
+        self.inputs.append((data, properties))
+        return (data[0] > 50).astype(np.uint8)
+
+
+@pytest.fixture
+def fake_nnunet(monkeypatch):
+    import nnunetv2.inference.predict_from_raw_data as nnunet
+    import totalsegmentator.nnunet  # noqa: F401  (patches nnU-Net's predictor when imported: before the fake goes in)
+
+    FakePredictor.made = []
+    monkeypatch.setattr(nnunet, "nnUNetPredictor", FakePredictor)
+    return FakePredictor
 
 
 def ready(addon_class, device=CPU):
@@ -111,27 +137,54 @@ def test_crop_mask_leaves_out_stray_scraps_but_keeps_real_pieces():
     assert not mask[19, 39, 39] and mask[m == ID["liver"]].sum() == (m == ID["liver"]).sum() - 1
 
 
-def test_lps_ras_round_trip():
-    """Different values in every voxel, oblique and anisotropic: same voxel, same world position, back unchanged."""
-    array = np.arange(6 * 5 * 4, dtype=np.int16).reshape(6, 5, 4)
-    ct = image(array)
-    nifti = to_nifti(ct)
-    assert nifti.affine is not None
+def test_ras_affine_maps_each_voxel_to_its_world_position():
+    ct = image(np.zeros((6, 5, 4), np.int16))  # oblique and anisotropic
     for i, j, k in [(0, 0, 0), (3, 1, 4), (2, 4, 5)]:
-        assert nifti.dataobj[i, j, k] == array[k, j, i]
         lps = np.array(ct.TransformIndexToPhysicalPoint((i, j, k)))
-        np.testing.assert_allclose((nifti.affine @ [i, j, k, 1])[:3], lps * [-1, -1, 1])
-    back = from_nifti(nifti, ct)
-    np.testing.assert_array_equal(sitk.GetArrayFromImage(back), array)
-    assert (back.GetOrigin(), back.GetSpacing(), back.GetDirection()) == (
-        ct.GetOrigin(),
-        ct.GetSpacing(),
-        ct.GetDirection(),
-    )
-    mask = to_nifti((array > 50).astype(np.uint8), ct)  # an array on the CT's grid
-    np.testing.assert_array_equal(mask.affine, ras_affine(ct))
-    with pytest.raises(ValueError, match="grid"):
-        from_nifti(nib.Nifti1Image(np.zeros((4, 5, 6), np.uint8), np.eye(4)), ct)
+        np.testing.assert_allclose((ras_affine(ct) @ [i, j, k, 1])[:3], lps * [-1, -1, 1])
+
+
+def test_segment_box_feeds_the_model_as_totalsegmentator_does_and_puts_its_labels_back(fake_nnunet):
+    """No resampling (the liver task): the crop reaches the model in RAS canonical order, [C, Z, Y, X] float32 with the
+    spacing reversed, as nnU-Net's reader gives it; its labels come back on the crop's voxels."""
+    rng = np.random.default_rng(0)
+    array = rng.integers(0, 100, (20, 40, 40)).astype(np.int16)
+    ct = image(array, direction=np.eye(3).ravel())  # LPS axes: RAS canonical flips the first two
+    box = (slice(2, 12), slice(5, 30), slice(0, 33))
+    found = ready(LiverAddOn).segment_box(ct, box, torch.device("cpu"))
+    np.testing.assert_array_equal(found, array[box] > 50)
+    ((data, properties),) = fake_nnunet.made[0].inputs
+    assert data.dtype == np.float32 and data.shape == (1, 10, 25, 33)
+    np.testing.assert_array_equal(data[0], array[box][:, ::-1, ::-1])
+    np.testing.assert_allclose(properties["spacing"], SPACING[::-1])
+
+
+def test_segment_box_resamples_to_the_task_spacing_and_back(fake_nnunet):
+    array = np.zeros((20, 40, 40), np.int16)
+    array[4:16, 10:30, 10:30] = 100
+    ct = image(array)  # oblique
+    box = (slice(0, 20), slice(0, 40), slice(0, 40))
+    found = ready(KidneyAddOn).segment_box(ct, box, torch.device("cpu"))
+    ((_, properties),) = fake_nnunet.made[0].inputs
+    np.testing.assert_allclose(properties["spacing"], [1.5] * 3)  # the kidney task's
+    assert found.shape == array.shape
+    expected = array > 50
+    assert 2 * (found.astype(bool) & expected).sum() / (found.sum() + expected.sum()) > 0.95
+
+
+def test_predictor_gets_the_task_settings_and_is_kept(fake_nnunet):
+    from totalsegmentator.nnunet import get_output_folder
+
+    addon = ready(KidneyAddOn)
+    cpu = addon.predictor(torch.device("cpu"))
+    assert addon.predictor(torch.device("cpu")) is cpu  # loaded once
+    assert cpu.folder == get_output_folder(789, "nnUNetTrainer_DASegOrd0_NoMirroring", "nnUNetPlans", "3d_fullres")
+    assert (cpu.folds, cpu.checkpoint) == ([0], "checkpoint_final.pth")
+    assert cpu.settings | {"device": None} == {
+        "tile_step_size": 0.5, "use_gaussian": True, "use_mirroring": False, "perform_everything_on_device": True,
+        "device": None, "verbose": False, "verbose_preprocessing": False, "allow_tqdm": False,
+    }  # fmt: skip
+    assert addon.predictor(torch.device("meta")) is not cpu and len(fake_nnunet.made) == 2  # one per device
 
 
 def test_kidney_merge(predict):
@@ -200,23 +253,19 @@ def test_skipped_under_2_ml(predict, addon_class, organ_voxels, runs):
     assert (result is not None) == runs and bool(predict.calls) == runs
 
 
-def test_predict_gets_the_task_settings(predict):
-    m = base_map()
-    ct = image(m.astype(np.int16))
-    ready(KidneyAddOn).run(ct, image(m))
-    (call,) = predict.calls
-    assert (call["task_id"], call["trainer"], call["resample"], call["crop_addon"]) == (
-        789, "nnUNetTrainer_DASegOrd0_NoMirroring", [1.5] * 3, [10] * 3
-    )  # fmt: skip
-    assert (call["task_name"], call["model"], call["folds"], call["plans"]) == (
-        "kidney_cysts",
-        "3d_fullres",
-        [0],
-        "nnUNetPlans",
-    )
-    assert (call["nr_threads_resampling"], call["nr_threads_saving"], call["device"]) == (1, 1, "cpu")
-    np.testing.assert_array_equal(call["crop"].dataobj, ready(KidneyAddOn).crop_mask(image(m)).transpose(2, 1, 0))
-    np.testing.assert_array_equal(call["crop"].affine, call["ct"].affine)
+def test_crop_box_is_the_crop_organs_plus_the_margin_in_mm():
+    m = np.zeros((40, 60, 60), np.uint16)
+    m[20:25, 30:35, 30:35] = ID["liver"]
+    m[0, 0, 59] = ID["aorta"]  # not a crop organ
+    # The liver task's 20 mm: 10 slices of 2 mm, 20 voxels of 1 mm, cut at the scan's edge.
+    assert ready(LiverAddOn).crop_box(image(m)) == (slice(10, 35), slice(10, 55), slice(10, 55))
+    assert ready(LiverAddOn).crop_box(image(np.zeros_like(m))) is None
+
+
+def test_no_crop_organ_no_prediction(predict):
+    predict.output[...] = 1
+    found = ready(LiverAddOn).predict(image(base_map()), image(np.zeros((20, 40, 40), np.uint16)))
+    assert not sitk.GetArrayViewFromImage(found).any() and not predict.calls
 
 
 def test_gpu_failure_retried_once_on_the_cpu(predict):
@@ -224,7 +273,7 @@ def test_gpu_failure_retried_once_on_the_cpu(predict):
     predict.output[2, 5, 5] = 1
     merged = ready(LiverAddOn, GPU).run(image(base_map()), image(base_map()))
     assert merged is not None
-    assert [c["device"] for c in predict.calls] == [torch.device("cuda"), "cpu"]
+    assert [c["device"] for c in predict.calls] == [torch.device("cuda"), torch.device("cpu")]
     assert predict.calls[1]["handling"] is None  # retried after the except block, so the failed attempt can be freed
     assert sitk.GetArrayViewFromImage(merged)[2, 5, 5] == VESSEL
 
@@ -318,13 +367,13 @@ def test_lung_vessels_merge_leaves_the_base_airway(predict):
     m = base_map()
     m[0, 0, 0] = labels.id_of("airway")
     predict.output[0, 0, 0] = 1  # its own airway: not kept
-    predict.output[5, 5, 5] = 3  # lung arteries
-    predict.output[5, 5, 6] = 4  # lung veins
+    predict.output[5, 25, 5] = 3  # lung arteries
+    predict.output[5, 25, 6] = 4  # lung veins
     m[:2, 20:30, :10] = labels.id_of("left lung upper lobe")  # 200 voxels: under 2 mL
     m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")  # 6400 voxels
     merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
-    assert merged[0, 0, 0] == labels.id_of("airway")
-    assert (merged[5, 5, 5], merged[5, 5, 6]) == (labels.id_of("lung arteries"), labels.id_of("lung veins"))
+    assert merged[0, 0, 0] == labels.id_of("airway")  # inside the crop (3 mm around the lobes), not written
+    assert (merged[5, 25, 5], merged[5, 25, 6]) == (labels.id_of("lung arteries"), labels.id_of("lung veins"))
 
 
 def test_heart_side_addons_never_write_over_the_heart(predict):
@@ -340,21 +389,25 @@ def test_heart_side_addons_never_write_over_the_heart(predict):
     assert merged[0, 30, 30] == veins  # the base pulmonary vein becomes lung veins
     assert np.asarray(sitk.GetArrayViewFromImage(LungVesselsAddOn().hand_back(image(m))))[0, 30, 30] == veins
 
-    predict.output[...] = 0
-    predict.output[0, 0:2, 0:2] = 1  # heartchambers_highres's pulmonary artery... over the heart: stays heart
-    predict.output[5, 10, 10] = 1  # outside it (here liver: written)
-    pa = PulmonaryArteryAddOn
-    value = next(v for v, i in pa.outputs.items() if i == labels.id_of("pulmonary artery"))
-    predict.output[predict.output == 1] = value
-    merged = sitk.GetArrayViewFromImage(ready(pa).run(image(m), image(m)))
-    assert (merged[0, 0:2, 0:2] == heart).all() and merged[5, 10, 10] == labels.id_of("pulmonary artery")
+
+def test_specks_are_left_to_the_base_map(predict, monkeypatch):
+    monkeypatch.setattr(addons, "MIN_PIECE_ML", 0.05)  # 25 voxels of 2 µL
+    m = base_map()
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")
+    predict.output[3:6, 22:25, 2:5] = 3  # 27 voxels: kept
+    predict.output[3:5, 30:33, 30:34] = 3  # 24 voxels: a speck
+    predict.output[8, 35, 35] = 4  # a lone voxel
+    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    assert (merged[3:6, 22:25, 2:5] == labels.id_of("lung arteries")).all()
+    assert (merged[3:5, 30:33, 30:34] == labels.id_of("right lung lower lobe")).all()
+    assert merged[8, 35, 35] == labels.id_of("right lung lower lobe")
 
 
 def test_addon_without_crop_organs_runs_on_the_whole_scan(predict):
     assert AbdominalArteriesAddOn.crop_ids == frozenset()
     ready(AbdominalArteriesAddOn).run(image(base_map()), image(base_map()))  # the kidneys make it run
     (call,) = predict.calls
-    assert call["crop"] is None and call["task_name"] == "renal_arteries"
+    assert call["box"] == (slice(0, 20), slice(0, 40), slice(0, 40)) and call["addon"].task == "renal_arteries"
 
 
 def test_describe():

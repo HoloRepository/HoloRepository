@@ -170,11 +170,11 @@ A new display name. Surrounding whitespace is trimmed before validation.
 
 Optional add-on run after the base model, each a TotalSegmentator model: kidney cysts (`kidney`), liver vessels
 (`liver`), lung arteries and veins (`lung_vessels`), internal carotid arteries and jugular veins
-(`neck_vessels`), coronary arteries, the pulmonary artery, the celiac trunk, superior mesenteric and renal
-arteries (`abdominal_arteries`), and the brain's venous sinuses. The last four need a TotalSegmentator licence on
-the server; without one, they are reported as unavailable.
+(`neck_vessels`), coronary arteries, the celiac trunk, superior mesenteric and renal arteries
+(`abdominal_arteries`), and the brain's venous sinuses. The last three need a TotalSegmentator licence on the
+server; without one, they are reported as unavailable.
 
-Values: `kidney`, `liver`, `lung_vessels`, `neck_vessels`, `coronary_arteries`, `pulmonary_artery`, `abdominal_arteries`, `venous_sinuses`
+Values: `kidney`, `liver`, `lung_vessels`, `neck_vessels`, `coronary_arteries`, `abdominal_arteries`, `venous_sinuses`
 
 ### `SegmentationModel`
 

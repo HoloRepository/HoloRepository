@@ -8,7 +8,7 @@ import time
 from abc import ABC, abstractmethod
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import nibabel as nib
 import numpy as np
@@ -36,6 +36,10 @@ from totalsegmentator.libs import download_pretrained_weights
 from totalsegmentator.map_tasks_config import DEFAULT_CONFIG, TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
 from totalsegmentator.map_to_binary import class_map
 
+if TYPE_CHECKING:
+    import torch
+    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+
 setup_nnunet()  # points nnU-Net at those weights (its nnUNet_* variables)
 
 log = logging.getLogger(__name__)
@@ -59,6 +63,8 @@ CROP_ORGAN = {
     **{f"vertebrae_{level}": f"vertebrae {level}" for level in ("C1", "C5", "T1", "T4")},
 }
 MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
+# An add-on's pieces under this volume are left out: specks (the lung model leaves ~100 per scan, 0.5-5 mL in all).
+MIN_PIECE_ML = 0.05
 
 
 class AddOn(ABC):
@@ -130,6 +136,7 @@ class TotalSegmentatorAddOn(AddOn):
 
     def __init__(self) -> None:
         self.device: Device | None = None
+        self._predictors: dict[str, nnUNetPredictor] = {}  # per torch device: the model, loaded on first use
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -201,12 +208,14 @@ class TotalSegmentatorAddOn(AddOn):
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
         their parent organ (NV-Segment-CT's kidney cysts → kidney), structures it supersedes become its own, then the
-        add-on's voxels are written over, except on the structures it never replaces."""
+        add-on's voxels are written over, except on the structures it never replaces and its pieces under
+        MIN_PIECE_ML (left to the base map)."""
         merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
         free = ~np.isin(merged, list(self.protected_ids)) if self.protected_ids else np.True_
+        min_voxels = MIN_PIECE_ML * 1000 / float(np.prod(label_map.GetSpacing()))
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
-            merged[(found == value) & free] = shared_id
+            merged[without_specks((found == value) & free, min_voxels)] = shared_id
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
@@ -226,33 +235,86 @@ class TotalSegmentatorAddOn(AddOn):
         return self._predict(ct, label_map, None)
 
     def _predict(self, ct: sitk.Image, label_map: sitk.Image, device: Device | None) -> sitk.Image:
-        """TotalSegmentator crops the CT around the mask (plus the margin), runs the task and pastes the result back."""
-        from totalsegmentator.nnunet import nnUNet_predict_image  # heavy: imported on first use
+        """The task's labels inside the crop box, zero elsewhere."""
+        import torch
 
-        # nnU-Net takes "cpu" (all CPU threads) or a torch.device (one CPU thread: the GPU does the work).
-        where = "cpu" if device is None or device.type == "cpu" else device.device
-        config = self.config
-        output, _, _ = nnUNet_predict_image(
-            to_nifti(ct),
-            None,
-            self.task_id,
-            model=config["model"],
-            folds=config["folds"],
-            trainer=config["trainer"],
-            plans=config["plans"] or "nnUNetPlans",
-            resample=config["resample"],
-            crop=to_nifti(self.crop_mask(label_map), label_map) if self.crop_ids else None,
-            crop_addon=self.margin,
-            task_name=self.task,
-            multilabel_image=True,
-            tta=False,
-            nr_threads_resampling=1,  # extra worker processes multiply RAM
-            nr_threads_saving=1,
-            skip_saving=True,
-            quiet=True,
-            device=where,  # pyright: ignore[reportArgumentType]  (typed str, also takes a torch.device)
-        )
-        return from_nifti(output, ct)
+        where = torch.device("cpu") if device is None or device.type == "cpu" else device.device
+        found = np.zeros(sitk.GetArrayViewFromImage(ct).shape, np.uint8)
+        box = self.crop_box(label_map) if self.crop_ids else (slice(0, found.shape[0]), slice(0, found.shape[1]),
+                                                               slice(0, found.shape[2]))  # fmt: skip
+        if box is not None:
+            found[box] = self.segment_box(ct, box, where)
+        image = sitk.GetImageFromArray(found)
+        image.CopyInformation(ct)
+        return image
+
+    def crop_box(self, label_map: sitk.Image) -> tuple[slice, slice, slice] | None:
+        """[Z, Y, X] box around the crop organs' main pieces plus the task's margin (mm, cut at the scan's edge), as
+        TotalSegmentator crops; None when there are none."""
+        mask = self.crop_mask(label_map)
+        box = []
+        for axis, (spacing, margin) in enumerate(zip(label_map.GetSpacing()[::-1], self.margin[::-1], strict=True)):
+            hits = np.flatnonzero(mask.any(axis=tuple(a for a in range(3) if a != axis)))
+            if not len(hits):
+                return None
+            pad = int(margin / spacing)
+            box.append(slice(max(0, int(hits[0]) - pad), min(mask.shape[axis], int(hits[-1]) + 1 + pad)))
+        return box[0], box[1], box[2]
+
+    def segment_box(self, ct: sitk.Image, box: tuple[slice, slice, slice], device: torch.device) -> np.ndarray:
+        """The task's labels for the CT inside `box`, [Z, Y, X] uint8. TotalSegmentator's steps without its files and
+        worker processes: the crop as a RAS NIfTI turned to the closest canonical orientation, resampled to the
+        task's spacing, segmented by the cached nnU-Net model, then resampled and turned back."""
+        from totalsegmentator.alignment import as_closest_canonical, undo_canonical
+        from totalsegmentator.resampling import change_spacing
+
+        use_gpu = device.type == "cuda"  # TotalSegmentator resamples on a CUDA GPU when it has one
+        voxels = sitk.GetArrayViewFromImage(ct)[box].astype(np.int32)  # [Z, Y, X], as TotalSegmentator's int32 crop
+        affine = ras_affine(ct)
+        affine[:3, 3] = (affine @ [box[2].start, box[1].start, box[0].start, 1])[:3]  # the crop's first voxel
+        crop = nib.Nifti1Image(voxels.transpose(2, 1, 0), affine)
+        canonical = as_closest_canonical(crop)
+        resample = self.config["resample"]
+        if isinstance(resample, float):
+            resample = [resample] * 3
+        network_in = canonical
+        if resample is not None:
+            network_in = change_spacing(canonical, resample, order=1, dtype=np.int32, nr_cpus=1, use_gpu=use_gpu)
+        # As nnU-Net's NibabelIOWithReorient reads it: [C, Z, Y, X] float32, spacing reversed.
+        data = np.asarray(network_in.dataobj, np.float32).transpose(2, 1, 0)[None]
+        spacing = [float(z) for z in network_in.header.get_zooms()[::-1]]
+        seg = self.predictor(device).predict_single_npy_array(data, {"spacing": spacing})
+        found = nib.Nifti1Image(np.asarray(seg, np.uint8).transpose(2, 1, 0), network_in.affine)
+        if resample is not None:
+            found = change_spacing(found, resample, canonical.shape, order=0, dtype=np.uint8, nr_cpus=1,
+                                   force_affine=canonical.affine, use_gpu=use_gpu)  # fmt: skip
+        return np.asarray(undo_canonical(found, crop).dataobj, np.uint8).transpose(2, 1, 0)
+
+    def predictor(self, device: torch.device) -> nnUNetPredictor:
+        """The task's nnU-Net model on `device`, loaded on first use and kept (about 125 MB of weights): TotalSegmentator
+        loads it again on every run, in worker processes."""
+        if (predictor := self._predictors.get(str(device))) is None:
+            from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+            from totalsegmentator.nnunet import get_output_folder
+
+            config = self.config
+            predictor = nnUNetPredictor(
+                tile_step_size=0.5,  # TotalSegmentator's step for every task but its "total" ones
+                use_gaussian=True,
+                use_mirroring=False,  # TotalSegmentator's default: no test-time augmentation
+                perform_everything_on_device=True,
+                device=device,
+                verbose=False,
+                verbose_preprocessing=False,
+                allow_tqdm=False,
+            )
+            folder = get_output_folder(
+                self.task_id, config["trainer"], config["plans"] or "nnUNetPlans", config["model"]
+            )
+            predictor.initialize_from_trained_model_folder(folder, use_folds=config["folds"],
+                                                           checkpoint_name="checkpoint_final.pth")  # fmt: skip
+            self._predictors[str(device)] = predictor
+        return predictor
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -263,33 +325,17 @@ class TotalSegmentatorAddOn(AddOn):
         }
 
 
-def to_nifti(image: sitk.Image | np.ndarray, reference: sitk.Image | None = None) -> nib.Nifti1Image:
-    """An in-memory NIfTI (RAS, [X, Y, Z]) of a SimpleITK image, or of a [Z, Y, X] array on `reference`'s grid.
-
-    The voxels are a transposed view, not a copy: keep the image alive while the NIfTI is in use.
-    """
-    if isinstance(image, sitk.Image):
-        reference, array = image, sitk.GetArrayViewFromImage(image)
-    else:
-        array = image
-    assert reference is not None
-    return nib.Nifti1Image(array.transpose(2, 1, 0), ras_affine(reference))
-
-
-def from_nifti(nifti: nib.Nifti1Image, reference: sitk.Image) -> sitk.Image:
-    """A NIfTI on `reference`'s grid back as a SimpleITK image with exactly its geometry; raises if the grids differ."""
-    affine = nifti.affine
-    if (
-        tuple(nifti.shape) != reference.GetSize()
-        or affine is None
-        or not np.allclose(affine, ras_affine(reference), atol=1e-4)
-    ):
-        raise ValueError(
-            f"Add-on output is not on the CT's grid (shape {nifti.shape} vs {reference.GetSize()}, or its affine)"
-        )
-    image = sitk.GetImageFromArray(np.asarray(nifti.dataobj).transpose(2, 1, 0))
-    image.CopyInformation(reference)
-    return image
+def without_specks(mask: np.ndarray, min_voxels: float) -> np.ndarray:
+    """`mask` without its pieces (26-connected) under `min_voxels`."""
+    box = ndimage.find_objects(mask.astype(np.uint8))
+    if not box:
+        return mask
+    pieces, _ = ndimage.label(mask[box[0]], structure=CONNECTIVITY)
+    big = np.bincount(pieces.ravel()) >= min_voxels
+    big[0] = False  # the background
+    kept = np.zeros_like(mask)
+    kept[box[0]] = big[pieces]
+    return kept
 
 
 def use_licence_from_settings() -> None:
@@ -347,14 +393,6 @@ class CoronaryArteriesAddOn(TotalSegmentatorAddOn):
     kept: ClassVar = {"coronary_arteries": "coronary arteries"}
 
 
-class PulmonaryArteryAddOn(TotalSegmentatorAddOn):
-    name, task, main = "pulmonary_artery", "heartchambers_highres", ("heart",)
-    kept: ClassVar = {
-        "pulmonary_artery": "pulmonary artery"
-    }  # not its heart chambers or aorta: the base map has the heart
-    never_over = ("heart",)  # the base heart keeps its shape: the trunk's root, inside it, stays heart
-
-
 class AbdominalArteriesAddOn(TotalSegmentatorAddOn):
     name, task, main = "abdominal_arteries", "renal_arteries", ("left kidney", "right kidney")
     kept: ClassVar = {
@@ -376,7 +414,6 @@ ADDONS: dict[str, type[AddOn]] = {
     "lung_vessels": LungVesselsAddOn,
     "neck_vessels": NeckVesselsAddOn,
     "coronary_arteries": CoronaryArteriesAddOn,
-    "pulmonary_artery": PulmonaryArteryAddOn,
     "abdominal_arteries": AbdominalArteriesAddOn,
     "venous_sinuses": VenousSinusesAddOn,
 }
