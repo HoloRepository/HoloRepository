@@ -135,32 +135,6 @@ private struct ResultViewSection: View {
     var body: some View {
         Section {
             if viewer.shownMeshStyle != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("3D model")
-                        Spacer()
-                        if let progress = viewer.meshProgress {
-                            Text(progress).font(.caption).foregroundStyle(.secondary)
-                            ProgressView().controlSize(.mini)
-                        }
-                    }
-                    // Results from before the server made textured models have only the coloured one.
-                    let styles = MeshStyle.allCases.filter { job.meshFile($0) != nil }
-                    Picker("3D model", selection: Binding(get: { viewer.pickedMeshStyle }, set: { viewer.setMeshStyle($0) })) {
-                        ForEach(styles) { style in
-                            Text(style.title).tag(style)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .disabled(viewer.meshProgress != nil || styles.count < 2)
-                    .help(styles.count < 2 ? "This result has only the coloured model. Results from newer versions of the server have both."
-                                           : viewer.pickedMeshStyle.help)
-                }
-                if let error = viewer.meshError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
-                }
                 OpacitySlider(title: "Model opacity", value: Binding(get: { viewer.meshOpacity }, set: { viewer.setMeshOpacity($0) }))
                     .help("How see-through the 3D model is")
             }

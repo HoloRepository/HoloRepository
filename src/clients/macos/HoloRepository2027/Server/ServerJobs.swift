@@ -54,6 +54,15 @@ extension ServerJob {
         resultFiles.first { $0.fileType == "mz3" && $0.meshStyle == style.rawValue }
     }
 
+    /// The model the app shows: the textured one, or the coloured one for results from before the
+    /// server made textured models. Nil when the server made no model.
+    var shownMesh: (file: ServerClient.FileRecord, style: MeshStyle)? {
+        for style in [MeshStyle.textured, .coloured] {
+            if let file = meshFile(style) { return (file, style) }
+        }
+        return nil
+    }
+
     /// True when the job finished and its files are known, so its results can be shown.
     var hasResults: Bool { state == .done && ctFile != nil }
 
@@ -66,24 +75,11 @@ extension ServerJob {
 }
 
 /// How the server's 3D model of the organs is drawn. Raw values are the server's `mesh_style`.
-nonisolated enum MeshStyle: String, CaseIterable, Identifiable, Sendable {
-    case textured, coloured
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .textured: "Textures"
-        case .coloured: "Colours"
-        }
-    }
-
-    var help: String {
-        switch self {
-        case .textured: "Draws each organ with the look of its tissue"
-        case .coloured: "Draws each kind of tissue in one plain colour"
-        }
-    }
+nonisolated enum MeshStyle: String, Sendable {
+    /// Each organ with the look of its tissue. The app always shows this one when the server made it.
+    case textured
+    /// One plain colour per tissue. Only for results from servers that didn't make textured models.
+    case coloured
 }
 
 /// Scans sent to the server and what became of them. The list is saved, so jobs that finish while

@@ -177,15 +177,8 @@ final class ViewerController {
     private(set) var hiddenOrgans: Set<Int> = []
     /// Whether the server said where each organ is in the 3D model, so hidden organs leave it too.
     private(set) var hidesOrgansIn3D = false
-    /// The style picked for 3D models; kept for the next result.
-    private(set) var meshStyle: MeshStyle = .textured
     /// The style of the model on screen; nil when the result has no model.
     private(set) var shownMeshStyle: MeshStyle?
-    /// The style the picker shows: the one being switched to, else the one on screen.
-    var pickedMeshStyle: MeshStyle { meshProgress != nil ? meshStyle : shownMeshStyle ?? meshStyle }
-    /// While the model is being switched to the other style: what is happening.
-    private(set) var meshProgress: String?
-    private(set) var meshError: String?
     private(set) var labelOpacity = 0.5
     private(set) var meshOpacity = 1.0
 
@@ -286,18 +279,18 @@ final class ViewerController {
         }
         status = .loading("Downloading the results…")
         let client = ServerClient(baseURL: job.server)
-        // The picked style, or the coloured one for results that only have that.
-        let style = [meshStyle, .coloured].first { job.meshFile($0) != nil }
-        shownMeshStyle = style
+        // The textured model, or the coloured one for results that only have that.
+        let mesh = job.shownMesh
+        shownMeshStyle = mesh?.style
         var kinds = ["ct"]
         var sources = [client.fileURL(ct.id)]
         if let labels = job.labelsFile {
             kinds.append("labels")
             sources.append(client.fileURL(labels.id))
         }
-        if let style, let mesh = job.meshFile(style) {
+        if let mesh {
             kinds.append("mesh")
-            sources.append(client.fileURL(mesh.id))
+            sources.append(client.fileURL(mesh.file.id))
             if let serverID = job.serverID {
                 kinds.append("parts")
                 sources.append(client.meshPartsURL(serverID))
@@ -306,17 +299,8 @@ final class ViewerController {
         let urls = fileServer.publish(sources).map(\.absoluteString)
         call("return await window.holo.loadResult(id, files, style, options)",
              ["id": loadID, "files": Dictionary(uniqueKeysWithValues: zip(kinds, urls)),
-              "style": style?.rawValue ?? "", "options": ["labelOpacity": labelOpacity, "meshOpacity": meshOpacity]],
+              "style": mesh?.style.rawValue ?? "", "options": ["labelOpacity": labelOpacity, "meshOpacity": meshOpacity]],
              load: loadID)
-    }
-
-    func setMeshStyle(_ style: MeshStyle) {
-        meshStyle = style
-        meshError = nil
-        guard let job = loadedResult, status == .ready, style != shownMeshStyle, let file = job.meshFile(style) else { return }
-        let url = fileServer.publish([ServerClient(baseURL: job.server).fileURL(file.id)], group: "mesh")[0]
-        meshProgress = "Loading the model…"
-        call("window.holo.setMeshStyle(id, url, style)", ["id": loadID, "url": url.absoluteString, "style": style.rawValue])
     }
 
     func setLabelOpacity(_ value: Double) {
@@ -360,9 +344,6 @@ final class ViewerController {
         hiddenOrgans = []
         hidesOrgansIn3D = false
         shownMeshStyle = nil
-        meshProgress = nil
-        meshError = nil
-        fileServer.unpublish(group: "mesh")
     }
 
     /// Takes the previous scan off screen and shows that this one is being opened, while the app
@@ -481,7 +462,7 @@ final class ViewerController {
 
     fileprivate func handle(_ body: [String: Any]) {
         let type = body["type"] as? String
-        if ["progress", "loaded", "error", "meshProgress", "meshStyle"].contains(type), (body["id"] as? Int) != loadID {
+        if ["progress", "loaded", "error"].contains(type), (body["id"] as? Int) != loadID {
             return // from a load that was replaced or closed
         }
         switch type {
@@ -519,17 +500,6 @@ final class ViewerController {
             loadRunning = false
             status = .failed(body["message"] as? String ?? "Unknown viewer error")
             fileServer.unpublish(group: "scan")
-        case "meshProgress":
-            meshProgress = body["message"] as? String
-        case "meshStyle":
-            meshProgress = nil
-            fileServer.unpublish(group: "mesh")
-            if let error = body["error"] as? String {
-                meshError = error
-                meshStyle = shownMeshStyle ?? meshStyle // the picker goes back to what is shown
-            } else {
-                shownMeshStyle = MeshStyle(rawValue: body["style"] as? String ?? "")
-            }
         case "renderPreset":
             // The page left Bone or Skin itself (the user dragged the brightness in the 3D view).
             renderPreset = RenderPreset(rawValue: body["value"] as? String ?? "") ?? .standard

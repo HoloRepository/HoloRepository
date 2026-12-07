@@ -329,8 +329,9 @@ async function runLoad(job, key, name, format, urls, names) {
 // ---- Server results ------------------------------------------------------
 //
 // A finished server job: the CT as the server read it, its label map (one id per organ, on the same
-// grid) and a 3D model of the organs, in a coloured and a textured style. The app downloads them
-// from the server into memory as the page asks; nothing is saved on this Mac.
+// grid) and a 3D model of the organs. The server writes the model in a coloured and a textured
+// style; the app shows the textured one (older results have only the coloured one). The app
+// downloads them from the server into memory as the page asks; nothing is saved on this Mac.
 //
 // Slices show the CT with the labels over it, each organ in its own colour. The 3D view shows only
 // the model: a 3D rendering of the CT would hide it (and NiiVue would draw it every frame even when
@@ -613,8 +614,9 @@ async function showMesh(buffer, style) {
 }
 
 /**
- * Opens a server result. `files` holds the URLs to download: `ct`, and `labels` and `mesh` when the
- * result has them; `style` is the mesh style `files.mesh` is in. `options` holds the overlay settings.
+ * Opens a server result. `files` holds the URLs to download: `ct`, and `labels`, `mesh` and `parts`
+ * when the result has them; `style` is the mesh style `files.mesh` is in (textured, or coloured for
+ * older results). `options` holds the overlay settings.
  */
 function loadResult(id, files, style, options) {
   currentLoad = id
@@ -660,11 +662,9 @@ async function runResultLoad(job, files, style, options) {
       hidden: new Set(options.hidden ?? []),
       labelOpacity: options.labelOpacity ?? 0.5,
       meshOpacity: options.meshOpacity ?? 1,
-      meshes: new Map(), // style → downloaded model, so switching back is quick
       parts: null, // where each organ is in the model, so organs can be hidden in 3D
     }
     if (mesh) {
-      state.result.meshes.set(style, mesh)
       await showMesh(mesh, style)
       job.check()
       const triangles = allTriangles.get(nv.meshes[0])
@@ -703,32 +703,6 @@ async function runResultLoad(job, files, style, options) {
     if (error instanceof Superseded || job.id !== currentLoad) return
     job.send({ type: 'error', message: String(error?.message ?? error) })
   }
-}
-
-/**
- * Shows the result's model in the other style. Queued behind any load still running; the old
- * model stays on screen until the new one is ready. Reports `meshStyle` when done (or failed).
- */
-function setMeshStyle(id, url, style) {
-  return enqueue(async () => {
-    const job = loadJob(id)
-    try {
-      job.check()
-      const result = state.result
-      if (!result) return
-      let buffer = result.meshes.get(style)
-      if (!buffer) {
-        buffer = await download(url, 'the 3D model', job, (message) => job.send({ type: 'meshProgress', message }))
-        job.check()
-        result.meshes.set(style, buffer)
-      }
-      await showMesh(buffer, style)
-      job.send({ type: 'meshStyle', style })
-    } catch (error) {
-      if (error instanceof Superseded || job.id !== currentLoad) return
-      job.send({ type: 'meshStyle', style, error: String(error?.message ?? error) })
-    }
-  })
 }
 
 // ---- View state ----------------------------------------------------------
@@ -828,7 +802,6 @@ window.holo = {
 
   // Server results
   loadResult,
-  setMeshStyle,
 
   setLabelOpacity(value) {
     if (!state.result) return
