@@ -6,6 +6,7 @@ can't be used, learns its own. A missing, unreadable or outdated file only means
 
 import json
 import logging
+import math
 from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -68,7 +69,7 @@ def _read() -> dict[str, Any]:
 
 
 def _check(*values: Any) -> None:
-    """Every value a number at least 0 (no bools, no NaN)."""
+    """Every value a finite number at least 0 (no bools, no NaN, no infinity: `1e999` in the file)."""
     for value in values:
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value >= 0:
-            raise ValueError(f"not a number at least 0: {value!r}")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not (0 <= value < math.inf):
+            raise ValueError(f"not a finite number at least 0: {value!r}")

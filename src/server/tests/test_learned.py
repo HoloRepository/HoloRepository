@@ -60,8 +60,8 @@ def test_an_unreadable_file_or_entry_means_the_defaults(data, content):
     assert learned.load(device(), DEFAULTS) is None
 
 
-@pytest.mark.parametrize("bad", [-1.0, math.nan, "2.0", True])
-def test_values_that_are_not_numbers_at_least_zero_are_rejected(data, bad):
+@pytest.mark.parametrize("bad", [-1.0, math.nan, math.inf, "2.0", True])
+def test_values_that_are_not_finite_numbers_at_least_zero_are_rejected(data, bad):
     entry = {"rates": {"inference": bad, "preparing": 0.5, "finishing": 1.0}}
     (data / learned.FILE).write_text(json.dumps({learned.key(device()): entry}), encoding="utf-8")
     assert learned.load(device(), None) is None
