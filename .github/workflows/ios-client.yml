@@ -18,15 +18,16 @@ defaults:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # The project is in Xcode 27's format (project.xcproj, no project.pbxproj), which Xcode 26 can't open, and
+    # macos-latest's newest stable Xcode is 26.6. GitHub's xcode-27 image (a preview, so jobs may queue longer) has it.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
 
-      # The project is in Xcode 27's project format (project.xcproj) and uses default main-actor isolation,
-      # so it needs a recent Xcode: older ones can't open it.
+      # Pinned to the Xcode the project was built and checked with.
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: "27.2"
 
       - name: Show Xcode version
         run: xcodebuild -version
