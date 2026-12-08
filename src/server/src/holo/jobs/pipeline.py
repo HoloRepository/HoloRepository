@@ -27,7 +27,7 @@ from holo.processing.meshing import mesh_labels
 from holo.processing.occlusion import Occlusion
 from holo.processing.texturing import LABELS, Tissue
 from holo.segmentation import labels
-from holo.segmentation.addons import ADDONS, AddOn, sharing_runs
+from holo.segmentation.addons import ADDONS, AddOn, second_labels, sharing_runs
 from holo.segmentation.engines import ENGINES, Engine
 from holo.segmentation.postprocess import clean_up, missing_organs, spine_scale
 from holo.timing import StageTimer
@@ -104,9 +104,9 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             from_addons = _written_by_addons(segmentation.labels, label_map)
             second = segmentation.second
             model_grid_second = segmentation.model_grid_second if model_grid is not None else None
-            for addon in ran:  # the second labels can't bring back a structure an add-on replaced
-                second = None if second is None else addon.second_labels(second)
-                # the model grid has no add-on structures: its organs stay whole
+            # the second labels can't bring back a structure an add-on replaced
+            second = None if second is None else second_labels(ran, second)
+            for addon in ran:  # the model grid has no add-on structures: its organs stay whole
                 model_grid_second = None if model_grid_second is None else addon.hand_back(model_grid_second)
             label_map, model_grid, record.height_check, record.warnings = _clean_up(
                 label_map, model_grid, second, model_grid_second, frozenset(from_addons), job.ct

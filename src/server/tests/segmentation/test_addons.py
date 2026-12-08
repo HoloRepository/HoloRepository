@@ -576,6 +576,24 @@ def test_second_labels_have_no_plain_heart_once_the_chambers_ran():
     np.testing.assert_array_equal(sitk.GetArrayFromImage(LiverAddOn().second_labels(image(m))), m)  # fills nothing
 
 
+def test_second_labels_of_several_add_ons_in_one_pass_match_one_by_one():
+    m = heart_map()
+    m[0, 0, 20] = CHAMBER["left ventricle"]
+    m[0, 1, 20] = labels.id_of("left atrial appendage")
+    m[5, 5, 25] = labels.id_of("pulmonary vein")
+    ran = [ready(KidneyAddOn), ready(LiverAddOn), ready(HeartChambersAddOn), ready(LungVesselsAddOn)]
+    one_by_one = image(m)
+    for addon in ran:
+        one_by_one = addon.hand_back(one_by_one)
+        if addon.fills:
+            arr = sitk.GetArrayFromImage(one_by_one)
+            arr[arr == labels.id_of(addon.fills)] = 0
+            one_by_one = sitk.GetImageFromArray(arr)
+    np.testing.assert_array_equal(
+        sitk.GetArrayFromImage(addons.second_labels(ran, image(m))), sitk.GetArrayFromImage(one_by_one)
+    )
+
+
 def test_heart_add_ons_after_the_chambers_find_the_heart_in_its_parts(predict):
     """The coronary arteries run on a heart that is all chambers, and the lung veins stay off the chambers."""
     m = heart_map()

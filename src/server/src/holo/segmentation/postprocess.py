@@ -250,9 +250,19 @@ def remove_non_bone_pieces(array: np.ndarray, ct: np.ndarray, grid: sitk.Image, 
     dropped: dict[int, int] = {}
 
     def check(label_id: int) -> None:
-        box, pieces, count, _ = found(label_id)
-        medians = np.asarray(ndimage.median(ct[box], pieces, np.arange(1, count + 1)))
-        which = np.concatenate(([False], medians < NOT_BONE_HU))
+        box, pieces, count, sizes = found(label_id)
+        # The median is under NOT_BONE_HU exactly when over half the piece's voxels are (sorting each piece's values,
+        # ndimage.median, took 14 s on a 0.5 mm head-and-neck scan). A tie (an even piece, half of it under) depends on
+        # the two middle values: those few pieces get their true median, from their own voxels (ndimage.median sorts
+        # every voxel it is given, whichever pieces are asked for).
+        values = ct[box]
+        under = np.bincount(pieces[(pieces > 0) & (values < NOT_BONE_HU)], minlength=count + 1)
+        which = 2 * under > sizes
+        tied = np.flatnonzero((2 * under == sizes) & (sizes > 0))
+        if tied.size:
+            in_tied = np.isin(pieces, tied)
+            which[tied] = np.asarray(ndimage.median(values[in_tied], pieces[in_tied], tied)) < NOT_BONE_HU
+        which[0] = False
         if which.any():
             dropped[label_id] = int(found.drop(label_id, which).sum())
 

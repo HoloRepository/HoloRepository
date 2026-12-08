@@ -301,31 +301,36 @@ class TotalSegmentatorAddOn(AddOn):
             return None
         return self.merge(label_map, self.predict(ct, label_map))
 
-    def hand_back(self, image: sitk.Image) -> sitk.Image:
-        array = sitk.GetArrayViewFromImage(image)
-        lut = np.arange(max(int(array.max()), max(labels.BY_ID)) + 1, dtype=np.uint16)
+    def hand_back_lut(self, size: int) -> np.ndarray:
+        """`hand_back` as a lookup table over ids 0..size-1: its structures to their parent, absorbed ones to its own."""
+        lut = np.arange(size, dtype=np.uint16)
         for shared_id in self.outputs.values():
             if (parent := labels.BY_ID[shared_id].parent) is not None:
                 lut[shared_id] = parent
-        absorbed = np.arange(len(lut), dtype=np.uint16)
+        absorbed = np.arange(size, dtype=np.uint16)
         for base_id, own_id in self.absorbed_ids.items():
             absorbed[base_id] = own_id
+        return absorbed[lut]
+
+    def second_lut(self, size: int) -> np.ndarray:
+        """`second_labels` as a lookup table: handed back, and the organ it `fills` to background."""
+        lut = self.hand_back_lut(size)
+        if self.fills is not None:
+            lut[lut == labels.id_of(self.fills)] = 0
+        return lut
+
+    def hand_back(self, image: sitk.Image) -> sitk.Image:
+        array = sitk.GetArrayViewFromImage(image)
         # one pass over the scan (a pass per structure took seconds on a fine head-and-neck CT)
-        handed = sitk.GetImageFromArray(absorbed[lut][array].astype(array.dtype, copy=False))
+        lut = self.hand_back_lut(lut_size(array))
+        handed = sitk.GetImageFromArray(lut[array].astype(array.dtype, copy=False))
         handed.CopyInformation(image)
         return handed
 
     def second_labels(self, image: sitk.Image) -> sitk.Image:
         """Handed back, and without the organ it `fills`: the map has none of it left, so a dropped piece given it
         would bring a plain heart back beside the chambers."""
-        handed = self.hand_back(image)
-        if self.fills is None:
-            return handed
-        array = sitk.GetArrayFromImage(handed)
-        array[array == labels.id_of(self.fills)] = 0
-        cleared = sitk.GetImageFromArray(array)
-        cleared.CopyInformation(image)
-        return cleared
+        return second_labels([self], image)
 
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
@@ -479,6 +484,37 @@ class TotalSegmentatorAddOn(AddOn):
             "task": self.task,
             "task_id": self.task_id,
         }
+
+
+def lut_size(array: np.ndarray) -> int:
+    """A lookup table's length for this map: every id in it and every shared id."""
+    return max(int(array.max()), max(labels.BY_ID)) + 1
+
+
+def second_labels(ran: Sequence[AddOn], image: sitk.Image) -> sitk.Image:
+    """The model's second labels as the add-ons that ran (in order) leave them usable, in one pass over the map: their
+    lookup tables chained (one pass per add-on took 7.5 s on a 0.5 mm head-and-neck scan). Add-ons without a table
+    are applied one by one."""
+    array = sitk.GetArrayViewFromImage(image)
+    lut = None
+    for addon in ran:
+        if isinstance(addon, TotalSegmentatorAddOn):
+            own = addon.second_lut(lut_size(array))
+            lut = own if lut is None else own[lut]
+            continue
+        if lut is not None:
+            image, lut = _apply(lut, image), None
+            array = sitk.GetArrayViewFromImage(image)
+        image = addon.second_labels(image)
+        array = sitk.GetArrayViewFromImage(image)
+    return image if lut is None else _apply(lut, image)
+
+
+def _apply(lut: np.ndarray, image: sitk.Image) -> sitk.Image:
+    array = sitk.GetArrayViewFromImage(image)
+    applied = sitk.GetImageFromArray(lut[array].astype(array.dtype, copy=False))
+    applied.CopyInformation(image)
+    return applied
 
 
 def fill_nearest(array: np.ndarray, organ_id: int, ids: Collection[int], spacing: Sequence[float]) -> None:
