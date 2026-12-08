@@ -48,7 +48,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 The organs are found by the team's HoloRepository server (`src/server` in this repository), not by the app.
 
 1. Start the server (see its README), on this Mac or another computer on the network.
-2. In the app, open **HoloRepository2027 ▸ Settings…** and set the server's address. On this Mac it is `http://127.0.0.1:8000` (**Use This Mac**). Click **Test Connection**.
+2. In the app, open **HoloRepository ▸ Settings…** and set the server's address. On this Mac it is `http://127.0.0.1:8000` (**Use This Mac**). Click **Test Connection**.
 3. Select a CT scan and click **Segment** (or **File ▸ Segment on Server…**, ⇧⌘U). Optionally tick **Kidney cysts** or **Liver vessels**, then **Send to Server**.
 
    ![Sending a scan to the server](docs/screenshots/segment-sheet.jpg)

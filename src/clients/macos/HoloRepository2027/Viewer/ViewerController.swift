@@ -242,7 +242,7 @@ final class ViewerController {
         config.setURLSchemeHandler(fileServer, forURLScheme: ViewerSchemeHandler.scheme)
         webView = ViewerWebView(frame: .zero, configuration: config)
         #if DEBUG
-        // Safari ▸ Develop ▸ <this Mac> ▸ HoloRepository2027 gives you the JS console.
+        // Safari ▸ Develop ▸ <this Mac> ▸ HoloRepository gives you the JS console.
         webView.isInspectable = true
         #endif
         // WKWebView copies its configuration, so register on the web view's own copy.

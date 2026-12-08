@@ -11,7 +11,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		A1B2C3D40000000000000001 /* HoloRepository2027.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HoloRepository2027.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1B2C3D40000000000000001 /* HoloRepository.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HoloRepository.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1B2C3D40000000000000011 /* WebViewer */ = {isa = PBXFileReference; lastKnownFileType = folder; path = WebViewer; sourceTree = "<group>"; };
 		A1B2C3D40000000000000012 /* HoloRepository2027.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = HoloRepository2027.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -56,7 +56,7 @@
 		A1B2C3D40000000000000032 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A1B2C3D40000000000000001 /* HoloRepository2027.app */,
+				A1B2C3D40000000000000001 /* HoloRepository.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -83,7 +83,7 @@
 			packageProductDependencies = (
 			);
 			productName = HoloRepository2027;
-			productReference = A1B2C3D40000000000000001 /* HoloRepository2027.app */;
+			productReference = A1B2C3D40000000000000001 /* HoloRepository.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -218,17 +218,17 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "HoloRepository2027";
+				INFOPLIST_KEY_CFBundleDisplayName = HoloRepository;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "HoloRepository2027 sends the scans you choose to the HoloRepository server on your local network for segmentation.";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository2027";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "HoloRepository sends the scans you choose to the HoloRepository server on your local network for segmentation.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = uk.ac.ucl.holorepository2027.macos;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = HoloRepository;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -250,17 +250,17 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "HoloRepository2027";
+				INFOPLIST_KEY_CFBundleDisplayName = HoloRepository;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "HoloRepository2027 sends the scans you choose to the HoloRepository server on your local network for segmentation.";
-				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository2027";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "HoloRepository sends the scans you choose to the HoloRepository server on your local network for segmentation.";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "UCL IXN – HoloRepository";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = uk.ac.ucl.holorepository2027.macos;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = HoloRepository;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;

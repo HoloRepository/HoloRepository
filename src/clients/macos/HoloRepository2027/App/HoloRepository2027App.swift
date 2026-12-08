@@ -13,7 +13,7 @@ struct HoloRepository2027App: App {
     var body: some Scene {
         // One window only: there is a single viewer (one WKWebView), and a view can only be
         // shown in one place. With several windows or tabs, the others would go blank.
-        Window("HoloRepository2027", id: MainWindow.id) {
+        Window("HoloRepository", id: MainWindow.id) {
             ContentView()
                 .environment(model)
                 .environment(model.recents)
