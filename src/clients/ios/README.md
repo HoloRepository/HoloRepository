@@ -18,7 +18,7 @@ The app only reads from the server. It doesn't upload scans or run segmentation:
 ### Doctor
 - **Scans:** the server's finished scans, newest first, with search by name or scan ID and pull to refresh.
 - **Viewer:** one large view that switches between **Axial**, **Coronal**, **Sagittal** and **3D**.
-- **3D model:** the server's organ surfaces, split into one piece per organ. Turn the model by dragging and zoom by pinching. Tap an organ to see its name.
+- **3D model:** the server's organ surfaces, split into one piece per organ and drawn with the server's tissue textures (liver, bone, vessels and so on look as they do in the server's viewer and the desktop apps). Turn the model by dragging and zoom by pinching. Tap an organ to see its name.
 - **Slices:** the CT with each organ coloured in. The colours match the 3D model. Move through the scan with the slider, and tap to move the crosshair and see the name of the structure under it. The CT is downloaded the first time a slice view is opened, with progress shown.
 - **Structures:**
   - every structure the server found, in groups (lesions, organs, vessels, bones, muscles)
@@ -103,12 +103,14 @@ The app uses two routes of the server's API (`src/server/API contract.md`):
 
 1. `GET /records` lists the server's scans and their files.
 2. `GET /files/{id}` downloads a scan's files. Each is downloaded once and kept in a cache for that server:
-   - `mz3`: the 3D model, in the `coloured` style
+   - `mz3`: the 3D model, in the `textured` style (or `coloured`, from older servers)
    - `nifti_segmented`: the label map, which holds one structure number per voxel
    - `label_table`: each structure's name, its group and its volume in mL
    - `nifti`: the CT itself. It can be hundreds of MB, so it is only downloaded when a slice view is first opened.
 
 The server sends every organ in one 3D model. The app splits it into one piece per organ using the label map, as the Windows app does. It names each piece from the label table, or from a bundled copy of the server's labels if a scan has none.
+
+The textured model stores, for each point, which tissue it is (liver, bone, artery…). The viewer draws it with the server viewer's own tissue shader and textures (`holo_tissue.js` and `Resources/Viewer/textures`, bundled, so nothing is downloaded). Each organ's colour in the list and on the slices is its tissue's average texture colour, so the slices match the 3D model. Lesions are always drawn in flat pink. With an older server, or if the textures can't load, the organs are drawn in flat colours.
 
 Saved on the phone only, never uploaded:
 - the role and server address
