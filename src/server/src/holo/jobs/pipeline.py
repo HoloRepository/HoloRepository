@@ -27,7 +27,7 @@ from holo.processing.meshing import mesh_labels
 from holo.processing.occlusion import Occlusion
 from holo.processing.texturing import LABELS, Tissue
 from holo.segmentation import labels
-from holo.segmentation.addons import ADDONS, AddOn
+from holo.segmentation.addons import ADDONS, AddOn, sharing_runs
 from holo.segmentation.engines import ENGINES, Engine
 from holo.segmentation.postprocess import clean_up, missing_organs, spine_scale
 from holo.timing import StageTimer
@@ -118,7 +118,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml)
             (job.folder / store.LABEL_TABLE).write_text(json.dumps(table, indent=2), encoding="utf-8")
         with timer("meshing"):
-            _mesh(label_map, job.folder, model_grid, from_addons)
+            _mesh(label_map, job.folder, model_grid, from_addons | _split_organs(ran))
         record.status = Status.done
     except Exception as error:
         record.status = Status.error
@@ -142,6 +142,18 @@ def _run_addons(
 ) -> tuple[sitk.Image, list[AddOn]]:
     """Record the outcome of each requested add-on in ADDONS order and continue even if one fails; the merged map and
     the add-ons that ran."""
+    with sharing_runs():  # add-ons of one model (venous sinuses, brain regions) run it once
+        return _run_each_addon(job, loaded, label_map, timer, outcome, progress)
+
+
+def _run_each_addon(
+    job: Job,
+    loaded: Loaded,
+    label_map: sitk.Image,
+    timer: StageTimer,
+    outcome: store.AddonOutcome,
+    progress: eta.Progress | None = None,
+) -> tuple[sitk.Image, list[AddOn]]:
     ran: list[AddOn] = []
     for name in ADDONS:
         if name not in job.addons:
@@ -206,6 +218,18 @@ def _finer(model_grid: sitk.Image | None, label_map: sitk.Image) -> sitk.Image |
     return model_grid
 
 
+def _split_organs(ran: list[AddOn]) -> set[int]:
+    """The organs the structure add-ons that ran split into parts (the heart into its chambers): the model grid still
+    has them whole, which would hide the parts. Not the liver or kidneys: their vessels and cysts are small."""
+    return {
+        organ
+        for addon in ran
+        if getattr(addon, "writes_over", None) is not None
+        for part in getattr(addon, "outputs", {}).values()
+        for organ in labels.ancestors(part)
+    }
+
+
 def _written_by_addons(base: sitk.Image, merged: sitk.Image) -> set[int]:
     """Label ids the add-ons wrote into the base map (their structures and the parents they handed voxels back to)."""
     before, after = sitk.GetArrayViewFromImage(base), sitk.GetArrayViewFromImage(merged)
@@ -218,11 +242,12 @@ def _mesh(
     """The job's MZ3 meshes, in the same RAS space as labels.nii; an exception here fails the job.
 
     Each label in `label_map` is meshed from `model_grid` when there is one (smooth where thick CT slices leave steps),
-    except those in `from_ct` (written by add-ons, which only exist on the CT grid) or missing from it. Vessels (artery
-    and vein labels) are meshed as thin structures, so narrow branches stay joined.
+    except those in `from_ct` (written by add-ons, which only exist on the CT grid, and the organs the structure
+    add-ons split into parts) or missing from it. Vessels and nerves are meshed as thin structures, so narrow branches
+    stay joined.
     """
     ids = set(np.unique(sitk.GetArrayViewFromImage(label_map)).tolist()) - {0}
-    vessels = {i for i in ids if LABELS.get(i) in (Tissue.artery, Tissue.vein)}
+    vessels = {i for i in ids if LABELS.get(i) in (Tissue.artery, Tissue.vein, Tissue.nerve)}
     meshes = {}
     if model_grid is not None:
         meshes = mesh_labels(_voxels(model_grid), ras_affine(model_grid), only=ids - from_ct, thin=vessels)

@@ -77,14 +77,14 @@ VIEWER_HTML = """<!doctype html>
   h1 { font-size: 16px; margin: 0; }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
   label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
-  #vessel-addons { margin: 6px 0; }
-  #vessel-addons summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-  #vessel-addons summary label { margin: 0; }
-  #vessel-addons summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
-  #vessel-addons[open] summary::after { content: "▾"; }
-  #vessel-count { color: var(--muted); font-size: 12px; }
-  #vessel-list { margin-left: 22px; }
-  #vessel-list label { margin: 4px 0; }
+  .addon-group { margin: 6px 0; }
+  .addon-group summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .addon-group summary label { margin: 0; }
+  .addon-group summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
+  .addon-group[open] summary::after { content: "▾"; }
+  .addon-count { color: var(--muted); font-size: 12px; }
+  .addon-list { margin-left: 22px; }
+  .addon-list label { margin: 4px 0; }
   .hint { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
   input[type=file] { width: 100%; color: var(--muted); }
   input[type=range] { flex: 1; }
@@ -167,19 +167,33 @@ VIEWER_HTML = """<!doctype html>
       <!-- .gz too: macOS file pickers match only the last extension, so .nii.gz alone greys out .nii.gz files -->
       <input id="file" type="file" accept=".nii,.nii.gz,.gz,.zip" required>
       <label><input type="checkbox" name="addons" value="kidney"> Kidney cysts add-on</label>
-      <!-- A dropdown: the box ticks every vessel add-on; the rest of the line opens the list to pick some. -->
-      <details id="vessel-addons">
+      <!-- Dropdowns: the box ticks every add-on in the list; the rest of the line opens the list to pick some. -->
+      <details class="addon-group" id="vessel-addons">
         <summary>
-          <label><input id="all-vessels" type="checkbox" aria-label="All vessels add-ons"></label>
-          <span>Vessel add-ons</span> <span id="vessel-count">(none)</span>
+          <label><input class="addon-all" type="checkbox" aria-label="All vessel add-ons"></label>
+          <span>Vessel add-ons</span> <span class="addon-count">(none)</span>
         </summary>
-        <div id="vessel-list">
+        <div class="addon-list" id="vessel-list">
         <label><input type="checkbox" name="addons" value="liver"> Liver vessels</label>
         <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
         <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
         <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
         <label><input type="checkbox" name="addons" value="abdominal_arteries"> Abdominal arteries *</label>
         <label><input type="checkbox" name="addons" value="venous_sinuses"> Brain venous sinuses *</label>
+        <p class="hint">* Needs a TotalSegmentator licence on the server.</p>
+        </div>
+      </details>
+      <details class="addon-group" id="structure-addons">
+        <summary>
+          <label><input class="addon-all" type="checkbox" aria-label="All structure add-ons"></label>
+          <span>Structure add-ons</span> <span class="addon-count">(none)</span>
+        </summary>
+        <div class="addon-list" id="structure-list">
+        <label><input type="checkbox" name="addons" value="heart_chambers"> Heart chambers and pulmonary artery *</label>
+        <label><input type="checkbox" name="addons" value="brain_regions"> Brain regions *</label>
+        <label><input type="checkbox" name="addons" value="larynx"> Larynx, hyoid and cartilages</label>
+        <label><input type="checkbox" name="addons" value="airway_wall"> Airway wall</label>
+        <label><input type="checkbox" name="addons" value="head_glands"> Eyes, optic nerves, glands and cavities</label>
         <p class="hint">* Needs a TotalSegmentator licence on the server.</p>
         </div>
       </details>
@@ -1143,19 +1157,23 @@ async function poll(jobId) {
   }
 }
 
-// "All vessels" ticks or clears every vessel add-on, and shows whether some, all or none are ticked.
-const vesselBoxes = [...document.querySelectorAll("#vessel-list input[name=addons]")];
-function syncAllVessels() {
-  const ticked = vesselBoxes.filter((box) => box.checked).length;
-  $("all-vessels").checked = ticked === vesselBoxes.length;
-  $("all-vessels").indeterminate = ticked > 0 && ticked < vesselBoxes.length;
-  $("vessel-count").textContent = ticked === vesselBoxes.length ? "(all)" : ticked ? `(${ticked} of ${vesselBoxes.length})` : "(none)";
+// Each list's box ticks or clears all its add-ons, and shows whether some, all or none are ticked.
+for (const group of document.querySelectorAll(".addon-group")) {
+  const all = group.querySelector(".addon-all");
+  const boxes = [...group.querySelectorAll(".addon-list input[name=addons]")];
+  const sync = () => {
+    const ticked = boxes.filter((box) => box.checked).length;
+    all.checked = ticked === boxes.length;
+    all.indeterminate = ticked > 0 && ticked < boxes.length;
+    group.querySelector(".addon-count").textContent =
+      ticked === boxes.length ? "(all)" : ticked ? `(${ticked} of ${boxes.length})` : "(none)";
+  };
+  all.onchange = () => {
+    for (const box of boxes) box.checked = all.checked;
+    sync();
+  };
+  for (const box of boxes) box.onchange = sync;
 }
-$("all-vessels").onchange = () => {
-  for (const box of vesselBoxes) box.checked = $("all-vessels").checked;
-  syncAllVessels();
-};
-for (const box of vesselBoxes) box.onchange = syncAllVessels;
 
 $("upload").onsubmit = async (event) => {
   event.preventDefault();

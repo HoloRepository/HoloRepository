@@ -7,6 +7,8 @@ import os
 import shutil
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -54,6 +56,7 @@ CROP_ORGAN = {
     "colon": "colon",
     "heart": "heart",
     "brain": "brain",
+    "skull": "skull",
     "lung_upper_lobe_left": "left lung upper lobe",
     "lung_lower_lobe_left": "left lung lower lobe",
     "lung_upper_lobe_right": "right lung upper lobe",
@@ -66,6 +69,22 @@ CROP_ORGAN = {
 MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
 # An add-on's pieces under this volume are left out: specks (the lung model leaves ~100 per scan, 0.5-5 mL in all).
 MIN_PIECE_ML = 0.05
+
+# Add-ons of one TotalSegmentator task (the venous sinuses and the brain regions) share its model, and inside
+# `sharing_runs` (one job) its labels: the second add-on reads the first one's run instead of running the model again.
+_PREDICTORS: dict[tuple[str, str], nnUNetPredictor] = {}  # (task, torch device) → the model, loaded on first use
+_RUNS: dict[str, tuple[sitk.Image, sitk.Image]] | None = None  # task → (the CT it ran on, its labels)
+
+
+@contextmanager
+def sharing_runs() -> Iterator[None]:
+    """Each task's model runs once per CT inside (the pipeline: one job's add-ons); its labels are let go after."""
+    global _RUNS
+    _RUNS = {}
+    try:
+        yield
+    finally:
+        _RUNS = None
 
 
 class AddOn(ABC):
@@ -99,8 +118,13 @@ class TotalSegmentatorAddOn(AddOn):
     kept: ClassVar[
         dict[str, str]
     ]  # the task's structures written to the label map (TotalSegmentator name → shared name)
-    # Base structures its voxels never replace (shared names): the lung-vessel model calls the left atrium "lung veins".
+    # Base structures its voxels never replace (shared names, with their parts): the lung-vessel model calls the left
+    # atrium "lung veins".
     never_over: ClassVar[tuple[str, ...]] = ()
+    # None: it writes over anything but `never_over`. Otherwise only over these (with their parts), background, its own
+    # structures and the organ each of them is a part of: chambers inside the heart or outside every organ, never over
+    # the aorta or the lungs, so no neighbour loses voxels to it.
+    writes_over: ClassVar[tuple[str, ...] | None] = None
     # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
     absorbs: ClassVar[dict[str, str]] = {}
     # Its structures' pieces (its own and absorbed) are kept only if they come this close (mm) to its main organs' main
@@ -121,6 +145,7 @@ class TotalSegmentatorAddOn(AddOn):
     outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
     main_ids: frozenset[int]
     protected_ids: frozenset[int]
+    allowed_ids: dict[int, frozenset[int]]  # with `writes_over`: shared id → the ids it may replace
     absorbed_ids: dict[int, int]
 
     def __init_subclass__(cls, **kwargs) -> None:
@@ -137,14 +162,16 @@ class TotalSegmentatorAddOn(AddOn):
             value: labels.id_of(cls.kept[name]) for value, name in class_map[cls.task].items() if name in cls.kept
         }
         cls.main_ids = frozenset(labels.id_of(name) for name in cls.main)
-        cls.protected_ids = frozenset(labels.id_of(name) for name in cls.never_over)
+        cls.protected_ids = labels.family(*(labels.id_of(name) for name in cls.never_over))
+        if cls.writes_over is not None:
+            shared = {0, *labels.family(*(labels.id_of(name) for name in cls.writes_over)), *cls.outputs.values()}
+            cls.allowed_ids = {i: frozenset(shared | {*labels.ancestors(i)}) for i in cls.outputs.values()}
         if stray := set(cls.absorbs.values()) - set(cls.kept.values()):
             raise KeyError(f"{cls.name} absorbs into {sorted(stray)}, which it doesn't write")
         cls.absorbed_ids = {labels.id_of(base): labels.id_of(own) for base, own in cls.absorbs.items()}
 
     def __init__(self) -> None:
         self.device: Device | None = None
-        self._predictors: dict[str, nnUNetPredictor] = {}  # per torch device: the model, loaded on first use
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -175,23 +202,29 @@ class TotalSegmentatorAddOn(AddOn):
         return True
 
     def main_organ_ml(self, label_map: sitk.Image) -> float:
-        """Volume in mL of the largest main organ in the base map."""
-        counts = np.bincount(sitk.GetArrayViewFromImage(label_map).ravel(), minlength=max(self.main_ids) + 1)
-        return max(int(counts[i]) for i in self.main_ids) * float(np.prod(label_map.GetSpacing())) / 1000
+        """Volume in mL of the largest main organ in the base map, with its parts (the heart's chambers)."""
+        counts = np.bincount(sitk.GetArrayViewFromImage(label_map).ravel(), minlength=max(labels.BY_ID) + 1)
+        largest = max(int(counts[list(labels.family(i))].sum()) for i in self.main_ids)
+        return largest * float(np.prod(label_map.GetSpacing())) / 1000
 
     def crop_mask(self, label_map: sitk.Image, organ_ids: frozenset[int] | None = None) -> np.ndarray:
         """The crop organs' main pieces, [Z, Y, X] uint8 on the label map's grid. The add-ons run before clean-up, and
         a stray scrap far away (some "heart" in the pelvis) would stretch the crop over the whole scan: on a whole-body
         CT that made the add-ons 5-25 times slower. So, as clean-up does, each organ's pieces smaller than
-        STRAY_FRACTION of its largest are left out; an organ in several real pieces (the colon) keeps them.
-        `organ_ids`: other organs' main pieces instead of the crop organs'."""
+        STRAY_FRACTION of its largest are left out; an organ in several real pieces (the colon) keeps them. An organ
+        with parts (the heart and its chambers, from an add-on run before) is taken whole. `organ_ids`: other organs'
+        main pieces instead of the crop organs'."""
         organ_ids = self.crop_ids if organ_ids is None else organ_ids
         array = sitk.GetArrayViewFromImage(label_map)
         mask = np.zeros(array.shape, np.uint8)
-        for box, organ_id in zip(ndimage.find_objects(array), itertools.count(1), strict=False):
-            if box is None or organ_id not in organ_ids:
+        boxes = dict(zip(itertools.count(1), ndimage.find_objects(array), strict=False))
+        for organ_id in organ_ids:
+            members = [i for i in labels.family(organ_id) if boxes.get(i) is not None]
+            if not members:
                 continue
-            pieces, _ = ndimage.label(array[box] == organ_id, structure=CONNECTIVITY)
+            box = tuple(slice(min(boxes[i][axis].start for i in members), max(boxes[i][axis].stop for i in members))
+                        for axis in range(3))  # fmt: skip
+            pieces, _ = ndimage.label(np.isin(array[box], members), structure=CONNECTIVITY)
             sizes = np.bincount(pieces.ravel())
             sizes[0] = 0
             mask[box][np.isin(pieces, np.flatnonzero(sizes >= STRAY_FRACTION * sizes.max()))] = 1
@@ -239,7 +272,8 @@ class TotalSegmentatorAddOn(AddOn):
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
         their parent organ (NV-Segment-CT's kidney cysts → kidney), structures it supersedes become its own, then the
         add-on's voxels are written over, except on the structures it never replaces, its pieces under MIN_PIECE_ML
-        (left to the base map) and, with `reach_mm`, pieces that don't come that close to its main organs."""
+        (left to the base map) and, with `reach_mm`, pieces that don't come that close to its main organs. With
+        `writes_over`, only over those, background and its own structures' organs."""
         merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
         free = ~np.isin(merged, list(self.protected_ids)) if self.protected_ids else np.True_
@@ -250,6 +284,8 @@ class TotalSegmentatorAddOn(AddOn):
                 absorbed = merged == own_id
                 merged[absorbed & ~touching(absorbed, near)] = 0
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
+            if self.writes_over is not None:  # as it stands: a lens goes inside the eye just written
+                free = np.isin(merged, list(self.allowed_ids[shared_id]))
             mask = (found == value) & free
             mask = without_specks(mask, min_voxels) if self.drops_specks else mask
             merged[mask if near is None else touching(mask, near)] = shared_id
@@ -258,7 +294,16 @@ class TotalSegmentatorAddOn(AddOn):
         return image
 
     def predict(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
-        """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU."""
+        """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU. Inside
+        `sharing_runs`, another add-on's run of the same task on this CT is used instead (its crop: the task's)."""
+        if _RUNS is not None and (run := _RUNS.get(self.task)) is not None and run[0] is ct:
+            return run[1]
+        found = self._predict_once(ct, label_map)
+        if _RUNS is not None:
+            _RUNS[self.task] = (ct, found)
+        return found
+
+    def _predict_once(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
         assert self.device is not None, "prepare() first"
         self.device.empty_cache()  # the engine's cached memory (~10 GB, system RAM on a Mac) isn't needed here
         try:
@@ -328,9 +373,9 @@ class TotalSegmentatorAddOn(AddOn):
         return np.asarray(undo_canonical(found, crop).dataobj, np.uint8).transpose(2, 1, 0)
 
     def predictor(self, device: torch.device) -> nnUNetPredictor:
-        """The task's nnU-Net model on `device`, loaded on first use and kept (about 125 MB of weights): TotalSegmentator
-        loads it again on every run, in worker processes."""
-        if (predictor := self._predictors.get(str(device))) is None:
+        """The task's nnU-Net model on `device`, loaded on first use and kept (about 125 MB of weights), shared by the
+        task's add-ons: TotalSegmentator loads it again on every run, in worker processes."""
+        if (predictor := _PREDICTORS.get((self.task, str(device)))) is None:
             from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
             from totalsegmentator.nnunet import get_output_folder
 
@@ -350,7 +395,7 @@ class TotalSegmentatorAddOn(AddOn):
             )
             predictor.initialize_from_trained_model_folder(folder, use_folds=config["folds"],
                                                            checkpoint_name="checkpoint_final.pth")  # fmt: skip
-            self._predictors[str(device)] = predictor
+            _PREDICTORS[self.task, str(device)] = predictor
         return predictor
 
     def describe(self) -> dict[str, Any]:
@@ -427,7 +472,9 @@ class LungVesselsAddOn(TotalSegmentatorAddOn):
         "lung_arteries": "lung arteries",
         "lung_veins": "lung veins",
     }  # not its airways: the base map has them
-    never_over = ("heart",)  # its "lung veins" reach into the left atrium: 116 mL of the heart on a whole-body scan
+    # Its "lung veins" reach into the left atrium: 116 mL of the heart on a whole-body scan. The pulmonary artery: the
+    # heart chambers add-on's, run before.
+    never_over = ("heart", "pulmonary artery")
     absorbs: ClassVar = {"pulmonary vein": "lung veins"}  # else left as scraps between its veins
     # The hilum: pulmonary arteries and veins leave the lungs for the heart. amos_0124's "lung vein" 259 mm away, by
     # the hip, was the base model's "pulmonary vein".
@@ -464,16 +511,113 @@ class VenousSinusesAddOn(TotalSegmentatorAddOn):
     kept: ClassVar = {"venous_sinuses": "venous sinuses"}  # not its brain regions
 
 
-# Run order.
+# Structures other than vessels. Each writes only over its organ and empty space (`writes_over`): the lung model's veins
+# took 116 mL of the heart until kept off it.
+
+
+class HeartChambersAddOn(TotalSegmentatorAddOn):
+    name, task, main = "heart_chambers", "heartchambers_highres", ("heart",)
+    kept: ClassVar = {
+        "heart_myocardium": "myocardium",
+        "heart_atrium_left": "left atrium",
+        "heart_ventricle_left": "left ventricle",
+        "heart_atrium_right": "right atrium",
+        "heart_ventricle_right": "right ventricle",
+        "pulmonary_artery": "pulmonary artery",
+    }  # not its aorta: the base model's scores 0.954
+    writes_over = ("heart",)  # the pulmonary artery too: the base heart takes in its root
+    absorbs: ClassVar = {"left atrial appendage": "left atrium"}
+    reach_mm = 10.0  # the pulmonary artery leaves the heart; pieces away from it are false positives
+
+
+class BrainRegionsAddOn(TotalSegmentatorAddOn):
+    name, task, main = "brain_regions", "brain_structures", ("brain",)  # the venous sinuses add-on's model
+    kept: ClassVar = {
+        "brainstem": "brainstem",
+        "subarachnoid_space": "subarachnoid space",
+        "septum_pellucidum": "septum pellucidum",
+        "cerebellum": "cerebellum",
+        "caudate_nucleus": "caudate nucleus",
+        "lentiform_nucleus": "lentiform nucleus",
+        "insular_cortex": "insular cortex",
+        "internal_capsule": "internal capsule",
+        "ventricle": "brain ventricles",
+        "central_sulcus": "central sulcus",
+        "frontal_lobe": "frontal lobe",
+        "parietal_lobe": "parietal lobe",
+        "occipital_lobe": "occipital lobe",
+        "temporal_lobe": "temporal lobe",
+        "thalamus": "thalamus",
+    }
+    writes_over = ()
+    reach_mm = 10.0
+
+
+class LarynxAddOn(TotalSegmentatorAddOn):
+    name, task, main = "larynx", "headneck_bones_vessels", NeckVesselsAddOn.main  # the neck vessels add-on's model
+    kept: ClassVar = {
+        "larynx_air": "larynx air",
+        "thyroid_cartilage": "thyroid cartilage",
+        "hyoid": "hyoid",
+        "cricoid_cartilage": "cricoid cartilage",
+        "zygomatic_arch_right": "right zygomatic arch",
+        "zygomatic_arch_left": "left zygomatic arch",
+        "styloid_process_right": "right styloid process",
+        "styloid_process_left": "left styloid process",
+    }
+    writes_over = ("bone",)  # the base model's unnamed bone: the hyoid and calcified cartilage
+
+
+class AirwayWallAddOn(TotalSegmentatorAddOn):
+    name, task, main = "airway_wall", "lung_vessels", LUNGS  # the lung vessels add-on's model
+    kept: ClassVar = {"lung_airways_wall": "airway wall"}
+    writes_over = ("airway", "trachea")
+    reach_mm = 15.0
+
+
+class HeadGlandsAddOn(TotalSegmentatorAddOn):
+    name, task, main = "head_glands", "head_glands_cavities", ("skull",)
+    kept: ClassVar = {
+        "eye_left": "left eye",
+        "eye_right": "right eye",
+        "eye_lens_left": "left eye lens",
+        "eye_lens_right": "right eye lens",
+        "optic_nerve_left": "left optic nerve",
+        "optic_nerve_right": "right optic nerve",
+        "parotid_gland_left": "left parotid gland",
+        "parotid_gland_right": "right parotid gland",
+        "submandibular_gland_right": "right submandibular gland",
+        "submandibular_gland_left": "left submandibular gland",
+        "nasopharynx": "nasopharynx",
+        "oropharynx": "oropharynx",
+        "hypopharynx": "hypopharynx",
+        "nasal_cavity_right": "right nasal cavity",
+        "nasal_cavity_left": "left nasal cavity",
+        "auditory_canal_right": "right auditory canal",
+        "auditory_canal_left": "left auditory canal",
+        "soft_palate": "soft palate",
+        "hard_palate": "hard palate",
+    }
+    writes_over = ()  # the hard palate: inside the skull, its organ
+    reach_mm = 15.0  # the submandibular glands lie under the jaw
+
+
+# Run order: the heart's chambers before the add-ons kept off the heart; the venous sinuses before the brain regions,
+# which can't write over them.
 ADDONS: dict[str, type[AddOn]] = {
     "kidney": KidneyAddOn,
     "liver": LiverAddOn,
+    "heart_chambers": HeartChambersAddOn,
     "lung_vessels": LungVesselsAddOn,
+    "airway_wall": AirwayWallAddOn,
     "neck_vessels": NeckVesselsAddOn,
+    "larynx": LarynxAddOn,
     "coronary_arteries": CoronaryArteriesAddOn,
     "abdominal_arteries": AbdominalArteriesAddOn,
     "venous_sinuses": VenousSinusesAddOn,
+    "brain_regions": BrainRegionsAddOn,
+    "head_glands": HeadGlandsAddOn,
 }
-VESSELS = tuple(
-    name for name in ADDONS if name != "kidney"
-)  # the add-ons that find vessels: the viewer's "All vessels"
+# The viewer's two lists: "All vessels" and "All structures" tick these.
+VESSELS = ("liver", "lung_vessels", "neck_vessels", "coronary_arteries", "abdominal_arteries", "venous_sinuses")
+STRUCTURES = ("heart_chambers", "brain_regions", "larynx", "airway_wall", "head_glands")

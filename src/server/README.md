@@ -14,7 +14,7 @@ Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automaticall
 
 Always repeat the same extra, or uv swaps torch back to the CPU build.
 
-Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.8 GB of model files downloaded on first start (NV-Segment-CT and the free TotalSegmentator add-ons, 237 MB each; each licensed add-on adds its own once a licence is set).
+Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 2 GB of model files downloaded on first start (NV-Segment-CT and the free TotalSegmentator add-ons, 237 MB each; each licensed add-on adds its own once a licence is set).
 
 ## Run
 
@@ -49,10 +49,15 @@ curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver ht
 | `coronary_arteries` | coronary arteries | the heart | TotalSegmentator licence |
 | `abdominal_arteries` | celiac trunk, superior mesenteric artery, renal arteries | a kidney | TotalSegmentator licence |
 | `venous_sinuses` | the brain's venous sinuses | the brain | TotalSegmentator licence |
+| `heart_chambers` | myocardium, left and right atria and ventricles (parts of the heart), pulmonary artery | the heart | TotalSegmentator licence |
+| `brain_regions` | 15 brain regions: lobes, cerebellum, brainstem, ventricles, deep nuclei and others (parts of the brain) | the brain | TotalSegmentator licence |
+| `larynx` | larynx air, thyroid and cricoid cartilage, hyoid; zygomatic arches and styloid processes (parts of the skull) | a cervical vertebra | free |
+| `airway_wall` | the airway wall | a lung lobe | free |
+| `head_glands` | eyes and lenses, optic nerves, parotid and submandibular glands, pharynx, nasal cavities, auditory canals, soft and hard palate | the skull | free |
 
-Each vessel add-on keeps only its model's vessels (the lung model's airways and the neck model's bones are left out: the base map has those). Every add-on leaves out its pieces under 0.05 mL: specks, about 100 per scan from the lung model. In the viewer they are under **Vessel add-ons**, a dropdown: its box ticks every vessel add-on (all but `kidney`), and opening it picks single ones.
+Each vessel add-on keeps only its model's vessels; the lung and neck models' other structures are the `airway_wall` and `larynx` add-ons, and the brain model's regions `brain_regions`. Add-ons of one model share its run: with both ticked, the second takes only its merge. Every add-on leaves out its pieces under 0.05 mL (specks, about 100 per scan from the lung model), except kidney cysts. The structure add-ons (the last five) write only over their organ (the chambers inside the heart) and empty space, so no neighbouring organ loses voxels to them; a structure that is part of an organ is listed with it as its `parent` in `labels.json`. In the viewer they are under **Vessel add-ons** and **Structure add-ons**, two dropdowns: each one's box ticks all its add-ons, and opening it picks single ones.
 
-The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and the three models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
+The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and their four models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
 
 Each job writes to `jobs/<id>/` in the data folder:
 

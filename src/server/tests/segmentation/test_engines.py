@@ -16,8 +16,8 @@ def test_engines_describe_themselves():
 
 def test_addons_table():
     assert list(ADDONS) == [  # run order
-        "kidney", "liver", "lung_vessels", "neck_vessels", "coronary_arteries", "abdominal_arteries",
-        "venous_sinuses",
+        "kidney", "liver", "heart_chambers", "lung_vessels", "airway_wall", "neck_vessels", "larynx",
+        "coronary_arteries", "abdominal_arteries", "venous_sinuses", "brain_regions", "head_glands",
     ]  # fmt: skip
     assert [str(addon) for addon in SegmentationAddon] == list(ADDONS)  # the API offers exactly these
     assert all(issubclass(addon, AddOn) for addon in ADDONS.values())

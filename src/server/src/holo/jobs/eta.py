@@ -37,13 +37,17 @@ class Rates:
 # sinuses 4.3 s. The other devices haven't been measured in-process: their vessel add-ons are scaled from the liver
 # add-on's ratio to the GPU's as measured before (TotalSegmentator's own call), which overestimates until the
 # machine's first job.
+# The structure add-ons: as the vessel add-on whose model they share, run alone (with it, they take only the merge);
+# the heart chambers and head glands, PLACEHOLDER until measured.
 _ADDONS_CUDA = {
     "kidney": 3.0, "liver": 10.0, "lung_vessels": 9.0, "neck_vessels": 12.0, "coronary_arteries": 4.0,
-    "abdominal_arteries": 6.0, "venous_sinuses": 5.0,
+    "abdominal_arteries": 6.0, "venous_sinuses": 5.0, "airway_wall": 9.0, "larynx": 12.0, "brain_regions": 5.0,
+    "heart_chambers": 6.0, "head_glands": 6.0,
 }  # fmt: skip
-_VESSELS_BEFORE = {  # the same GPU, TotalSegmentator's own call
-    "lung_vessels": 35.0, "neck_vessels": 25.0, "coronary_arteries": 25.0,
-    "abdominal_arteries": 20.0, "venous_sinuses": 20.0,
+_VESSELS_BEFORE = {  # the same GPU, TotalSegmentator's own call (the structure add-ons: as their model's vessels)
+    "lung_vessels": 35.0, "neck_vessels": 25.0, "coronary_arteries": 25.0, "abdominal_arteries": 20.0,
+    "venous_sinuses": 20.0, "airway_wall": 35.0, "larynx": 25.0, "brain_regions": 20.0, "heart_chambers": 25.0,
+    "head_glands": 25.0,
 }  # fmt: skip
 
 

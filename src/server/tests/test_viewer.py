@@ -43,16 +43,17 @@ def test_viewer_serves_the_label_table_with_volumes(tmp_path, monkeypatch):
     assert client.get(f"/viewer/labels/{job_id}").json() == table
 
 
-def test_viewer_offers_every_addon_and_groups_the_vessel_ones():
+def test_viewer_offers_every_addon_and_groups_the_vessels_and_structures():
     import re
 
-    from holo.segmentation.addons import ADDONS, VESSELS
+    from holo.segmentation.addons import ADDONS, STRUCTURES, VESSELS
     from holo.viewer import VIEWER_HTML
 
     boxes = re.findall(r'name="addons" value="([a-z_]+)"', VIEWER_HTML)
     assert sorted(boxes) == sorted(ADDONS)
-    vessel_list = VIEWER_HTML.split('<div id="vessel-list">')[1].split("</div>")[0]
-    assert re.findall(r'value="([a-z_]+)"', vessel_list) == list(VESSELS)  # what "All vessels" ticks
+    for group, names in (("vessel-list", VESSELS), ("structure-list", STRUCTURES)):  # what each list's box ticks
+        listed = VIEWER_HTML.split(f'<div class="addon-list" id="{group}">')[1].split("</div>")[0]
+        assert re.findall(r'value="([a-z_]+)"', listed) == list(names)
 
 
 def test_viewer_renames_and_deletes_with_the_records_endpoints():

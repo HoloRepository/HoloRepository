@@ -20,11 +20,16 @@ from holo.segmentation.addons import (
     ADDONS,
     VESSELS,
     AbdominalArteriesAddOn,
+    BrainRegionsAddOn,
     CoronaryArteriesAddOn,
+    HeadGlandsAddOn,
+    HeartChambersAddOn,
     KidneyAddOn,
     LiverAddOn,
     LungVesselsAddOn,
     TotalSegmentatorAddOn,
+    VenousSinusesAddOn,
+    sharing_runs,
 )
 from holo.segmentation.engines.nv_segment_ct.inference import buffer_device
 
@@ -100,6 +105,7 @@ def fake_nnunet(monkeypatch):
 
     FakePredictor.made = []
     monkeypatch.setattr(nnunet, "nnUNetPredictor", FakePredictor)
+    monkeypatch.setattr(addons, "_PREDICTORS", {})  # none kept from other tests
     # The task's results folder, as TotalSegmentator names it; its own lookup needs the downloaded weights
     monkeypatch.setattr(
         totalsegmentator.nnunet, "get_output_folder", lambda *task: "results/" + "/".join(map(str, task))
@@ -123,12 +129,12 @@ def test_names_and_settings_resolve():
     assert all(set(a.outputs.values()) <= set(labels.BY_ID) for a in (KidneyAddOn, LiverAddOn))
 
 
-def test_crop_mask_is_exactly_the_crop_organs():
+def test_crop_mask_is_exactly_the_crop_organs_with_their_parts():
     m = base_map()
     mask = ready(KidneyAddOn).crop_mask(image(m))
     assert mask.dtype == np.uint8
-    np.testing.assert_array_equal(mask, np.isin(m, list(KidneyAddOn.crop_ids)))
-    assert not mask[m == ID["aorta"]].any() and not mask[m == LEFT_CYST].any()
+    np.testing.assert_array_equal(mask, np.isin(m, list(labels.family(*KidneyAddOn.crop_ids))))
+    assert not mask[m == ID["aorta"]].any() and mask[m == LEFT_CYST].all()  # the kidney's cyst is the kidney
 
 
 def test_crop_mask_leaves_out_stray_scraps_but_keeps_real_pieces():
@@ -514,3 +520,81 @@ def test_addon_end_to_end(scan, name, reference, ids):
         dice = 2 * (ours & ref).sum() / (ours.sum() + ref.sum())
         agreement = 100 * (ours == ref).mean()
         print(f"{scan} {name}: Dice {dice:.3f} vs the demo, voxel agreement {agreement:.4f}%")
+
+
+# ---------------------------------------------------------------- structure add-ons
+
+HEART = labels.id_of("heart")
+CHAMBER = {n: labels.id_of(n) for n in ("myocardium", "left atrium", "left ventricle", "pulmonary artery")}
+
+
+def heart_map() -> np.ndarray:
+    """[Z, Y, X]: base_map with a 3.2 mL heart beside the aorta and a lung lobe above it."""
+    m = base_map()
+    m[0:4, 0:20, 20:40] = HEART
+    m[4:10, 0:20, 20:40] = labels.id_of("right lung lower lobe")
+    return m
+
+
+def test_heart_chambers_write_only_over_the_heart_and_empty_space(predict):
+    m = heart_map()
+    m[0, 0, 20] = labels.id_of("left atrial appendage")
+    predict.output[0:4, 0:20, 20:30] = 2  # left atrium, inside the heart: written
+    predict.output[0:4, 0:20, 30:40] = 3  # left ventricle
+    predict.output[5, 5, 25] = 3  # over the lung: stays lung
+    predict.output[2, 12:18, 18:22] = 7  # pulmonary artery: over the heart, not over the liver beside it
+    merged = sitk.GetArrayFromImage(ready(HeartChambersAddOn).run(image(m), image(m)))
+    assert (merged[0:4, 0:12, 22:30] == CHAMBER["left atrium"]).all()
+    assert merged[0, 0, 20] == CHAMBER["left atrium"]  # the atrial appendage joins the atrium
+    assert merged[5, 5, 25] == labels.id_of("right lung lower lobe")
+    assert merged[2, 12, 18] == ID["liver"] and merged[2, 12, 21] == CHAMBER["pulmonary artery"]
+
+
+def test_heart_add_ons_after_the_chambers_find_the_heart_in_its_parts(predict):
+    """The coronary arteries run on a heart that is all chambers, and the lung veins stay off the chambers."""
+    m = heart_map()
+    m[0:4, 0:20, 20:40] = CHAMBER["left ventricle"]
+    assert CoronaryArteriesAddOn().main_organ_ml(image(m)) == pytest.approx(3.2)
+    np.testing.assert_array_equal(
+        ready(CoronaryArteriesAddOn).crop_mask(image(m)), np.isin(m, list(labels.family(HEART)))
+    )
+    predict.output[0, 0, 25] = 4  # lung veins over the ventricle
+    merged = sitk.GetArrayFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    assert merged[0, 0, 25] == CHAMBER["left ventricle"]
+
+
+def test_a_part_goes_inside_its_organ_written_just_before(predict):
+    """The lens: inside the eye the same add-on writes, never over a neighbour."""
+    eye, lens = labels.id_of("left eye"), labels.id_of("left eye lens")
+    m = base_map()
+    m[0:10, 0:20, :] = labels.id_of("skull")
+    m[12:14, 2:6, 30:34] = ID["spleen"]  # a neighbour: untouched
+    predict.output[12:15, 0:5, 25:35] = 1  # left eye, partly over the spleen
+    predict.output[13, 1:3, 26:28] = 3  # its lens
+    merged = sitk.GetArrayFromImage(ready(HeadGlandsAddOn).run(image(m), image(m)))
+    assert (merged[13, 1:3, 26:28] == lens).all() and merged[12, 0, 25] == eye
+    assert (merged[12:14, 2:5, 30:34] == ID["spleen"]).all()
+
+
+def test_add_ons_of_one_model_share_its_run_in_a_job(predict):
+    m = base_map()
+    m[0:10, 20:40, :] = labels.id_of("brain")
+    predict.output[2, 25, 5] = 3  # venous sinuses
+    predict.output[5, 30, 10] = 12  # frontal lobe
+    ct = image(m)
+    with sharing_runs():
+        merged = ready(VenousSinusesAddOn).run(ct, image(m))
+        merged = ready(BrainRegionsAddOn).run(ct, merged)
+    assert len(predict.calls) == 1  # one model run for both
+    result = sitk.GetArrayFromImage(merged)
+    assert result[2, 25, 5] == labels.id_of("venous sinuses") and result[5, 30, 10] == labels.id_of("frontal lobe")
+    ready(BrainRegionsAddOn).run(ct, image(m))
+    assert len(predict.calls) == 2  # outside a job: run again
+
+
+def test_structure_add_ons_share_their_model_with_the_vessel_add_on(fake_nnunet):
+    """One model in memory per task, whichever add-on loads it."""
+    assert ready(BrainRegionsAddOn).predictor(torch.device("cpu")) is ready(VenousSinusesAddOn).predictor(
+        torch.device("cpu")
+    )
+    assert len(fake_nnunet.made) == 1

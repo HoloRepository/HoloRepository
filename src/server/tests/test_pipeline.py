@@ -36,6 +36,13 @@ def test_thick_slices_mesh_from_the_model_grid_except_addon_labels(tmp_path, mon
     assert -35 < meshed[VESSEL].centroid[1] < -25 and -12 < meshed[VESSEL].centroid[0] < -2
 
 
+def test_organs_split_by_structure_add_ons_mesh_from_the_ct_grid():
+    from holo.segmentation.addons import HeadGlandsAddOn, HeartChambersAddOn, LiverAddOn
+
+    split = pipeline._split_organs([HeartChambersAddOn(), LiverAddOn(), HeadGlandsAddOn()])
+    assert split == {labels.id_of(n) for n in ("heart", "skull", "left eye", "right eye")}  # not the liver
+
+
 def test_vessels_are_meshed_as_thin(tmp_path, monkeypatch):
     ct = np.zeros((20, 20, 20), np.uint16)
     ct[2:8, 2:8, 2:8] = LIVER
