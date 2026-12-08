@@ -8,7 +8,7 @@
 import Foundation
 
 /// A server scan split into organs: the structures for the viewer and each one's mesh in `ServerFileCache`.
-struct ServerOrgans: Codable, Sendable {
+nonisolated struct ServerOrgans: Codable, Sendable {
     /// Bumped when the split or the structure details change, so older cached results are rebuilt.
     static let version = 2
 
@@ -23,7 +23,7 @@ struct ServerOrgans: Codable, Sendable {
 /// Names and groups for the server's label values. The names come from the record's own label table
 /// (`label_table`, the server's labels.json for that scan) when it has one, else from the bundled copy of the
 /// server's `src/server/src/holo/segmentation/labels.json` (`server_labels.json`; refresh it when that changes).
-enum ServerLabelCatalogue {
+nonisolated enum ServerLabelCatalogue {
     struct Entry: Decodable, Sendable {
         let name: String
         /// Volume in mL; in a record's label table only.
@@ -62,14 +62,14 @@ enum ServerLabelCatalogue {
 }
 
 extension ServerFileCache {
-    private static let lesionHex = "#FF2D95" // Theme.lesion; the viewer needs it as text
+    nonisolated private static let lesionHex = "#FF2D95" // Theme.lesion; the viewer needs it as text
 
     /// Splits a record's coloured mesh into organs with its label map, once, and keeps the result in the cache.
     /// Returns nil when the record has no label map, or nothing could be matched: show the whole mesh instead.
     static func organs(for record: APIRecord, meshName: String, using client: HoloServerClient) async throws -> ServerOrgans? {
         guard let labelsFile = record.labelMap,
-              let labelsName = fileName(forFileID: labelsFile.id, extension: "nii"),
-              let manifestName = fileName(forFileID: "\(record.id)-organs", extension: "json") else { return nil }
+              let labelsName = fileName(forFileID: labelsFile.id, extension: "nii", server: client.cacheKey),
+              let manifestName = fileName(forFileID: "\(record.id)-organs", extension: "json", server: client.cacheKey) else { return nil }
 
         if let url = url(forName: manifestName), let data = try? Data(contentsOf: url),
            let cached = try? JSONDecoder().decode(ServerOrgans.self, from: data),
@@ -83,8 +83,9 @@ extension ServerFileCache {
         let (names, isFallback) = await labelNames(for: record, using: client)
 
         let recordID = record.id
+        let server = client.cacheKey
         let organs = try await Task.detached(priority: .userInitiated) {
-            try split(recordID: recordID, meshURL: meshURL, labelsURL: labelsURL, names: names)
+            try split(recordID: recordID, server: server, meshURL: meshURL, labelsURL: labelsURL, names: names)
         }.value
         guard let organs else { return nil }
         // If the record's own table couldn't be read this time, don't keep the bundled names: try again next time.
@@ -111,7 +112,8 @@ extension ServerFileCache {
         return (ServerLabelCatalogue.bundled, true)
     }
 
-    private static func split(recordID: String, meshURL: URL, labelsURL: URL,
+    /// Runs off the main actor (from `Task.detached`).
+    nonisolated private static func split(recordID: String, server: String, meshURL: URL, labelsURL: URL,
                               names: [Int: ServerLabelCatalogue.Entry]) throws -> ServerOrgans? {
         let mesh = try MZ3.read(Data(contentsOf: meshURL))
         let labels = try LabelMap(contentsOf: labelsURL)
@@ -125,7 +127,7 @@ extension ServerFileCache {
         var labelValues: [String: Int] = [:]
         for label in pieces.keys.sorted() {
             guard let piece = pieces[label], let entry = names[label], meshNames[entry.name] == nil,
-                  let file = fileName(forFileID: "\(recordID)-organ-\(label)", extension: "mz3") else { continue }
+                  let file = fileName(forFileID: "\(recordID)-organ-\(label)", extension: "mz3", server: server) else { continue }
             let name = entry.name
             try MZ3.write(piece).write(to: directory.appending(path: file), options: .atomic)
             let group = ServerLabelCatalogue.group(for: name)
@@ -154,7 +156,7 @@ extension ServerFileCache {
 
     /// The server's colour for an organ (its first vertex: the coloured style is one flat colour per tissue).
     /// Never the lesion colour, which is kept for lesions.
-    private static func hex(of mesh: SurfaceMesh) -> String {
+    nonisolated private static func hex(of mesh: SurfaceMesh) -> String {
         guard let c = mesh.colours, c.count >= 3 else { return "#C8A28C" }
         let text = String(format: "#%02X%02X%02X", c[0], c[1], c[2])
         return text == lesionHex ? "#C8A28C" : text

@@ -8,7 +8,7 @@
 import Foundation
 
 /// Anatomical group of a segmented structure. Case order is the display order (lesions first).
-enum StructureGroup: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
+nonisolated enum StructureGroup: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
     case lesions
     case organs
     case vessels
@@ -32,7 +32,7 @@ enum StructureGroup: String, Codable, Hashable, Sendable, CaseIterable, Identifi
 }
 
 /// One segmented structure in a study's 3D model.
-struct Structure: Codable, Identifiable, Hashable, Sendable {
+nonisolated struct Structure: Codable, Identifiable, Hashable, Sendable {
     /// The NV-Segment-CT label name, exactly as the model outputs it, e.g. "kidney mass", "right kidney", "left rib 9".
     let id: String
     /// Display name, e.g. "Kidney mass (right)".

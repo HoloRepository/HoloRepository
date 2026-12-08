@@ -18,7 +18,7 @@ import Foundation
 // its kidney. Labels that can't be matched with confidence are left out rather than guessed.
 
 /// Why a server file couldn't be read.
-enum ServerFileFormatError: Error {
+nonisolated enum ServerFileFormatError: Error {
     case notGzip
     case badMZ3
     case badNIfTI(String)
@@ -27,7 +27,7 @@ enum ServerFileFormatError: Error {
 // MARK: - Mesh
 
 /// A triangle mesh in RAS millimetres, as the server writes it.
-struct SurfaceMesh: Sendable {
+nonisolated struct SurfaceMesh: Sendable {
     var vertices: [Float]   // x, y, z per vertex
     var indices: [Int32]    // three per triangle
     var colours: [UInt8]?   // RGBA per vertex
@@ -36,7 +36,7 @@ struct SurfaceMesh: Sendable {
     var triangleCount: Int { indices.count / 3 }
 }
 
-enum MZ3 {
+nonisolated enum MZ3 {
     private static let magic: UInt16 = 0x5A4D // "MZ"
     private static let facesBit: UInt16 = 1, verticesBit: UInt16 = 2, rgbaBit: UInt16 = 4
 
@@ -88,7 +88,7 @@ enum MZ3 {
     }
 }
 
-enum Gzip {
+nonisolated enum Gzip {
     /// Decompresses a single-member gzip file (what Python's gzip module writes).
     static func decompress(_ data: Data) throws -> Data {
         let bytes = [UInt8](data.prefix(10))
@@ -116,7 +116,7 @@ enum Gzip {
 
 /// A NIfTI-1 label map (the server's `nifti_segmented` file, written uncompressed), read through a memory map so
 /// large scans don't have to fit in memory.
-struct LabelMap {
+nonisolated struct LabelMap {
     let nx: Int, ny: Int, nz: Int
     /// Voxel index → RAS mm, as a 3×4 matrix (rows).
     let affine: [[Double]]
@@ -241,7 +241,7 @@ struct LabelMap {
 
 // MARK: - Splitter
 
-enum ServerMeshSplitter {
+nonisolated enum ServerMeshSplitter {
     private static let samplesPerBlock = 400
 
     /// A run of vertices first...last and the triangles that use them.

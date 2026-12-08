@@ -112,6 +112,13 @@ struct HoloServerClient: Sendable {
     let baseURL: URL
     var session: URLSession = .shared
 
+    /// The server's host and port as file-name text, e.g. "192_168_1_20-8000". Cached files start with it, so two
+    /// servers' files never share a name.
+    var cacheKey: String {
+        let host = (baseURL.host() ?? "").map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" }
+        return "\(String(host))-\(baseURL.port ?? (baseURL.scheme == "https" ? 443 : 80))"
+    }
+
     /// `GET /records`.
     func records() async throws -> [APIRecord] {
         let data = try await get("records", timeout: 15)
@@ -205,7 +212,7 @@ enum HoloServerSettings {
     }
 
     /// An http(s) URL with a host, or nil. A missing scheme is taken as http.
-    static func url(from text: String) -> URL? {
+    nonisolated static func url(from text: String) -> URL? {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.contains("://") { trimmed = "http://" + trimmed }
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
@@ -221,16 +228,18 @@ enum HoloServerSettings {
 /// Server files downloaded for the viewer, kept in the app's caches folder (iOS may clear it when space is low).
 /// The viewer page reads them as `server/<name>` through `ViewerSchemeHandler`.
 enum ServerFileCache {
-    static var directory: URL {
+    nonisolated static var directory: URL {
         URL.cachesDirectory.appending(path: "ServerFiles", directoryHint: .isDirectory)
     }
 
-    /// File name for a server file id, e.g. "1a2b…-mesh-coloured" -> "1a2b…-mesh-coloured.mz3". Nil for ids that
-    /// aren't plain letters, digits, '-' and '_', so an id can never point outside the folder.
-    static func fileName(forFileID id: String, extension ext: String) -> String? {
-        guard !id.isEmpty, id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+    /// File name for a server's file id, e.g. "1a2b…-mesh-coloured" on 127.0.0.1:8000 ->
+    /// "127_0_0_1-8000-1a2b…-mesh-coloured.mz3" (`server` is `HoloServerClient.cacheKey`). Nil for ids that aren't
+    /// plain letters, digits, '-' and '_', so an id can never point outside the folder.
+    nonisolated static func fileName(forFileID id: String, extension ext: String, server: String) -> String? {
+        let name = "\(server)-\(id)"
+        guard !id.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
         else { return nil }
-        return "\(id).\(ext)"
+        return "\(name).\(ext)"
     }
 
     /// A cached file by name, or nil if it isn't there (or the name could reach outside the folder).
@@ -243,7 +252,7 @@ enum ServerFileCache {
     /// Downloads a server file once (straight to disk) and returns its name in the cache.
     static func file(_ file: APIFileRecord, extension ext: String, using client: HoloServerClient,
                      progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
-        guard let name = fileName(forFileID: file.id, extension: ext) else { throw HoloServerError.fileNotFound }
+        guard let name = fileName(forFileID: file.id, extension: ext, server: client.cacheKey) else { throw HoloServerError.fileNotFound }
         if url(forName: name) != nil { return name }
         try await client.download(id: file.id, to: directory.appending(path: name), progress: progress)
         return name
@@ -252,7 +261,7 @@ enum ServerFileCache {
     /// Downloads a record's coloured mesh once and returns its name in the cache.
     static func mesh(for record: APIRecord, using client: HoloServerClient) async throws -> String {
         guard let mesh = record.colouredMesh,
-              let name = fileName(forFileID: mesh.id, extension: "mz3") else {
+              let name = fileName(forFileID: mesh.id, extension: "mz3", server: client.cacheKey) else {
             throw HoloServerError.fileNotFound
         }
         if url(forName: name) != nil { return name }

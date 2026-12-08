@@ -8,7 +8,7 @@
 import Foundation
 
 /// The 3D model for a CT study: NV-Segment-CT segmentation. Every study has one.
-struct StudyModel: Codable, Identifiable, Hashable, Sendable {
+nonisolated struct StudyModel: Codable, Identifiable, Hashable, Sendable {
     let studyId: String
     /// Source case, e.g. "KiTS kidney case".
     let caseName: String
