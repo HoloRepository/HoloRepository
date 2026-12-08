@@ -21,6 +21,8 @@ final class StudyViewerModel {
 
     private(set) var visibleIDs: Set<String>
     private(set) var opacity: [StructureGroup: Double]
+    /// The structure found with search: kept bright while the rest dim, and the 2D views move to it.
+    private(set) var highlightedID: String?
 
     /// `showingRelevantOnly` starts with only the relevant structures visible (the patient's guided view).
     init(studyModel: StudyModel, region: String, bridge: ViewerBridge = ViewerBridge(),
@@ -49,6 +51,10 @@ final class StudyViewerModel {
         return studyModel.structures.first { $0.id == id }
     }
 
+    var highlightedStructure: Structure? {
+        highlightedID.flatMap { id in studyModel.structures.first { $0.id == id } }
+    }
+
     func isVisible(_ structure: Structure) -> Bool {
         visibleIDs.contains(structure.id)
     }
@@ -57,6 +63,7 @@ final class StudyViewerModel {
 
     /// Sends the model to the viewer. Queued by the bridge until the page is ready.
     func loadInViewer() {
+        highlightedID = nil
         bridge.loadCase(studyModel, region: region, visibleIDs: orderedVisibleIDs, meshNames: meshNames)
         for group in StructureGroup.allCases where group.hasAdjustableOpacity && opacity[group] != 1 {
             bridge.setOpacity(group, opacity[group] ?? 1)
@@ -96,10 +103,30 @@ final class StudyViewerModel {
         bridge.resetView()
     }
 
+    /// Highlights a structure (showing it if hidden), or ends the highlight with `nil`.
+    func highlight(_ structure: Structure?) {
+        if let structure, !visibleIDs.contains(structure.id) {
+            setVisible(visibleIDs.union([structure.id]))
+        }
+        highlightedID = structure?.id
+        bridge.highlight(structure?.id)
+    }
+
+    /// Each structure's value in the server's label map, for colouring it on the 2D views.
+    var labelValues: [String: Int] {
+        Dictionary(uniqueKeysWithValues: studyModel.structures.compactMap { structure in
+            ServerLabelCatalogue.values[structure.id].map { (structure.id, $0) }
+        })
+    }
+
     // MARK: Private
 
     private func setVisible(_ ids: Set<String>) {
         visibleIDs = ids
+        if let highlightedID, !ids.contains(highlightedID) {
+            self.highlightedID = nil
+            bridge.highlight(nil)
+        }
         bridge.setVisible(orderedVisibleIDs)
     }
 
