@@ -57,10 +57,6 @@ struct ScanThumbnail: View {
 }
 
 #Preview {
-    HStack {
-        ScanThumbnail(studyModel: MockDataService().studyModels.first)
-        ScanThumbnail(studyModel: MockDataService().studyModels.first, size: 56)
-        ScanThumbnail(studyModel: nil, size: 56)
-    }
-    .padding()
+    ScanThumbnail(studyModel: nil)
+        .padding()
 }

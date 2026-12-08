@@ -21,15 +21,9 @@ extension View {
     func patientStyle() -> some View { modifier(PatientStyle()) }
 }
 
-/// Places a patient screen can push to. Home and My Scans share them.
+/// Places a patient screen can push to.
 enum PatientRoute: Hashable {
-    case scan(studyId: String)
     case viewer(studyId: String)
-    case report(reportId: String)
-    case appointment(appointmentId: String)
-    case appointments
-    case search
-    case comingSoon(ComingSoonFeature)
 }
 
 extension View {
@@ -37,20 +31,8 @@ extension View {
     func patientDestinations(model: PatientContentModel) -> some View {
         navigationDestination(for: PatientRoute.self) { route in
             switch route {
-            case .scan(let studyId):
-                ScanOverviewView(studyId: studyId, model: model)
             case .viewer(let studyId):
                 GuidedViewerView(studyId: studyId, model: model)
-            case .report(let reportId):
-                PatientReportPlaceholderView(report: model.report(id: reportId))
-            case .appointment(let appointmentId):
-                AppointmentPlaceholderView(appointment: model.appointment(id: appointmentId))
-            case .appointments:
-                AppointmentsView()
-            case .search:
-                PatientSearchView(model: model)
-            case .comingSoon(let feature):
-                ComingSoonView(feature: feature)
             }
         }
     }

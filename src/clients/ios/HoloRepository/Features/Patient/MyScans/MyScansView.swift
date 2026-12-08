@@ -25,7 +25,7 @@ struct MyScansView: View {
                     ScrollView {
                         LazyVStack(spacing: Theme.Spacing.m) {
                             ForEach(model.scans) { scan in
-                                NavigationLink(value: PatientRoute.scan(studyId: scan.study.id)) {
+                                NavigationLink(value: PatientRoute.viewer(studyId: scan.study.id)) {
                                     ScanCard(scan: scan)
                                 }
                                 .buttonStyle(.plain)
@@ -75,18 +75,7 @@ private struct ScanCard: View {
 
 // MARK: - Previews
 
-#Preview("Scan library") {
-    MyScansView(model: .demo())
-        .patientStyle()
-}
-
 #Preview("Scan library, empty") {
-    MyScansView(model: .empty())
+    MyScansView(model: PatientContentModel())
         .patientStyle()
-}
-
-#Preview("Scan library, dark") {
-    MyScansView(model: .demo())
-        .patientStyle()
-        .preferredColorScheme(.dark)
 }

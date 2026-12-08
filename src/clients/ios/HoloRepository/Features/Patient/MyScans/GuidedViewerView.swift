@@ -148,16 +148,9 @@ struct GuidedViewerView: View {
 
 // MARK: - Previews
 
-#Preview("Guided 3D view") {
-    NavigationStack {
-        GuidedViewerView(studyId: "s-001", model: .demo())
-    }
-    .patientStyle()
-}
-
 #Preview("Guided 3D view, not shared") {
     NavigationStack {
-        GuidedViewerView(studyId: "s-003", model: .demo())
+        GuidedViewerView(studyId: "none", model: PatientContentModel())
     }
     .patientStyle()
 }

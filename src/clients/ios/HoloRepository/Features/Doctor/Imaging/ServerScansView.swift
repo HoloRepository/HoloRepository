@@ -7,6 +7,24 @@
 
 import SwiftUI
 
+/// Places the doctor's Scans tab can push to.
+enum ImagingRoute: Hashable {
+    /// One server record in the 3D viewer.
+    case serverScan(APIRecord)
+}
+
+extension View {
+    /// Destinations for `ImagingRoute` links inside a NavigationStack.
+    func imagingDestinations() -> some View {
+        navigationDestination(for: ImagingRoute.self) { route in
+            switch route {
+            case .serverScan(let record):
+                ServerScanViewerView(record: record)
+            }
+        }
+    }
+}
+
 /// Loads the HoloRepository server's finished records (`GET /records`).
 @Observable
 final class ServerScansModel {

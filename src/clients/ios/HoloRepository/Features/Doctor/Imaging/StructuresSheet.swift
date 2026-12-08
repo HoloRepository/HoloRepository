@@ -140,28 +140,3 @@ private extension Structure {
         "\(volumeML.formatted(.number.precision(.fractionLength(0...2)))) millilitres"
     }
 }
-
-// MARK: - Previews
-
-#Preview("Structures sheet") {
-    let service = MockDataService()
-    Color.clear
-        .sheet(isPresented: .constant(true)) {
-            if let studyModel = service.studyModels.first {
-                StructuresSheet(model: StudyViewerModel(studyModel: studyModel, region: "abdomen"))
-                    .presentationDetents([.medium, .large])
-            }
-        }
-}
-
-#Preview("Structures sheet, dark mode") {
-    let service = MockDataService()
-    Color.clear
-        .sheet(isPresented: .constant(true)) {
-            if let studyModel = service.studyModels.first {
-                StructuresSheet(model: StudyViewerModel(studyModel: studyModel, region: "abdomen"))
-                    .presentationDetents([.medium, .large])
-            }
-        }
-        .preferredColorScheme(.dark)
-}

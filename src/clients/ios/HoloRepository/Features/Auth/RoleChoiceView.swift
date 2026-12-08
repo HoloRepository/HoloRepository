@@ -1,37 +1,32 @@
 //
 //  RoleChoiceView.swift
-//  
+//
 //
 //  Created by Ng Xin Ning on 18/11/2026.
 //
 
 import SwiftUI
 
-/// First screen: choose whether to sign in as a doctor or a patient.
+/// First screen: choose the doctor or the patient side of the app.
 struct RoleChoiceView: View {
+    @Environment(AppState.self) private var appState
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    NavigationLink {
-                        SignInView(role: .doctor)
+                    Button {
+                        appState.role = .doctor
                     } label: {
-                        Label("Doctor / Clinician", systemImage: "stethoscope")
+                        Label("Doctor", systemImage: "stethoscope")
                             .frame(minHeight: 44)
                     }
-                    .accessibilityHint("Sign in with your hospital email and password")
-
-                    NavigationLink {
-                        SignInView(role: .patient)
+                    Button {
+                        appState.role = .patient
                     } label: {
                         Label("Patient", systemImage: "person")
                             .frame(minHeight: 44)
                     }
-                    .accessibilityHint("Sign in to see your scans, reports and appointments")
-                } header: {
-                    Text("Sign in as")
-                } footer: {
-                    Text("Prototype – demo data only")
                 }
             }
             .listStyle(.insetGrouped)

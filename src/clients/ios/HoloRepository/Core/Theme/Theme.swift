@@ -92,13 +92,6 @@ struct StatusBadge: View {
     }
 }
 
-extension StatusBadge {
-    /// Badge showing a report's real verification state.
-    init(state: VerificationState) {
-        self.init(kind: state == .verified ? .approved : .pending, text: state.displayName)
-    }
-}
-
 // MARK: - Colour helper
 
 extension Color {
