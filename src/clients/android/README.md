@@ -3,9 +3,9 @@
 An Android phone client for the HoloRepository server's CT scans. It follows the iOS app
 (`src/clients/ios`), which is the reference design: same roles, tabs, wording and server API.
 
-- **Doctor:** browse the server's scans. Opening a scan in the 2D/3D viewer, and showing it to a patient with a QR
-  code, come in later branches.
-- **Patient:** My scans and Scan QR come in a later branch.
+- **Doctor:** browse the server's scans and show a patient the QR code for one. Scan a QR code or paste a link to
+  open a scan. The 2D/3D viewer comes in a later branch; until then an opened scan shows its details.
+- **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone.
 
 The role is picked on the first screen. It is a demo choice, not a sign-in: the server has no accounts.
 
@@ -68,9 +68,24 @@ Keep both sets of quotes: the inner ones stop the phone's shell from cutting the
 - **No role chosen yet:** the link waits, and opens once Doctor or Patient is chosen.
 - A link that isn't a scan link, or a scan the server doesn't have, shows "Can't open this link".
 
+Right after installing a new build, wait for the emulator's "Updating…" screen to finish before sending a link:
+it restarts the app and the link is lost.
+
+## Scan QR and the camera
+- **Scan QR** (both roles) shows the camera, with **Or paste a link** below it. The **Paste** button reads the
+  clipboard; **Open** opens what's typed.
+- The app asks to use the camera the first time. If you refuse, the tab says "Camera access is off" with
+  **Open Settings**; turn on **Camera** there and come back. Without a camera only pasting works.
+- On the emulator the camera shows a virtual room. To scan a code there, open the emulator's **Extended controls ›
+  Camera**, set a wall image to a QR code, then look around with Option + mouse (or test on a phone).
+- **Show QR to patient** (doctor): the QR button on each Scans row, or the button on an opened scan. The code is
+  always black on white. If the server address is 10.0.2.2, localhost or 127.0.0.1 it warns that a patient's phone
+  can't reach it: set the Mac's Wi-Fi address in Settings first.
+
 ## Tests and CI
 - Unit tests: `./gradlew testDebugUnitTest`. They decode `app/src/test/resources/records.json`, a real
-  `GET /records` response saved from the server, and check the address rules and the list's search and text.
+  `GET /records` response saved from the server, and check the address rules, the list's search and text, scan
+  links (every form iOS accepts, and build then parse), My scans storage and how links open for each role.
 - CI (`.github/workflows/android-client.yml`) runs `./gradlew assembleDebug testDebugUnitTest` with JDK 17 on
   pull requests and pushes to main that change `src/clients/android/**`. Test reports are uploaded if it fails.
 
@@ -82,7 +97,7 @@ Keep both sets of quotes: the inner ones stop the phone's shell from cutting the
 | Settings: server address, Test connection, switch view, app version | Done (branch 1) |
 | Doctor Scans list: search, pull to refresh, error and empty states | Done (branch 1) |
 | Light and dark mode, doctor blue / patient teal | Done (branch 1) |
-| Scan QR (camera, paste a link), `holorepository://` links, Show QR, patient My scans | Branch 2 |
+| Scan QR (camera, paste a link), `holorepository://` links, Show QR, patient My scans | Done (branch 2) |
 | Scan viewer: Axial, Coronal, Sagittal and 3D, file downloads and cache | Branch 3 |
 | Organs split from the mesh, structures, patient guided 3D view | Branch 4 |
 | Video Meeting and Reports | Coming soon (as iOS) |
@@ -91,5 +106,7 @@ Keep both sets of quotes: the inner ones stop the phone's shell from cutting the
 - The role picker is not authentication: anyone can choose either role.
 - The server has no authentication: anyone who can reach it can list its scans.
 - Cleartext http is allowed only for local addresses in release builds.
-- Tapping a scan only says the viewer is coming; the launcher icon is still Android Studio's default.
+- An opened scan shows its details until the viewer arrives; the launcher icon is still Android Studio's default.
+- Anyone with a QR code or link can open that scan (no sign-in).
+- My scans and the camera permission are on this phone only; removing a scan doesn't touch the server.
 - Phone only (no tablet layouts).
