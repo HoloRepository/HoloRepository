@@ -7,75 +7,66 @@
 
 import SwiftUI
 
-/// The patient's scan library: only their own CT scans that have a report their doctor approved for them.
-/// Every scan has a 3D model.
+/// The patient's scans: only the ones opened by QR code or link on this phone, newest first.
 struct MyScansView: View {
-    let model: PatientContentModel
+    let store: OpenedScansStore
+    /// Switches to the Scan QR tab.
+    var onScanQR: () -> Void = {}
 
     var body: some View {
         NavigationStack {
             Group {
-                if model.scans.isEmpty {
+                if store.scans.isEmpty {
                     ContentUnavailableView {
                         Label("No scans yet", systemImage: "cube")
                     } description: {
-                        Text("When your doctor has checked a scan and shared it with you, it will show here.")
+                        Text("When your doctor shows you a QR code for your scan, scan it here. Your scan is then saved on this phone.")
+                    } actions: {
+                        Button("Scan a QR code", action: onScanQR)
+                            .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    ScrollView {
-                        LazyVStack(spacing: Theme.Spacing.m) {
-                            ForEach(model.scans) { scan in
-                                NavigationLink(value: PatientRoute.viewer(studyId: scan.study.id)) {
-                                    ScanCard(scan: scan)
-                                }
-                                .buttonStyle(.plain)
+                    List {
+                        Section {
+                            ForEach(store.scans) { scan in
+                                ScanRow(scan: scan)
+                                    .swipeActions {
+                                        Button("Remove", role: .destructive) { store.remove(scan) }
+                                    }
                             }
+                        } footer: {
+                            Text("Saved on this phone only. Swipe left to remove a scan.")
                         }
-                        .padding(Theme.Spacing.m)
                     }
+                    .listStyle(.insetGrouped)
                 }
             }
             .background(Theme.background)
             .navigationTitle("My scans")
-            .patientDestinations(model: model)
         }
     }
 }
 
-/// One scan in the library, in plain words.
-private struct ScanCard: View {
-    let scan: PatientScan
+/// One scan, in plain words.
+private struct ScanRow: View {
+    let scan: OpenedScan
 
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.Spacing.m) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-                Text(scan.study.patientName)
-                    .font(.headline)
-                Text(scan.study.date, format: .dateTime.day().month(.wide).year())
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                if let description = scan.study.patientDescription {
-                    Text(description)
-                        .font(.body)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Image(systemName: "chevron.right")
+        VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
+            Text(scan.title)
+                .font(.headline)
+            Text("Added \(scan.openedAt.formatted(.dateTime.day().month(.wide).year()))")
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
         }
-        .cardStyle()
-        .contentShape(Rectangle())
+        .padding(.vertical, Theme.Spacing.xs)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens this scan.")
     }
 }
 
 // MARK: - Previews
 
-#Preview("Scan library, empty") {
-    MyScansView(model: PatientContentModel())
+#Preview("My scans, empty") {
+    MyScansView(store: OpenedScansStore(defaults: nil))
         .patientStyle()
 }

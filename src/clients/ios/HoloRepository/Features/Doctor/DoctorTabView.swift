@@ -14,6 +14,7 @@ enum DoctorTab: Hashable {
 
 /// Bottom tabs for the doctor side of the app: Scans, Scan QR, Settings.
 struct DoctorTabView: View {
+    @Environment(AppState.self) private var appState
     @State private var selection: DoctorTab = .scans
     @State private var scansPath: [ImagingRoute] = []
 
@@ -22,14 +23,17 @@ struct DoctorTabView: View {
             NavigationStack(path: $scansPath) {
                 ServerScansView()
                     .imagingDestinations()
+                    // The viewer hides the tab bar itself too, but not when it's pushed while the tab is changing
+                    // (after Scan QR).
+                    .toolbar(scansPath.isEmpty ? .automatic : .hidden, for: .tabBar)
             }
             .tabItem { Label("Scans", systemImage: "cube") }
             .tag(DoctorTab.scans)
 
-            NavigationStack {
-                ContentUnavailableView("Scan QR", systemImage: "qrcode.viewfinder",
-                                       description: Text("Opening scans by QR code is next."))
-                    .navigationTitle("Scan QR")
+            // A scanned scan opens in the Scans tab, so the camera stops and Back returns to the list.
+            ScanQRView(role: .doctor) { record in
+                selection = .scans
+                scansPath = [.serverScan(record)]
             }
             .tabItem { Label("Scan QR", systemImage: "qrcode.viewfinder") }
             .tag(DoctorTab.scanQR)
@@ -39,6 +43,13 @@ struct DoctorTabView: View {
                 .tag(DoctorTab.settings)
         }
         .tint(Theme.doctorAccent)
+        #if DEBUG
+        .task {
+            guard let link = ScanLinkResolver.takeDemoLink(),
+                  case .success(let record) = await ScanLinkResolver.resolve(link, appState: appState) else { return }
+            scansPath = [.serverScan(record)]
+        }
+        #endif
     }
 }
 

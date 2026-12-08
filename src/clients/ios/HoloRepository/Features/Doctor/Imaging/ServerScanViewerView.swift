@@ -25,6 +25,7 @@ struct ServerScanViewerView: View {
     @State private var phase: Phase = .downloading
     @State private var viewerModel: StudyViewerModel?
     @State private var isShowingStructures = false
+    @State private var isShowingQR = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -46,6 +47,14 @@ struct ServerScanViewerView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    isShowingQR = true
+                } label: {
+                    Label("Show QR to patient", systemImage: "qrcode")
+                }
+                .accessibilityHint("Shows a QR code the patient can scan to open this scan on their phone.")
+            }
             ToolbarItemGroup(placement: .bottomBar) {
                 Button {
                     isShowingStructures = true
@@ -72,6 +81,9 @@ struct ServerScanViewerView: View {
                     .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                     .presentationBackground(Theme.card)
             }
+        }
+        .sheet(isPresented: $isShowingQR) {
+            ShowQRSheet(record: record)
         }
         .onChange(of: viewerModel?.tappedStructureName) { _, name in
             if let name {
@@ -115,7 +127,7 @@ struct ServerScanViewerView: View {
     private var header: some View {
         VStack(spacing: Theme.Spacing.s) {
             VStack(spacing: Theme.Spacing.xs) {
-                Text("Scan \(record.shortID)")
+                Text(record.title)
                     .font(.headline)
                     .monospacedDigit()
                 Text(subtitle)

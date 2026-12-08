@@ -15,18 +15,18 @@ enum PatientTab: Hashable {
 /// Bottom tabs for the patient side of the app: My scans, Scan QR, Settings. Teal tint, rounded text.
 struct PatientTabView: View {
     @State private var selection: PatientTab = .myScans
-    @State private var contentModel = PatientContentModel()
+    @Environment(AppState.self) private var appState
+    @State private var openedScans = OpenedScansStore()
 
     var body: some View {
         TabView(selection: $selection) {
-            MyScansView(model: contentModel)
+            MyScansView(store: openedScans) { selection = .scanQR }
                 .tabItem { Label("My scans", systemImage: "cube") }
                 .tag(PatientTab.myScans)
 
-            NavigationStack {
-                ContentUnavailableView("Scan QR", systemImage: "qrcode.viewfinder",
-                                       description: Text("Opening your scan by QR code is next."))
-                    .navigationTitle("Scan QR")
+            ScanQRView(role: .patient) { record in
+                openedScans.add(record, serverAddress: appState.serverAddress)
+                selection = .myScans
             }
             .tabItem { Label("Scan QR", systemImage: "qrcode.viewfinder") }
             .tag(PatientTab.scanQR)
@@ -36,6 +36,13 @@ struct PatientTabView: View {
                 .tag(PatientTab.settings)
         }
         .patientStyle()
+        #if DEBUG
+        .task {
+            guard let link = ScanLinkResolver.takeDemoLink(),
+                  case .success(let record) = await ScanLinkResolver.resolve(link, appState: appState) else { return }
+            openedScans.add(record, serverAddress: appState.serverAddress)
+        }
+        #endif
     }
 }
 
