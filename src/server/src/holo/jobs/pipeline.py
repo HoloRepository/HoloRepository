@@ -25,6 +25,7 @@ from holo.models import SegmentationModel, Status
 from holo.processing.export import export_mesh_variants
 from holo.processing.meshing import mesh_labels
 from holo.processing.occlusion import Occlusion
+from holo.processing.texturing import LABELS, Tissue
 from holo.segmentation import labels
 from holo.segmentation.addons import ADDONS, AddOn
 from holo.segmentation.engines import ENGINES, Engine
@@ -217,14 +218,16 @@ def _mesh(
     """The job's MZ3 meshes, in the same RAS space as labels.nii; an exception here fails the job.
 
     Each label in `label_map` is meshed from `model_grid` when there is one (smooth where thick CT slices leave steps),
-    except those in `from_ct` (written by add-ons, which only exist on the CT grid) or missing from it.
+    except those in `from_ct` (written by add-ons, which only exist on the CT grid) or missing from it. Vessels (artery
+    and vein labels) are meshed as thin structures, so narrow branches stay joined.
     """
     ids = set(np.unique(sitk.GetArrayViewFromImage(label_map)).tolist()) - {0}
+    vessels = {i for i in ids if LABELS.get(i) in (Tissue.artery, Tissue.vein)}
     meshes = {}
     if model_grid is not None:
-        meshes = mesh_labels(_voxels(model_grid), ras_affine(model_grid), only=ids - from_ct)
+        meshes = mesh_labels(_voxels(model_grid), ras_affine(model_grid), only=ids - from_ct, thin=vessels)
     on_model_grid = len(meshes)
-    meshes |= mesh_labels(_voxels(label_map), ras_affine(label_map), only=ids - set(meshes))
+    meshes |= mesh_labels(_voxels(label_map), ras_affine(label_map), only=ids - set(meshes), thin=vessels)
     occlusion = Occlusion(_voxels(label_map), ras_affine(label_map))
     written = export_mesh_variants(dict(sorted(meshes.items())), folder, occlusion)
     log.info(
