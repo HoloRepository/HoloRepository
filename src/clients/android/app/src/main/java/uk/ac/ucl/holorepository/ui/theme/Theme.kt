@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import uk.ac.ucl.holorepository.core.model.AppRole
 
 /**
@@ -42,23 +43,21 @@ private fun colorScheme(colors: HoloColors, accent: Color, dark: Boolean): Color
     // Text on the accent: white on the light theme's darker accents, the dark background on the dark theme's lighter
     // ones, for contrast.
     val onAccent = if (dark) colors.background else Color.White
-    return if (dark) {
-        darkColorScheme(
-            primary = accent, onPrimary = onAccent,
-            secondary = accent, onSecondary = onAccent,
-            background = colors.background, surface = colors.background,
-            surfaceContainer = colors.card, surfaceContainerLow = colors.card, surfaceContainerHigh = colors.card,
-            outline = colors.cardBorder, outlineVariant = colors.cardBorder,
-            error = colors.danger,
-        )
-    } else {
-        lightColorScheme(
-            primary = accent, onPrimary = onAccent,
-            secondary = accent, onSecondary = onAccent,
-            background = colors.background, surface = colors.background,
-            surfaceContainer = colors.card, surfaceContainerLow = colors.card, surfaceContainerHigh = colors.card,
-            outline = colors.cardBorder, outlineVariant = colors.cardBorder,
-            error = colors.danger,
-        )
-    }
+    // Material's tinted surfaces (selected tab, chips) as a light wash of the accent, so nothing falls back to
+    // Material's default purple.
+    val accentWash = accent.copy(alpha = 0.16f).compositeOver(colors.background)
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    return base.copy(
+        primary = accent, onPrimary = onAccent,
+        primaryContainer = accentWash, onPrimaryContainer = base.onSurface,
+        secondary = accent, onSecondary = onAccent,
+        secondaryContainer = accentWash, onSecondaryContainer = base.onSurface,
+        tertiary = accent, onTertiary = onAccent,
+        tertiaryContainer = accentWash, onTertiaryContainer = base.onSurface,
+        background = colors.background, surface = colors.background,
+        surfaceContainerLowest = colors.card, surfaceContainerLow = colors.card, surfaceContainer = colors.card,
+        surfaceContainerHigh = colors.card, surfaceContainerHighest = colors.card,
+        outline = colors.cardBorder, outlineVariant = colors.cardBorder,
+        error = colors.danger,
+    )
 }
