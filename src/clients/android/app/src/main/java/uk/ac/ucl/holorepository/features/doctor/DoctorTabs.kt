@@ -9,6 +9,11 @@ import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import uk.ac.ucl.holorepository.features.qr.QrTarget
+import uk.ac.ucl.holorepository.features.qr.ShowQrDialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.rememberNavController
 import uk.ac.ucl.holorepository.core.model.AppRole
@@ -40,7 +45,12 @@ fun DoctorTabs(links: LinksViewModel, settings: @Composable () -> Unit) {
         tabs = listOf(
             TabSpec(ScansTab, "Scans", Icons.Outlined.ViewInAr) {
                 val shown = state.shown
-                if (shown != null) RecordDetailsScreen(shown, AppRole.Doctor, onBack = links::closeShown)
+                var qrFor by remember { mutableStateOf<QrTarget?>(null) }
+                qrFor?.let { ShowQrDialog(it, onDismiss = { qrFor = null }) }
+                if (shown != null) RecordDetailsScreen(
+                    shown, AppRole.Doctor, onBack = links::closeShown,
+                    onShowQr = { qrFor = QrTarget(shown.recordId, shown.title, shown.serverAddress) },
+                )
                 else ServerScansScreen(onOpen = links::show)
             },
             TabSpec(ScanQrTab, "Scan QR", Icons.Outlined.QrCodeScanner) {
