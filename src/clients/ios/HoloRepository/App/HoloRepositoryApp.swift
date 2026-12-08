@@ -10,29 +10,31 @@ import SwiftUI
 
 @main
 struct HoloRepositoryApp: App {
-    @State private var appState = AppState()
+    @State private var appState = AppState.restored()
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if UserDefaults.standard.bool(forKey: "demoServerScans") {
-                DemoServerScreen(opensNewest: false)
-            } else if UserDefaults.standard.string(forKey: "demoViewer") == "server" {
-                DemoServerScreen(opensNewest: true)
-            } else {
+            Group {
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "demoServerScans") {
+                    DemoServerScreen(opensNewest: false)
+                } else if UserDefaults.standard.string(forKey: "demoViewer") == "server" {
+                    DemoServerScreen(opensNewest: true)
+                } else {
+                    RootView()
+                }
+                #else
                 RootView()
-                    .environment(appState)
+                #endif
             }
-            #else
-            RootView()
-                .environment(appState)
-            #endif
+            .environment(appState)
         }
     }
 }
 
 #if DEBUG
-/// Debug builds only, for checking the viewer on a simulator or device without choosing a role:
+/// Debug builds only, for checking the viewer on a simulator or device without choosing a role
+/// (`-appRole doctor` or `-appRole patient` opens that role's tabs, in any build):
 /// - `-demoViewer server` opens the newest scan from the HoloRepository server
 /// - `-demoServerScans YES` opens the list of scans from the server
 private struct DemoServerScreen: View {
