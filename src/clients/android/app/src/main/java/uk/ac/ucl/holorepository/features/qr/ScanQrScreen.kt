@@ -91,6 +91,7 @@ private fun PasteSection(enabled: Boolean, onLink: (ScanLink) -> Unit) {
                 value = text,
                 onValueChange = { text = it; invalid = false },
                 label = { Text("Link or scan ID") },
+                singleLine = true,
                 enabled = enabled,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go,
                                                   autoCorrectEnabled = false),
