@@ -7,51 +7,40 @@
 
 import SwiftUI
 
-/// The patient's simple 3D view: dark background, only the structures that matter for this scan,
-/// a plain-language explanation, and the name of whatever the patient taps.
-/// No volumes, opacity sliders or structure lists: those are clinician tools.
+/// The patient's simple 3D view of a scan they opened by QR code: dark background, the main organs first (bones and
+/// muscles hidden until "Show more"), a plain-language card, and the name of whatever the patient taps.
+/// No slices, volumes, opacity sliders or structure lists: those are clinician tools.
 struct GuidedViewerView: View {
-    private let scan: PatientScan?
+    let scan: OpenedScan
+
+    private enum Phase: Equatable {
+        case loading(String)
+        case organs
+        case wholeModel
+        case failed(String)
+    }
+
+    @State private var bridge = ViewerBridge()
+    @State private var phase: Phase = .loading("Getting your scan…")
     @State private var viewerModel: StudyViewerModel?
     @State private var isShowingMore = false
-
-    /// Looks the scan up in the patient's approved content, so nothing else can be opened.
-    init(studyId: String, model: PatientContentModel) {
-        let scan = model.scan(studyId: studyId)
-        self.scan = scan
-        _viewerModel = State(initialValue: scan.map {
-            StudyViewerModel(studyModel: $0.studyModel, region: $0.study.bodyPart.lowercased(),
-                             showingRelevantOnly: true)
-        })
-    }
 
     var body: some View {
         ZStack {
             Theme.viewerBackground
                 .ignoresSafeArea()
 
-            if let scan, let viewerModel {
-                ModelWebView(bridge: viewerModel.bridge,
-                             accessibilityText: "3D model of your \(scan.study.patientName.lowercased())")
-                    .ignoresSafeArea()
-                    .onAppear { viewerModel.loadInViewer() }
-                    .overlay {
-                        if !viewerModel.bridge.isReady {
-                            ProgressView("Getting your 3D model ready…")
-                        }
-                    }
-                    // TODO(March): markers the care team has approved and shared with the patient
-                    // ("Share with patient" on the doctor's markers) appear here, read-only.
-                    .safeAreaInset(edge: .top) { tappedCapsule(viewerModel.tappedStructure) }
-                    .safeAreaInset(edge: .bottom) { explanationCard(scan: scan, tapped: viewerModel.tappedStructure) }
-            } else {
-                ContentUnavailableView("Scan not available", systemImage: "lock",
-                                       description: Text("This scan hasn't been shared with you yet."))
-            }
+            ModelWebView(bridge: bridge, accessibilityText: "3D picture of your scan")
+                .ignoresSafeArea()
+                .overlay { status }
+                .safeAreaInset(edge: .top) { tappedCapsule(viewerModel?.tappedStructure) }
+                .safeAreaInset(edge: .bottom) {
+                    if isShowingModel { explanationCard(tapped: viewerModel?.tappedStructure) }
+                }
         }
         // The viewer is always dark, whatever the phone's setting.
         .environment(\.colorScheme, .dark)
-        .navigationTitle(scan?.study.patientName ?? "3D view")
+        .navigationTitle(scan.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.viewerBackground, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
@@ -65,20 +54,20 @@ struct GuidedViewerView: View {
                 .toggleStyle(.button)
                 .accessibilityLabel("Show more of your body")
                 .accessibilityHint(isShowingMore ? "Now showing everything in the scan."
-                                                 : "Now showing only the parts your doctor picked.")
-                .disabled(viewerModel == nil)
+                                                 : "Now showing the main organs. Bones and muscles are hidden.")
+                .disabled(viewerModel == nil || !isShowingModel)
 
                 Spacer()
 
                 Button {
-                    viewerModel?.resetView()
+                    bridge.resetView()
                 } label: {
                     Label("Reset view", systemImage: "arrow.counterclockwise")
                         .labelStyle(.titleAndIcon)
                 }
                 .accessibilityLabel("Reset view")
-                .accessibilityHint("Turns the model back to the start.")
-                .disabled(viewerModel == nil)
+                .accessibilityHint("Turns the picture back to the start.")
+                .disabled(!isShowingModel)
             }
         }
         .toolbarColorScheme(.dark, for: .bottomBar)
@@ -90,7 +79,41 @@ struct GuidedViewerView: View {
                 AccessibilityNotification.Announcement(name).post()
             }
         }
+        .task { await load() }
     }
+
+    private var isShowingModel: Bool {
+        (phase == .organs || phase == .wholeModel) && bridge.loadedCaseID == scan.recordID && bridge.loadError == nil
+    }
+
+    // MARK: Status
+
+    @ViewBuilder
+    private var status: some View {
+        if case .failed(let message) = phase {
+            failure(message)
+        } else if bridge.loadError != nil, phase == .organs || phase == .wholeModel {
+            failure("Your phone couldn't draw the 3D picture.")
+        } else if case .loading(let text) = phase {
+            ProgressView(text)
+        } else if bridge.loadedCaseID != scan.recordID {
+            ProgressView("Getting your 3D picture ready…")
+        }
+    }
+
+    private func failure(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("Can't show your scan", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Try again") { Task { await load() } }
+                .buttonStyle(.borderedProminent)
+        }
+        .background(Theme.viewerBackground)
+    }
+
+    // MARK: Overlays
 
     @ViewBuilder
     private func tappedCapsule(_ structure: Structure?) -> some View {
@@ -111,22 +134,26 @@ struct GuidedViewerView: View {
         .animation(.default, value: structure?.id)
     }
 
-    private func explanationCard(scan: PatientScan, tapped: Structure?) -> some View {
+    private func explanationCard(tapped: Structure?) -> some View {
         let title = tapped?.patientName ?? "What you're looking at"
-        let isExample = viewerModel?.bridge.isShowingPlaceholder == true
-        let text = tapped?.patientDescription
-            ?? scan.study.patientDescription
-            ?? (isExample ? "This shows where the parts of your body are." : "This is a 3D picture made from your scan.")
+        let text: String
+        if tapped != nil {
+            text = "This part was found in your scan. Your doctor can tell you more about it."
+        } else if phase == .wholeModel {
+            text = "This is a 3D picture made from your scan."
+        } else {
+            text = isShowingMore
+                ? "This is a 3D picture made from your scan, showing everything it found."
+                : "This is a 3D picture made from your scan. It shows your main organs; tap Show more to see bones and muscles too."
+        }
         let content = VStack(alignment: .leading, spacing: Theme.Spacing.s) {
-            if isExample {
-                PlaceholderModelNote(text: "This is an example picture, not your own scan.")
-            }
             Text(title)
                 .font(.headline)
             Text(text)
                 .font(.body)
             if tapped == nil {
-                Text("Drag to turn it. Pinch to zoom. Tap a part to see its name.")
+                Text(phase == .wholeModel ? "Drag to turn it. Pinch to zoom."
+                                          : "Drag to turn it. Pinch to zoom. Tap a part to see its name.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -144,13 +171,45 @@ struct GuidedViewerView: View {
         .frame(maxHeight: 260)
         .padding(Theme.Spacing.m)
     }
-}
 
-// MARK: - Previews
+    // MARK: Loading
 
-#Preview("Guided 3D view, not shared") {
-    NavigationStack {
-        GuidedViewerView(studyId: "none", model: PatientContentModel())
+    private func load() async {
+        phase = .loading("Getting your scan…")
+        viewerModel = nil
+        isShowingMore = false
+        guard let url = HoloServerSettings.url(from: scan.serverAddress) else {
+            phase = .failed("This scan's link isn't valid. Ask your doctor for a new QR code.")
+            return
+        }
+        let client = HoloServerClient(baseURL: url)
+        do {
+            guard let record = try await client.record(id: scan.recordID) else {
+                phase = .failed("This scan isn't available any more. Ask your doctor for a new QR code.")
+                return
+            }
+            let content = try await ServerScanLoader.load(record, using: client) {
+                phase = .loading("Getting your 3D picture ready…")
+            }
+            switch content {
+            case .organs(let organs):
+                let model = StudyViewerModel(studyModel: organs.studyModel, region: "", bridge: bridge,
+                                             showingRelevantOnly: true, meshNames: organs.meshNames)
+                viewerModel = model
+                phase = .organs
+                model.loadInViewer()
+            case .wholeModel(let meshName):
+                phase = .wholeModel
+                bridge.loadServerMesh(caseID: record.id, meshName: meshName)
+            }
+        } catch is CancellationError {
+            return
+        } catch HoloServerError.unreachable {
+            phase = .failed("We can't reach the hospital's computer right now. Check you're on the same Wi-Fi as your doctor's computer, then try again.")
+        } catch HoloServerError.fileNotFound {
+            phase = .failed("The 3D picture for this scan isn't available. Ask your doctor about it.")
+        } catch {
+            phase = .failed("Something went wrong getting your scan. Try again in a moment.")
+        }
     }
-    .patientStyle()
 }

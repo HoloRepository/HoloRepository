@@ -13,8 +13,10 @@ struct MyScansView: View {
     /// Switches to the Scan QR tab.
     var onScanQR: () -> Void = {}
 
+    @State private var path: [OpenedScan] = []
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if store.scans.isEmpty {
                     ContentUnavailableView {
@@ -29,8 +31,11 @@ struct MyScansView: View {
                     List {
                         Section {
                             ForEach(store.scans) { scan in
-                                ScanRow(scan: scan)
-                                    .swipeActions {
+                                NavigationLink(value: scan) {
+                                    ScanRow(scan: scan)
+                                }
+                                .accessibilityHint("Opens your scan in 3D.")
+                                .swipeActions {
                                         Button("Remove", role: .destructive) { store.remove(scan) }
                                     }
                             }
@@ -43,7 +48,18 @@ struct MyScansView: View {
             }
             .background(Theme.background)
             .navigationTitle("My scans")
+            .navigationDestination(for: OpenedScan.self) { scan in
+                GuidedViewerView(scan: scan)
+            }
         }
+        #if DEBUG
+        // Debug builds: -demoOpenScan YES opens the newest scan (with -demoScanLink, the one just added).
+        .task {
+            guard UserDefaults.standard.bool(forKey: "demoOpenScan") else { return }
+            try? await Task.sleep(for: .seconds(3)) // after -demoScanLink has added its scan
+            if path.isEmpty, let first = store.scans.first { path = [first] }
+        }
+        #endif
     }
 }
 
@@ -55,6 +71,7 @@ private struct ScanRow: View {
         VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
             Text(scan.title)
                 .font(.headline)
+                .monospacedDigit()
             Text("Added \(scan.openedAt.formatted(.dateTime.day().month(.wide).year()))")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)

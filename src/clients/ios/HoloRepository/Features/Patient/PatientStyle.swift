@@ -20,20 +20,3 @@ extension View {
     /// Apply once on the patient tab view (and on previews of patient screens).
     func patientStyle() -> some View { modifier(PatientStyle()) }
 }
-
-/// Places a patient screen can push to.
-enum PatientRoute: Hashable {
-    case viewer(studyId: String)
-}
-
-extension View {
-    /// Destinations for `PatientRoute` links inside a patient tab's NavigationStack.
-    func patientDestinations(model: PatientContentModel) -> some View {
-        navigationDestination(for: PatientRoute.self) { route in
-            switch route {
-            case .viewer(let studyId):
-                GuidedViewerView(studyId: studyId, model: model)
-            }
-        }
-    }
-}

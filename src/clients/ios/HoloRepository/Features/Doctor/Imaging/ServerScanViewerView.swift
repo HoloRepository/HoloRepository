@@ -292,31 +292,22 @@ struct ServerScanViewerView: View {
             phase = .failed(HoloServerError.invalidAddress.localizedDescription)
             return
         }
-        let meshName: String
+        let content: ServerScanContent
         do {
-            meshName = try await ServerFileCache.mesh(for: record, using: client)
+            content = try await ServerScanLoader.load(record, using: client) { phase = .separating }
         } catch {
             phase = .failed(error.localizedDescription)
             return
         }
 
-        phase = .separating
-        let organs: ServerOrgans?
-        do {
-            organs = try await ServerFileCache.organs(for: record, meshName: meshName, using: client)
-        } catch {
-            // The whole mesh is already here, so show it rather than failing.
-            print("ServerScanViewerView: couldn't separate organs: \(error)")
-            organs = nil
-        }
-
-        if let organs {
+        switch content {
+        case .organs(let organs):
             let model = StudyViewerModel(studyModel: organs.studyModel, region: "", bridge: bridge,
                                          meshNames: organs.meshNames)
             viewerModel = model
             phase = .organs
             model.loadInViewer()
-        } else {
+        case .wholeModel(let meshName):
             phase = .wholeModel
             bridge.loadServerMesh(caseID: record.id, meshName: meshName)
         }
