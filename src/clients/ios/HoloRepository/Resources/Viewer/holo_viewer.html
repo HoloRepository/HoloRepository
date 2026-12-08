@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<!-- Only the app's own files load; nothing is fetched from the internet. -->
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: data:; worker-src 'self' blob:">
+<title>HoloRepository viewer</title>
+<!--
+  The mobile apps' 3D viewer (iOS and Android), loaded in a web view. The API is in holo_viewer.js.
+
+  Files (all in this folder; the iOS app bundle keeps them side by side). Meshes and scans are not bundled: the app
+  downloads them from the HoloRepository server and serves them to the page as server/<name>.mz3.
+    holo_viewer.js              the API: NiiVue's 3D meshes and 2D slices
+    niivue.umd.js               NiiVue 0.69.0 (BSD-2-Clause, LICENSE-niivue.txt), the same copy the Windows client bundles
+
+  The page background is transparent; the app draws the dark viewer background behind it.
+-->
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: transparent;
+    touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  /* Over the NiiVue canvas: takes one-finger drags only while measuring. */
+  #measure { position: fixed; inset: 0; pointer-events: none; touch-action: none; }
+  /* Pins: numbered markers over everything; only the markers take taps. */
+  #pins { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .pin {
+    position: absolute; left: 0; top: 0; width: 44px; height: 44px; padding: 8px; border: 0;
+    background: transparent; pointer-events: auto; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  }
+  .pin span {
+    display: block; width: 28px; height: 28px; box-sizing: border-box; border-radius: 14px; line-height: 24px;
+    border: 2px solid #0E1420; background: #FFFFFF; color: #0E1420; font: 600 14px -apple-system, sans-serif;
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="measure"></canvas>
+<div id="pins"></div>
+<script src="niivue.umd.js"></script>
+<script src="holo_viewer.js"></script>
+</body>
+</html>

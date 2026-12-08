@@ -1,0 +1,46 @@
+name: iOS client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/clients/ios/**"
+      - ".github/workflows/ios-client.yml"
+  pull_request:
+    paths:
+      - "src/clients/ios/**"
+      - ".github/workflows/ios-client.yml"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: src/clients/ios
+
+jobs:
+  build:
+    # The project is in Xcode 27's format (project.xcproj, no project.pbxproj), which Xcode 26 can't open, and
+    # macos-latest's newest stable Xcode is 26.6. GitHub's xcode-27 image (a preview, so jobs may queue longer) has it.
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned to the Xcode the project was built and checked with.
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "27.2"
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      # A generic Simulator destination, so no particular simulator or runtime has to be installed.
+      # No signing: the runner has no certificate, and the build is only checked, not shipped.
+      # There is no test target yet; once there is one, add `xcodebuild test` here.
+      - name: Build
+        run: >
+          xcodebuild build
+          -project HoloRepository.xcodeproj
+          -scheme HoloRepository
+          -configuration Debug
+          -destination "generic/platform=iOS Simulator"
+          -derivedDataPath build
+          CODE_SIGNING_ALLOWED=NO

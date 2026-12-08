@@ -1,0 +1,273 @@
+//
+//  HoloServerAPI.swift
+//
+//
+//  Created by Ng Xin Ning on 03/12/2026.
+//
+
+import Foundation
+
+// Types copy the HoloRepository server's API contract (src/server/API contract.md, v0.1.0): same names and values.
+// They stay separate from the app's own models. The server has no accounts, so requests carry no token.
+
+/// Kind of file stored on the server. Values the app doesn't know yet decode as `unknown`, so a newer server
+/// doesn't break the record list.
+enum APIFileType: String, Decodable, Hashable, Sendable {
+    case nifti
+    case niftiSegmented = "nifti_segmented"
+    /// JSON naming each label in the label map: `{"<id>": {"name", "parent", "ml"}}` (added after v0.1.0).
+    case labelTable = "label_table"
+    case mz3
+    case unknown
+
+    init(from decoder: any Decoder) throws {
+        self = APIFileType(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// How a mesh is coloured. Both styles of one record share the same geometry.
+enum APIMeshStyle: String, Decodable, Hashable, Sendable {
+    case coloured
+    case textured
+    case unknown
+
+    init(from decoder: any Decoder) throws {
+        self = APIMeshStyle(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
+    }
+}
+
+/// A single file. Download it with `GET /files/{file_id}`.
+struct APIFileRecord: Decodable, Hashable, Sendable {
+    let id: String
+    let fileType: APIFileType
+    /// Set for `mz3` files only.
+    let meshStyle: APIMeshStyle?
+}
+
+/// A record, linking all the files that belong to one upload. The server lists finished records only, newest first.
+struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
+    let id: String
+    let files: [APIFileRecord]
+    /// Display name set on the server (`PATCH /records/{id}`, added after v0.1.0); nil until renamed, or on an
+    /// older server.
+    var name: String? = nil
+
+    /// The mesh the viewer shows: the `coloured` style (the `textured` one needs the server viewer's tissue shader).
+    var colouredMesh: APIFileRecord? {
+        files.first { $0.fileType == .mz3 && $0.meshStyle == .coloured }
+    }
+
+    /// The label map (`nifti_segmented`): which organ each voxel is. Used to split the mesh into organs, and drawn
+    /// over the CT on the 2D views.
+    var labelMap: APIFileRecord? {
+        files.first { $0.fileType == .niftiSegmented }
+    }
+
+    /// The label map's names (`label_table`), on newer servers. Without it the app uses its bundled copy.
+    var labelTable: APIFileRecord? {
+        files.first { $0.fileType == .labelTable }
+    }
+
+    /// The CT itself (`nifti`), for the 2D views. Can be hundreds of MB.
+    var ct: APIFileRecord? {
+        files.first { $0.fileType == .nifti }
+    }
+
+    /// Short form of the id (the server's job id) for lists, e.g. "1a2b3c4d".
+    var shortID: String { String(id.prefix(8)) }
+
+    /// The server's name for the record, or "Scan 1a2b3c4d".
+    var title: String {
+        if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
+        return "Scan \(shortID)"
+    }
+}
+
+/// Why a server request failed, in plain words for the screen.
+enum HoloServerError: LocalizedError, Equatable {
+    case invalidAddress
+    case unreachable
+    case notAHoloRepositoryServer
+    case fileNotFound
+    case unexpectedStatus(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAddress:
+            "The server address isn't valid. It should look like http://192.168.1.20:8000."
+        case .unreachable:
+            "Can't reach the HoloRepository server. Check it's running and that this phone is on the same network."
+        case .notAHoloRepositoryServer:
+            "That address answered, but it isn't a HoloRepository server."
+        case .fileNotFound:
+            "The server no longer has this file. Refresh the list and try again."
+        case .unexpectedStatus(let code):
+            "The server couldn't answer (error \(code)). Try again in a moment."
+        }
+    }
+}
+
+/// Reads records and downloads files from the HoloRepository server. Viewing only: it never uploads.
+struct HoloServerClient: Sendable {
+    let baseURL: URL
+    var session: URLSession = .shared
+
+    /// The server's host and port as file-name text, e.g. "192_168_1_20-8000". Cached files start with it, so two
+    /// servers' files never share a name.
+    var cacheKey: String {
+        let host = (baseURL.host() ?? "").map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "_" }
+        return "\(String(host))-\(baseURL.port ?? (baseURL.scheme == "https" ? 443 : 80))"
+    }
+
+    /// `GET /records`.
+    func records() async throws -> [APIRecord] {
+        let data = try await get("records", timeout: 15)
+        do {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            return try decoder.decode([APIRecord].self, from: data)
+        } catch {
+            throw HoloServerError.notAHoloRepositoryServer
+        }
+    }
+
+    /// `GET /files/{file_id}`: the file's raw bytes.
+    func file(id: String) async throws -> Data {
+        try await get("files/\(id)", timeout: 120)
+    }
+
+    /// `GET /files/{file_id}`, saved straight to `destination` (for large files such as the label map and CT).
+    /// `progress` is called with 0...1 as it downloads, on any thread.
+    func download(id: String, to destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        var request = URLRequest(url: baseURL.appending(path: "files/\(id)"), timeoutInterval: 300)
+        request.httpMethod = "GET"
+        let temporary: URL
+        let response: URLResponse
+        do {
+            (temporary, response) = try await session.download(for: request,
+                                                               delegate: progress.map(DownloadProgress.init))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw HoloServerError.unreachable
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw HoloServerError.unreachable }
+        switch status {
+        case 200..<300: break
+        case 404: throw HoloServerError.fileNotFound
+        default: throw HoloServerError.unexpectedStatus(status)
+        }
+        let manager = FileManager.default
+        try manager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? manager.removeItem(at: destination)
+        try manager.moveItem(at: temporary, to: destination)
+    }
+
+    private func get(_ path: String, timeout: TimeInterval) async throws -> Data {
+        var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            throw HoloServerError.unreachable
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw HoloServerError.unreachable }
+        switch status {
+        case 200..<300: return data
+        case 404: throw path.hasPrefix("files/") ? HoloServerError.fileNotFound : HoloServerError.notAHoloRepositoryServer
+        default: throw HoloServerError.unexpectedStatus(status)
+        }
+    }
+}
+
+/// Reports a download's progress (`URLSessionTask.progress`) as it goes.
+private nonisolated final class DownloadProgress: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+    private var observation: NSKeyValueObservation?
+
+    init(_ report: @escaping @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let report = report
+        observation = task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
+            report(progress.fractionCompleted)
+        }
+    }
+}
+
+/// Where the server is. Saved on the device; the default suits the iOS Simulator with the server on the same Mac.
+enum HoloServerSettings {
+    static let addressKey = "holoServerAddress"
+    static let defaultAddress = "http://127.0.0.1:8000"
+
+    static var address: String {
+        get { UserDefaults.standard.string(forKey: addressKey) ?? defaultAddress }
+        set { UserDefaults.standard.set(newValue, forKey: addressKey) }
+    }
+
+    /// An http(s) URL with a host, or nil. A missing scheme is taken as http.
+    nonisolated static func url(from text: String) -> URL? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.contains("://") { trimmed = "http://" + trimmed }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty else { return nil }
+        return url
+    }
+
+    static var client: HoloServerClient? {
+        url(from: address).map { HoloServerClient(baseURL: $0) }
+    }
+}
+
+/// Server files downloaded for the viewer, kept in the app's caches folder (iOS may clear it when space is low).
+/// The viewer page reads them as `server/<name>` through `ViewerSchemeHandler`.
+enum ServerFileCache {
+    nonisolated static var directory: URL {
+        URL.cachesDirectory.appending(path: "ServerFiles", directoryHint: .isDirectory)
+    }
+
+    /// File name for a server's file id, e.g. "1a2b…-mesh-coloured" on 127.0.0.1:8000 ->
+    /// "127_0_0_1-8000-1a2b…-mesh-coloured.mz3" (`server` is `HoloServerClient.cacheKey`). Nil for ids that aren't
+    /// plain letters, digits, '-' and '_', so an id can never point outside the folder.
+    nonisolated static func fileName(forFileID id: String, extension ext: String, server: String) -> String? {
+        let name = "\(server)-\(id)"
+        guard !id.isEmpty, name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") })
+        else { return nil }
+        return "\(name).\(ext)"
+    }
+
+    /// A cached file by name, or nil if it isn't there (or the name could reach outside the folder).
+    static func url(forName name: String) -> URL? {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { return nil }
+        let url = directory.appending(path: name)
+        return FileManager.default.fileExists(atPath: url.path()) ? url : nil
+    }
+
+    /// Downloads a server file once (straight to disk) and returns its name in the cache.
+    static func file(_ file: APIFileRecord, extension ext: String, using client: HoloServerClient,
+                     progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
+        guard let name = fileName(forFileID: file.id, extension: ext, server: client.cacheKey) else { throw HoloServerError.fileNotFound }
+        if url(forName: name) != nil { return name }
+        try await client.download(id: file.id, to: directory.appending(path: name), progress: progress)
+        return name
+    }
+
+    /// Downloads a record's coloured mesh once and returns its name in the cache.
+    static func mesh(for record: APIRecord, using client: HoloServerClient) async throws -> String {
+        guard let mesh = record.colouredMesh,
+              let name = fileName(forFileID: mesh.id, extension: "mz3", server: client.cacheKey) else {
+            throw HoloServerError.fileNotFound
+        }
+        if url(forName: name) != nil { return name }
+        let data = try await client.file(id: mesh.id)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtection])
+        return name
+    }
+}
