@@ -61,7 +61,15 @@ fun ScanQrScreen(role: AppRole, opening: Boolean, onLink: (ScanLink) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(Spacing.m),
         ) {
             Text(instructions(role), style = MaterialTheme.typography.bodyLarge)
-            PasteSection(enabled = !opening, onLink = onLink)
+            // One message for both: a code or a pasted text that isn't a scan link (as iOS).
+            var invalid by rememberSaveable { mutableStateOf(false) }
+            fun read(text: String) {
+                val link = ScanLink.parse(text)
+                invalid = link == null
+                if (link != null && !opening) onLink(link)
+            }
+            QrCameraSection(onCode = ::read)
+            PasteSection(enabled = !opening, invalid = invalid, onEdit = { invalid = false }, onRead = ::read)
         }
     }
 }
@@ -72,24 +80,18 @@ private fun instructions(role: AppRole) = when (role) {
 }
 
 @Composable
-private fun PasteSection(enabled: Boolean, onLink: (ScanLink) -> Unit) {
+private fun PasteSection(enabled: Boolean, invalid: Boolean, onEdit: () -> Unit, onRead: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
-    var invalid by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-
-    fun read(value: String) {
-        val link = ScanLink.parse(value)
-        invalid = link == null
-        if (link != null) onLink(link)
-    }
+    fun read(value: String) = onRead(value)
 
     SectionHeader("Or paste a link")
     HoloCard {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it; invalid = false },
+                onValueChange = { text = it; onEdit() },
                 label = { Text("Link or scan ID") },
                 singleLine = true,
                 enabled = enabled,

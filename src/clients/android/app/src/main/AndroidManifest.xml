@@ -4,6 +4,10 @@
 
     <!-- Reads scans from the HoloRepository server. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Scan QR reads QR codes with the camera. Not required: without one, links can still be pasted. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:name=".HoloRepositoryApplication"
