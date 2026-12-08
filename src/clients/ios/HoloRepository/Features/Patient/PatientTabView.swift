@@ -9,10 +9,11 @@ import SwiftUI
 
 /// The patient tabs, in order.
 enum PatientTab: Hashable {
-    case myScans, scanQR, settings
+    case myScans, scanQR, reports, settings
 }
 
-/// Bottom tabs for the patient side of the app: My scans, Scan QR, Settings. Teal tint, rounded text.
+/// Bottom tabs for the patient side of the app: My scans, Scan QR, Reports, Settings. Teal tint, rounded text.
+/// Reports isn't built yet and says so.
 struct PatientTabView: View {
     @State private var selection: PatientTab = .myScans
     @Environment(AppState.self) private var appState
@@ -31,6 +32,11 @@ struct PatientTabView: View {
             }
             .tabItem { Label("Scan QR", systemImage: "qrcode.viewfinder") }
             .tag(PatientTab.scanQR)
+
+            ComingSoonView(title: "Reports", systemImage: "doc.text",
+                           description: "Easy-to-read reports about your scans will be shown here. This isn't ready yet.")
+                .tabItem { Label("Reports", systemImage: "doc.text") }
+                .tag(PatientTab.reports)
 
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gear") }

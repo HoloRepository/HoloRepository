@@ -5,6 +5,8 @@ An iPhone client for the HoloRepository server's CT scans.
 - **Doctor:** browse the server's scans and open one in a viewer with Axial, Coronal, Sagittal and 3D views. Find an organ, measure distances, and add pins with short notes. Show the patient a QR code for the scan.
 - **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone and opens in a simple guided 3D view.
 
+Doctors also have Video Meeting and Reports tabs, and patients a Reports tab. These say "Coming soon" for now.
+
 The role is picked on the first screen. It is a demo choice, not a sign-in: the server has no accounts.
 
 ## Requirements

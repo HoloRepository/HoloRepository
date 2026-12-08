@@ -13,7 +13,7 @@ The earlier mock-data prototype (sign-in, doctor and patient dashboards, patient
 ## Roles
 The first screen asks **Doctor** or **Patient**. It is a demo choice, not authentication; the choice is saved, and Settings › "Switch view" changes it.
 
-### Doctor: Scans · Scan QR · Settings
+### Doctor: Scans · Scan QR · Video Meeting · Reports · Settings
 | Feature | Status |
 | --- | --- |
 | Scan list: the server's records, newest first, with name (or short id), search and pull to refresh | Built |
@@ -26,15 +26,18 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 | Pins and measurements are saved on this phone per scan and come back when the scan is reopened | Built |
 | Show QR to patient: a QR code (and share link) for the scan | Built |
 | Scan QR: open a scan from a QR code or pasted link | Built |
+| Video Meeting tab | Placeholder: says "Coming soon" |
+| Reports tab | Placeholder: says "Coming soon" (the server has no reports) |
 | Join consultation (a Webex meeting link) | Not built (later, if asked) |
 | Clinical notes | Not built: the server has no notes |
 
-### Patient: My scans · Scan QR · Settings
+### Patient: My scans · Scan QR · Reports · Settings
 | Feature | Status |
 | --- | --- |
 | Scan QR: scan the doctor's QR code (or paste the link); the scan is saved in My scans on this phone | Built |
 | My scans: the scans opened on this phone, swipe to remove | Built |
 | Guided view: 3D only, main organs first ("Show more" adds bones and muscles), plain-language card, name of the part tapped | Built |
+| Reports tab | Placeholder: says "Coming soon" (the server has no reports) |
 | Easy-read notes about the scan | Not built: the server has no reports |
 
 ### Both

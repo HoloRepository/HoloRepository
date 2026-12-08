@@ -9,10 +9,11 @@ import SwiftUI
 
 /// The doctor tabs, in order.
 enum DoctorTab: Hashable {
-    case scans, scanQR, settings
+    case scans, scanQR, videoMeeting, reports, settings
 }
 
-/// Bottom tabs for the doctor side of the app: Scans, Scan QR, Settings.
+/// Bottom tabs for the doctor side of the app: Scans, Scan QR, Video Meeting, Reports, Settings.
+/// Video Meeting and Reports aren't built yet and say so.
 struct DoctorTabView: View {
     @Environment(AppState.self) private var appState
     @State private var selection: DoctorTab = .scans
@@ -37,6 +38,16 @@ struct DoctorTabView: View {
             }
             .tabItem { Label("Scan QR", systemImage: "qrcode.viewfinder") }
             .tag(DoctorTab.scanQR)
+
+            ComingSoonView(title: "Video Meeting", systemImage: "video",
+                           description: "Video meetings with patients and colleagues will be available here. This isn't ready yet.")
+                .tabItem { Label("Video Meeting", systemImage: "video") }
+                .tag(DoctorTab.videoMeeting)
+
+            ComingSoonView(title: "Reports", systemImage: "doc.text",
+                           description: "Clinical reports for your scans will be available here. This isn't ready yet.")
+                .tabItem { Label("Reports", systemImage: "doc.text") }
+                .tag(DoctorTab.reports)
 
             SettingsView()
                 .tabItem { Label("Settings", systemImage: "gear") }

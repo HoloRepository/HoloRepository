@@ -4,8 +4,9 @@ Native iOS client for HoloRepository (UCL IXN). It shows the HoloRepository serv
 
 ## Two roles, no accounts
 - The first screen is a **role picker** (Doctor / Patient). It is a demo choice, not sign-in: the server has no accounts. The role is saved on the phone; Settings › "Switch view" goes back to the picker.
-- **Doctor tabs:** Scans (the server's records) · Scan QR · Settings.
-- **Patient tabs:** My scans (scans opened on this phone) · Scan QR · Settings.
+- **Doctor tabs:** Scans (the server's records) · Scan QR · Video Meeting · Reports · Settings.
+- **Patient tabs:** My scans (scans opened on this phone) · Scan QR · Reports · Settings.
+- Video Meeting and Reports aren't built: each tab shows `ComingSoonView` (a title, an icon and a plain sentence, no sample content). Replace it when the feature has real data behind it.
 - `RootView` picks the tabs from `AppState.role`.
 
 ## Data rule
@@ -57,7 +58,7 @@ HoloRepository/
 │   ├── Patient/    PatientTabView, PatientStyle; MyScans/ (list, guided viewer)
 │   ├── QR/         scanner, Scan QR tab, Show QR sheet, link opening
 │   └── Settings/   SettingsView (server address, switch view)
-├── Components/     shared UI (some are unused leftovers: ScanThumbnail, ListCountHeader, ListSearchField)
+├── Components/     shared UI: ComingSoonView (unused leftovers: ScanThumbnail, ListCountHeader, ListSearchField)
 └── Resources/      Assets.xcassets, Server/server_labels.json, Viewer/ (holo_viewer.html, .js, NiiVue)
 ```
 One view per file, named after the screen.
