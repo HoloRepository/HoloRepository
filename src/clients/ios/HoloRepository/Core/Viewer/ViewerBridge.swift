@@ -11,9 +11,11 @@ import WebKit
 
 /// The only way the app talks to the shared web viewer (holo_viewer.html; NiiVue draws structures with meshes).
 ///
-/// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`.
+/// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`,
+/// `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`.
 /// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space),
-/// `{type: "loaded", id, renderer}` ("meshes" or "placeholder") and `{type: "error", message}`.
+/// `{type: "loaded", id, renderer}` ("meshes" or "placeholder"), `{type: "error", message}`,
+/// `{type: "slicesLoaded"}`, `{type: "slicesError", message}` and `{type: "slice", value}`.
 /// Calls made before the page reports "ready" are queued and sent in order once it does.
 @Observable
 final class ViewerBridge {
@@ -30,6 +32,12 @@ final class ViewerBridge {
     private(set) var isShowingPlaceholder = false
     /// Why the page couldn't show the last case's mesh, if it couldn't.
     private(set) var loadError: String?
+    /// The CT and label map are loaded for the 2D views.
+    private(set) var slicesLoaded = false
+    /// Why the page couldn't show the CT, if it couldn't.
+    private(set) var slicesError: String?
+    /// The 2D view's slice, 0...1 through the scan.
+    private(set) var slicePosition = 0.5
 
     @ObservationIgnored private weak var webView: WKWebView?
     @ObservationIgnored private var pendingScripts: [String] = []
@@ -63,6 +71,36 @@ final class ViewerBridge {
         loadedCaseID = nil
         isShowingPlaceholder = false
         loadError = nil
+        slicesLoaded = false
+        slicesError = nil
+        slicePosition = 0.5
+    }
+
+    /// Loads the CT (and label map) for the 2D views, after the case's meshes. Names are in `ServerFileCache`.
+    /// `labelValues` maps each structure id to its value in the label map, to colour it on the slices.
+    func loadSlices(ctName: String, labelsName: String?, labelValues: [String: Int]) {
+        slicesLoaded = false
+        slicesError = nil
+        let payload = ViewerSlicesPayload(ct: ViewerSchemeHandler.serverPrefix + ctName,
+                                          labels: labelsName.map { ViewerSchemeHandler.serverPrefix + $0 },
+                                          labelValues: labelValues)
+        send("HoloViewer.loadSlices(\(json(payload)))")
+    }
+
+    /// Shows the meshes in 3D, or one CT slice.
+    func setView(_ view: ViewerView) {
+        send("HoloViewer.setView(\(json(view.rawValue)))")
+    }
+
+    /// Moves the 2D view to a slice, 0...1 through the scan.
+    func setSlicePosition(_ value: Double) {
+        slicePosition = min(max(value, 0), 1)
+        send("HoloViewer.setSlicePosition(\(slicePosition))")
+    }
+
+    /// Keeps one structure bright and dims the rest, and moves the 2D views to it. `nil` ends the highlight.
+    func highlight(_ id: String?) {
+        send("HoloViewer.highlight(\(id.map { json($0) } ?? "null"))")
     }
 
     func setVisible(_ ids: [String]) {
@@ -100,6 +138,12 @@ final class ViewerBridge {
         case "loaded":
             loadedCaseID = message["id"] as? String
             isShowingPlaceholder = message["renderer"] as? String == "placeholder"
+        case "slicesLoaded":
+            slicesLoaded = true
+        case "slicesError":
+            slicesError = message["message"] as? String ?? "The CT couldn't be shown."
+        case "slice":
+            if let value = message["value"] as? Double { slicePosition = value }
         case "error":
             // For a study the page falls back to the placeholder by itself; a server mesh has no fallback.
             let text = message["message"] as? String ?? "viewer error"
@@ -132,6 +176,32 @@ final class ViewerBridge {
         guard let data = try? JSONEncoder().encode(value) else { return "null" }
         return String(decoding: data, as: UTF8.self)
     }
+}
+
+/// The views the page can show.
+enum ViewerView: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case axial, coronal, sagittal
+    case threeD = "3d"
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .axial: "Axial"
+        case .coronal: "Coronal"
+        case .sagittal: "Sagittal"
+        case .threeD: "3D"
+        }
+    }
+
+    var isSlice: Bool { self != .threeD }
+}
+
+/// The object passed to `HoloViewer.loadSlices`.
+private struct ViewerSlicesPayload: Encodable {
+    let ct: String
+    let labels: String?
+    let labelValues: [String: Int]
 }
 
 /// The case object passed to `HoloViewer.loadCase`.

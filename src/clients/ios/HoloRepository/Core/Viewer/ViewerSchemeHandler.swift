@@ -39,20 +39,55 @@ final class ViewerSchemeHandler: NSObject, WKURLSchemeHandler {
             ?? bundle.url(forResource: base, withExtension: ext, subdirectory: "Viewer")
     }
 
+    /// Tasks still wanted by the page; a stopped task gets nothing more.
+    private var activeTasks: Set<ObjectIdentifier> = []
+    private static let chunkSize = 8 << 20
+
+    /// Files are read and sent in chunks off the main thread, so a CT of hundreds of MB is never in memory whole
+    /// on the app's side.
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url, let file = Self.fileURL(forPath: url.path),
-              let data = try? Data(contentsOf: file) else {
+              let size = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int,
+              let handle = try? FileHandle(forReadingFrom: file) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
         let mimeType = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         // An HTTP response with status 200: NiiVue treats a response without a status as a failed download.
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Type": mimeType, "Content-Length": "\(data.count)"])!
+                                       headerFields: ["Content-Type": mimeType, "Content-Length": "\(size)"])!
         task.didReceive(response)
-        task.didReceive(data)
-        task.didFinish()
+
+        let key = ObjectIdentifier(task)
+        activeTasks.insert(key)
+        let sendable = UncheckedTask(task: task)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            defer { try? handle.close() }
+            while true {
+                let chunk = (try? handle.read(upToCount: Self.chunkSize)) ?? Data()
+                let keepGoing = DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { () -> Bool in
+                        guard let self, self.activeTasks.contains(key) else { return false }
+                        if chunk.isEmpty {
+                            self.activeTasks.remove(key)
+                            sendable.task.didFinish()
+                            return false
+                        }
+                        sendable.task.didReceive(chunk)
+                        return true
+                    }
+                }
+                if !keepGoing { return }
+            }
+        }
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        activeTasks.remove(ObjectIdentifier(task))
+    }
+}
+
+/// Carries a scheme task to the reading queue; it is only used on the main thread.
+private struct UncheckedTask: @unchecked Sendable {
+    let task: any WKURLSchemeTask
 }

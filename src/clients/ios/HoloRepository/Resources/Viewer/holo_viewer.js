@@ -3,17 +3,27 @@
 // (holo_viewer_placeholder.js), so the apps' calls work the same either way.
 //
 // App -> page:  HoloViewer.loadCase(case), HoloViewer.setVisible(ids), HoloViewer.resetView(),
-//               HoloViewer.setOpacity(group, value)
+//               HoloViewer.setOpacity(group, value),
+//               HoloViewer.loadSlices(slices), HoloViewer.setView(view), HoloViewer.setSlicePosition(value),
+//               HoloViewer.highlight(id)
 // Page -> app:  {type: "ready"}                      once, when the page can take calls
-//               {type: "tap", id}                     id is null when tapping empty space
+//               {type: "tap", id}                     id is null when tapping empty space (3D) or background (slices)
 //               {type: "loaded", id, renderer}        after each loadCase; renderer is "meshes" or "placeholder"
 //               {type: "error", message}              a case's meshes could not be shown
+//               {type: "slicesLoaded", id}            the CT (and label map) of the case are ready for 2D views
+//               {type: "slicesError", message}        they could not be shown (3D still works)
+//               {type: "slice", value}                the 2D view's slice position changed, 0...1
 //
 // case = { id, region, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh? }
 //   case.mesh:      one whole mesh, e.g. the server's coloured mesh with every organ in it, drawn in its own colours.
 //                   It isn't a structure, so it can't be hidden, faded or tapped on its own.
 //   structure.mesh: that structure's own mesh, for when meshes come one per organ: shown, hidden, faded and tapped.
 //   Mesh paths are relative to this page, e.g. "server/<name>.mz3"; the app serves them. Meshes are in RAS mm.
+//
+// slices = { ct: "server/<name>.nii", labels: "server/<name>.nii" or null, labelValues: { structureId: value } }
+//   The CT is shown in grey (window -160...240 HU) with the label map over it, each structure in its colour.
+//   Hidden structures are clear on the slices too; a highlighted structure stays bright while the rest dim.
+// view = "3d" (the meshes), "axial", "coronal" or "sagittal" (one CT slice). Meshes show only in 3D.
 (function () {
   "use strict";
 
@@ -30,6 +40,13 @@
   var structures = {}; // structure id -> { structure, mesh }
   var visible = {};
   var opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1 };
+  var caseStructures = []; // the last case's structures, with or without meshes
+  var view = "3d";
+  var highlighted = null; // structure id
+  var labelValues = {}; // structure id -> label value in the label map
+  var meshesReady = Promise.resolve();
+  var LABEL_OPACITY = 0.5, DIMMED = 0.15;
+  var AXIS = { sagittal: 0, coronal: 1, axial: 2 }; // which crosshair coordinate a 2D view steps through
 
   function post(message) {
     try { window.webkit.messageHandlers.holoViewer.postMessage(message); } catch (e) { /* not in the app */ }
@@ -60,10 +77,94 @@
     Object.keys(structures).forEach(function (id) {
       var entry = structures[id];
       var alpha = opacityFor(entry.structure);
-      entry.mesh.visible = !!visible[id] && alpha > 0.01;
+      if (highlighted && highlighted !== id) { alpha = Math.min(alpha, DIMMED); }
+      entry.mesh.visible = view === "3d" && !!visible[id] && alpha > 0.01;
       entry.mesh.opacity = alpha;
     });
+    // A case shown as one whole mesh: only in 3D (NiiVue would draw it over the slices).
+    nv.meshes.forEach(function (mesh) {
+      if (!isStructureMesh(mesh)) { mesh.visible = view === "3d"; }
+    });
     nv.drawScene(); // visibility and opacity are read when drawing; nothing is uploaded again
+  }
+
+  function isStructureMesh(mesh) {
+    return Object.keys(structures).some(function (id) { return structures[id].mesh === mesh; });
+  }
+
+  // ---- Slices (CT and label map) ---------------------------------------------------------------------------------
+
+  function removeVolumes() {
+    while (nv && nv.volumes.length > 0) { nv.removeVolume(nv.volumes[0]); }
+  }
+
+  function structureById(id) {
+    for (var i = 0; i < caseStructures.length; i++) { if (caseStructures[i].id === id) { return caseStructures[i]; } }
+    return null;
+  }
+
+  // The label map's colours: each structure in its colour, hidden ones and the background (0) clear.
+  function applyLabelColours() {
+    var vol = nv && nv.volumes[1];
+    if (!vol) { return; }
+    var ids = Object.keys(labelValues);
+    var max = 1;
+    ids.forEach(function (id) { max = Math.max(max, labelValues[id]); });
+    var n = max + 1, R = new Array(n).fill(0), G = new Array(n).fill(0), B = new Array(n).fill(0), A = new Array(n).fill(0);
+    ids.forEach(function (id) {
+      var structure = structureById(id), value = labelValues[id];
+      if (!structure) { return; }
+      var rgba = rgba255(structure.colorHex, 1);
+      R[value] = rgba[0]; G[value] = rgba[1]; B[value] = rgba[2];
+      A[value] = !visible[id] ? 0 : (highlighted && highlighted !== id ? 60 : 255);
+    });
+    vol.setColormapLabel({ R: R, G: G, B: B, A: A });
+  }
+
+  // Volumes show only on the 2D views: a CT volume rendering would hide the meshes in 3D.
+  function applyVolumeOpacity() {
+    if (!nv || nv.volumes.length === 0) { return; }
+    nv.volumes[0].opacity = view === "3d" ? 0 : 1;
+    if (nv.volumes[1]) { nv.volumes[1].opacity = view === "3d" ? 0 : LABEL_OPACITY; }
+    nv.updateGLVolume();
+  }
+
+  function applyView() {
+    if (!nv) { return; }
+    applyVolumeOpacity();
+    nv.setSliceType(view === "3d" ? nv.sliceTypeRender
+      : view === "axial" ? nv.sliceTypeAxial : view === "coronal" ? nv.sliceTypeCoronal : nv.sliceTypeSagittal);
+    if (renderer === "meshes") { applyMeshProperties(); }
+    postSlice();
+  }
+
+  function postSlice() {
+    if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
+    post({ type: "slice", value: nv.scene.crosshairPos[AXIS[view]] });
+  }
+
+  // The structure in the label map under the crosshair, or null.
+  function structureAtCrosshair() {
+    var vol = nv.volumes[1];
+    if (!vol) { return null; }
+    var vox = vol.mm2vox(nv.frac2mm(nv.scene.crosshairPos));
+    var value = Math.round(vol.getValue(vox[0], vox[1], vox[2]));
+    var found = null;
+    Object.keys(labelValues).forEach(function (id) { if (labelValues[id] === value && visible[id]) { found = id; } });
+    return found;
+  }
+
+  // Moves the 2D views to the middle of a structure's mesh.
+  function centreOn(id) {
+    var entry = structures[id];
+    if (!entry || !nv || nv.volumes.length === 0) { return; }
+    var pts = entry.mesh.pts, sum = [0, 0, 0], count = pts.length / 3;
+    if (!count) { return; }
+    for (var i = 0; i < pts.length; i += 3) { sum[0] += pts[i]; sum[1] += pts[i + 1]; sum[2] += pts[i + 2]; }
+    var frac = nv.mm2frac([sum[0] / count, sum[1] / count, sum[2] / count]);
+    nv.scene.crosshairPos = [clamp(frac[0], 0, 1), clamp(frac[1], 0, 1), clamp(frac[2], 0, 1)];
+    nv.drawScene();
+    postSlice();
   }
 
   async function loadMeshes(viewerCase, load) {
@@ -91,7 +192,7 @@
   }
 
   function clampZoom() {
-    if (!nv || renderer !== "meshes") { return; }
+    if (!nv || renderer !== "meshes" || view !== "3d") { return; }
     var zoom = nv.scene.volScaleMultiplier;
     if (zoom < MIN_ZOOM || zoom > MAX_ZOOM) {
       nv.scene.volScaleMultiplier = clamp(zoom, MIN_ZOOM, MAX_ZOOM);
@@ -189,7 +290,7 @@
   glCanvas.addEventListener("pointerup", function (e) {
     var tap = press && !press.cancelled && e.pointerId === press.id && Date.now() - press.time < TAP_TIME;
     press = null;
-    if (tap && nv && renderer === "meshes") { post({ type: "tap", id: structureAt(e.clientX, e.clientY) }); }
+    if (tap && nv && renderer === "meshes" && view === "3d") { post({ type: "tap", id: structureAt(e.clientX, e.clientY) }); }
   });
   glCanvas.addEventListener("pointercancel", function () { press = null; });
   ["wheel", "touchmove", "touchend", "mouseup"].forEach(function (name) {
@@ -207,6 +308,10 @@
       (viewerCase.visible || viewerCase.structures.map(function (s) { return s.id; }))
         .forEach(function (id) { visible[id] = true; });
       opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1 };
+      caseStructures = viewerCase.structures;
+      highlighted = null;
+      labelValues = {};
+      if (nv) { removeVolumes(); }
 
       var hasMeshes = !!viewerCase.mesh || viewerCase.structures.some(function (s) { return s.mesh; });
       if (!nv && viewerCase.mesh) {
@@ -220,10 +325,11 @@
       renderer = "meshes";
       window.HoloPlaceholder.show(false);
       glCanvas.style.display = "block";
-      loadMeshes(viewerCase, load).then(function (current) {
+      meshesReady = loadMeshes(viewerCase, load).then(function (current) {
         if (!current) { return; }
-        applyMeshProperties();
+        applyView();
         window.HoloViewer.resetView();
+        if (highlighted) { centreOn(highlighted); }
         post({ type: "loaded", id: viewerCase.id || null, renderer: "meshes" });
       }).catch(function (error) {
         if (load !== loadCount) { return; }
@@ -235,13 +341,62 @@
     setVisible: function (ids) {
       visible = {};
       (ids || []).forEach(function (id) { visible[id] = true; });
-      if (renderer === "meshes") { applyMeshProperties(); } else { window.HoloPlaceholder.setVisible(ids); }
+      if (renderer === "meshes") {
+        applyMeshProperties();
+        if (nv.volumes[1]) { applyLabelColours(); nv.updateGLVolume(); }
+      } else {
+        window.HoloPlaceholder.setVisible(ids);
+      }
     },
     resetView: function () {
       if (renderer !== "meshes") { window.HoloPlaceholder.resetView(); return; }
-      nv.scene.volScaleMultiplier = 1;
       nv.scene.pan2Dxyzmm = [0, 0, 0, 1];
+      if (view !== "3d") { nv.drawScene(); return; }
+      nv.scene.volScaleMultiplier = 1;
       nv.setRenderAzimuthElevation(DEFAULT_AZIMUTH, DEFAULT_ELEVATION);
+    },
+    loadSlices: function (slices) {
+      var load = loadCount;
+      var fail = function (error) {
+        if (load !== loadCount) { return; }
+        post({ type: "slicesError", message: "Could not show the CT: " + (error && error.message ? error.message : error) });
+      };
+      if (!nv || !slices || !slices.ct) { fail("this phone can't show it"); return; }
+      var fileName = function (path) { return String(path).split("/").pop(); };
+      meshesReady.then(function () {
+        if (load !== loadCount) { return null; }
+        removeVolumes();
+        var list = [{ url: slices.ct, name: fileName(slices.ct), colormap: "gray", cal_min: -160, cal_max: 240 }];
+        if (slices.labels) { list.push({ url: slices.labels, name: fileName(slices.labels), colormap: "gray" }); }
+        return nv.loadVolumes(list);
+      }).then(function () {
+        if (load !== loadCount || nv.volumes.length === 0) { return; }
+        // Marked as a label map, NiiVue looks each id up exactly and leaves 0 clear. Otherwise it treats the ids as
+        // brightness and the background picks up the first organ's colour (as the macOS client found).
+        if (nv.volumes[1]) { nv.volumes[1].hdr.intent_code = 1002; } // NIFTI_INTENT_LABEL
+        labelValues = slices.labelValues || {};
+        applyLabelColours();
+        nv.scene.crosshairPos = [0.5, 0.5, 0.5];
+        applyView();
+        post({ type: "slicesLoaded", id: null });
+        if (highlighted) { centreOn(highlighted); } // highlighted before the CT arrived
+      }).catch(fail);
+    },
+    setView: function (name) {
+      view = AXIS[name] === undefined ? "3d" : name;
+      applyView();
+    },
+    setSlicePosition: function (value) {
+      if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
+      nv.scene.crosshairPos[AXIS[view]] = clamp(Number(value), 0, 1);
+      nv.drawScene();
+    },
+    highlight: function (id) {
+      highlighted = id && structureById(id) ? id : null; // may come before the meshes have loaded
+      if (renderer !== "meshes") { return; }
+      applyMeshProperties();
+      if (nv.volumes[1]) { applyLabelColours(); nv.updateGLVolume(); }
+      if (highlighted) { centreOn(highlighted); }
     },
     setOpacity: function (group, value) {
       if (group === "lesions") { return; } // lesions always stay fully visible
@@ -265,6 +420,12 @@
       });
       await instance.attachTo("gl");
       instance.setSliceType(instance.sliceTypeRender);
+      // Touching a 2D view moves the crosshair there: report the slice, and name the structure under it.
+      instance.onLocationChange = function () {
+        if (view === "3d" || instance.volumes.length === 0) { return; }
+        postSlice();
+        post({ type: "tap", id: structureAtCrosshair() });
+      };
       glCanvas.addEventListener("webglcontextlost", function (e) {
         // The GPU was reset or ran out of memory: carry on with the placeholder.
         e.preventDefault();
