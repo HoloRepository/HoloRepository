@@ -69,23 +69,39 @@ CROP_ORGAN = {
 MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
 # An add-on's pieces under this volume are left out: specks (the lung model leaves ~100 per scan, 0.5-5 mL in all).
 MIN_PIECE_ML = 0.05
+# An add-on's labels back onto the CT's grid: each label resampled linearly on its own, in its box (TotalSegmentator's
+# higher_order_resampling), not nearest-neighbour, which leaves blocky edges on scans finer than the model's grid.
+SMOOTH_LABELS = False
+RESAMPLE_THREADS = 4
 FILL_MM = 10.0  # `fills`: how far the organ's voxels beyond its structures may be given to the nearest one
 
 # Add-ons of one TotalSegmentator task (the venous sinuses and the brain regions) share its model, and inside
 # `sharing_runs` (one job) its labels: the second add-on reads the first one's run instead of running the model again.
 _PREDICTORS: dict[tuple[str, str], nnUNetPredictor] = {}  # (task, torch device) → the model, loaded on first use
 _RUNS: dict[str, tuple[sitk.Image, sitk.Image]] | None = None  # task → (the CT it ran on, its labels)
+# The last label map's structure boxes (find_objects): an add-on's volume check, crop and reach each needed them, and
+# each search went over the whole scan (about 1 s on a 0.5 mm one, cream). Kept with the map, checked by identity.
+_BOXES: tuple[sitk.Image, list[tuple[slice, ...] | None]] | None = None
+
+
+def boxes_of(label_map: sitk.Image) -> list[tuple[slice, ...] | None]:
+    """`ndimage.find_objects` of the map ([Z, Y, X]; index = id - 1), found once per map."""
+    global _BOXES
+    if _BOXES is None or _BOXES[0] is not label_map:
+        _BOXES = (label_map, ndimage.find_objects(sitk.GetArrayViewFromImage(label_map)))
+    return _BOXES[1]
 
 
 @contextmanager
 def sharing_runs() -> Iterator[None]:
-    """Each task's model runs once per CT inside (the pipeline: one job's add-ons); its labels are let go after."""
-    global _RUNS
+    """Each task's model runs once per CT inside (the pipeline: one job's add-ons); its labels, and the last map's
+    boxes, are let go after."""
+    global _RUNS, _BOXES
     _RUNS = {}
     try:
         yield
     finally:
-        _RUNS = None
+        _RUNS = _BOXES = None  # the last map's boxes hold the map: let go of it with the job
 
 
 class AddOn(ABC):
@@ -211,9 +227,15 @@ class TotalSegmentatorAddOn(AddOn):
         return True
 
     def main_organ_ml(self, label_map: sitk.Image) -> float:
-        """Volume in mL of the largest main organ in the base map, with its parts (the heart's chambers)."""
-        counts = np.bincount(sitk.GetArrayViewFromImage(label_map).ravel(), minlength=max(labels.BY_ID) + 1)
-        largest = max(int(counts[list(labels.family(i))].sum()) for i in self.main_ids)
+        """Volume in mL of the largest main organ in the base map, with its parts (the heart's chambers): counted in
+        each structure's own box, not over the whole scan."""
+        array, boxes = sitk.GetArrayViewFromImage(label_map), boxes_of(label_map)
+
+        def voxels(label_id: int) -> int:
+            box = boxes[label_id - 1] if label_id <= len(boxes) else None
+            return 0 if box is None else int(np.count_nonzero(array[box] == label_id))
+
+        largest = max(sum(voxels(i) for i in labels.family(organ)) for organ in self.main_ids)
         return largest * float(np.prod(label_map.GetSpacing())) / 1000
 
     def crop_mask(self, label_map: sitk.Image, organ_ids: frozenset[int] | None = None) -> np.ndarray:
@@ -226,7 +248,7 @@ class TotalSegmentatorAddOn(AddOn):
         organ_ids = self.crop_ids if organ_ids is None else organ_ids
         array = sitk.GetArrayViewFromImage(label_map)
         mask = np.zeros(array.shape, np.uint8)
-        boxes = dict(zip(itertools.count(1), ndimage.find_objects(array), strict=False))
+        boxes = dict(zip(itertools.count(1), boxes_of(label_map), strict=False))
         for organ_id in organ_ids:
             members = [i for i in labels.family(organ_id) if boxes.get(i) is not None]
             if not members:
@@ -239,18 +261,29 @@ class TotalSegmentatorAddOn(AddOn):
             mask[box][np.isin(pieces, np.flatnonzero(sizes >= STRAY_FRACTION * sizes.max()))] = 1
         return mask
 
+    def organs_box(self, label_map: sitk.Image, organ_ids: frozenset[int]) -> tuple[slice, ...] | None:
+        """The box around these organs and their parts (`crop_mask`'s pieces lie inside it); None when none is there."""
+        boxes = boxes_of(label_map)
+        found = [boxes[i - 1] for organ in organ_ids for i in labels.family(organ) if i <= len(boxes) and boxes[i - 1]]
+        if not found:
+            return None
+        return tuple(slice(min(b[a].start for b in found), max(b[a].stop for b in found)) for a in range(3))
+
     def near_main(self, label_map: sitk.Image) -> np.ndarray:
         """[Z, Y, X] bool: within `reach_mm` of the main organs' main pieces (all False when there are none)."""
         assert self.reach_mm is not None
         mask = self.crop_mask(label_map, self.main_ids)
         near = np.zeros(mask.shape, bool)
-        if not (boxes := [b for b in ndimage.find_objects(mask) if b is not None]):
+        if (around := self.organs_box(label_map, self.main_ids)) is None:
+            return near
+        if not (boxes := [b for b in ndimage.find_objects(mask[around]) if b is not None]):  # searched in their box
             return near
         spacing = label_map.GetSpacing()[::-1]  # [Z, Y, X]
         box = tuple(
-            slice(max(0, b.start - math.ceil(self.reach_mm / d)), min(n, b.stop + math.ceil(self.reach_mm / d)))
-            for b, d, n in zip(boxes[0], spacing, mask.shape, strict=True)
-        )  # the organs plus the reach: nothing outside it is near
+            slice(max(0, a.start + b.start - math.ceil(self.reach_mm / d)),
+                  min(n, a.start + b.stop + math.ceil(self.reach_mm / d)))
+            for a, b, d, n in zip(around, boxes[0], spacing, mask.shape, strict=True)
+        )  # the organs plus the reach: nothing outside it is near  # fmt: skip
         organs = sitk.GetImageFromArray(mask[box])
         organs.SetSpacing(label_map.GetSpacing())
         # SimpleITK's distance map: multithreaded and float32 (scipy's EDT on a whole-body box takes GBs)
@@ -367,9 +400,12 @@ class TotalSegmentatorAddOn(AddOn):
         """[Z, Y, X] box around the crop organs' main pieces plus the task's margin (mm, cut at the scan's edge), as
         TotalSegmentator crops; None when there are none."""
         mask = self.crop_mask(label_map)
+        if (around := self.organs_box(label_map, self.crop_ids)) is None:
+            return None
+        inside = mask[around]  # its pieces lie in the organs' box: searched there, not over the whole scan
         box = []
         for axis, (spacing, margin) in enumerate(zip(label_map.GetSpacing()[::-1], self.margin[::-1], strict=True)):
-            hits = np.flatnonzero(mask.any(axis=tuple(a for a in range(3) if a != axis)))
+            hits = np.flatnonzero(inside.any(axis=tuple(a for a in range(3) if a != axis))) + around[axis].start
             if not len(hits):
                 return None
             pad = int(margin / spacing)
@@ -400,7 +436,10 @@ class TotalSegmentatorAddOn(AddOn):
         spacing = [float(z) for z in network_in.header.get_zooms()[::-1]]
         seg = self.predictor(device).predict_single_npy_array(data, {"spacing": spacing})
         found = nib.Nifti1Image(np.asarray(seg, np.uint8).transpose(2, 1, 0), network_in.affine)
-        if resample is not None:
+        if resample is not None and SMOOTH_LABELS:
+            found = change_spacing(found, resample, canonical.shape, order=1, dtype=np.uint8, nr_cpus=RESAMPLE_THREADS,
+                                   force_affine=canonical.affine, crop_resample=True)  # fmt: skip
+        elif resample is not None:
             found = change_spacing(found, resample, canonical.shape, order=0, dtype=np.uint8, nr_cpus=1,
                                    force_affine=canonical.affine, use_gpu=use_gpu)  # fmt: skip
         return np.asarray(undo_canonical(found, crop).dataobj, np.uint8).transpose(2, 1, 0)
