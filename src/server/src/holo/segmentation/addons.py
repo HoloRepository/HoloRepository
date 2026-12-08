@@ -109,6 +109,10 @@ class AddOn(ABC):
         back to, so it can't bring a replaced structure back."""
         return image
 
+    def second_labels(self, image: sitk.Image) -> sitk.Image:
+        """The model's second labels as this add-on leaves them usable: what the height check gives a dropped piece."""
+        return self.hand_back(image)
+
 
 class TotalSegmentatorAddOn(AddOn):
     """An add-on backed by one TotalSegmentator task, run with that task's own settings."""
@@ -275,6 +279,18 @@ class TotalSegmentatorAddOn(AddOn):
         handed = sitk.GetImageFromArray(absorbed[lut][array].astype(array.dtype, copy=False))
         handed.CopyInformation(image)
         return handed
+
+    def second_labels(self, image: sitk.Image) -> sitk.Image:
+        """Handed back, and without the organ it `fills`: the map has none of it left, so a dropped piece given it
+        would bring a plain heart back beside the chambers."""
+        handed = self.hand_back(image)
+        if self.fills is None:
+            return handed
+        array = sitk.GetArrayFromImage(handed)
+        array[array == labels.id_of(self.fills)] = 0
+        cleared = sitk.GetImageFromArray(array)
+        cleared.CopyInformation(image)
+        return cleared
 
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to

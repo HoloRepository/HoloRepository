@@ -567,6 +567,15 @@ def test_the_heart_beyond_the_chambers_goes_to_the_nearest_one(predict):
     assert not (merged == HEART).any()
 
 
+def test_second_labels_have_no_plain_heart_once_the_chambers_ran():
+    """The height check gives a dropped piece its second label: never the heart the chambers replaced."""
+    m = heart_map()
+    m[0, 0, 20] = CHAMBER["left ventricle"]
+    second = sitk.GetArrayFromImage(HeartChambersAddOn().second_labels(image(m)))
+    np.testing.assert_array_equal(second, np.where(np.isin(m, list(labels.family(HEART))), 0, m))
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(LiverAddOn().second_labels(image(m))), m)  # fills nothing
+
+
 def test_heart_add_ons_after_the_chambers_find_the_heart_in_its_parts(predict):
     """The coronary arteries run on a heart that is all chambers, and the lung veins stay off the chambers."""
     m = heart_map()
