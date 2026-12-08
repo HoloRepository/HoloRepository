@@ -125,6 +125,8 @@ class TotalSegmentatorAddOn(AddOn):
     # structures and the organ each of them is a part of: chambers inside the heart or outside every organ, never over
     # the aorta or the lungs, so no neighbour loses voxels to it.
     writes_over: ClassVar[tuple[str, ...] | None] = None
+    # With `writes_over`: its structures that write only over background and themselves, not over `writes_over`.
+    outside: ClassVar[tuple[str, ...]] = ()
     # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
     absorbs: ClassVar[dict[str, str]] = {}
     # Its structures' pieces (its own and absorbed) are kept only if they come this close (mm) to its main organs' main
@@ -166,6 +168,7 @@ class TotalSegmentatorAddOn(AddOn):
         if cls.writes_over is not None:
             shared = {0, *labels.family(*(labels.id_of(name) for name in cls.writes_over)), *cls.outputs.values()}
             cls.allowed_ids = {i: frozenset(shared | {*labels.ancestors(i)}) for i in cls.outputs.values()}
+            cls.allowed_ids |= {i: frozenset({0, i}) for i in map(labels.id_of, cls.outside)}
         if stray := set(cls.absorbs.values()) - set(cls.kept.values()):
             raise KeyError(f"{cls.name} absorbs into {sorted(stray)}, which it doesn't write")
         cls.absorbed_ids = {labels.id_of(base): labels.id_of(own) for base, own in cls.absorbs.items()}
@@ -258,13 +261,16 @@ class TotalSegmentatorAddOn(AddOn):
         return self.merge(label_map, self.predict(ct, label_map))
 
     def hand_back(self, image: sitk.Image) -> sitk.Image:
-        array = sitk.GetArrayFromImage(image)  # a copy
+        array = sitk.GetArrayViewFromImage(image)
+        lut = np.arange(max(int(array.max()), max(labels.BY_ID)) + 1, dtype=np.uint16)
         for shared_id in self.outputs.values():
             if (parent := labels.BY_ID[shared_id].parent) is not None:
-                array[array == shared_id] = parent
+                lut[shared_id] = parent
+        absorbed = np.arange(len(lut), dtype=np.uint16)
         for base_id, own_id in self.absorbed_ids.items():
-            array[array == base_id] = own_id
-        handed = sitk.GetImageFromArray(array)
+            absorbed[base_id] = own_id
+        # one pass over the scan (a pass per structure took seconds on a fine head-and-neck CT)
+        handed = sitk.GetImageFromArray(absorbed[lut][array].astype(array.dtype, copy=False))
         handed.CopyInformation(image)
         return handed
 
@@ -276,7 +282,9 @@ class TotalSegmentatorAddOn(AddOn):
         `writes_over`, only over those, background and its own structures' organs."""
         merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
-        free = ~np.isin(merged, list(self.protected_ids)) if self.protected_ids else np.True_
+        # Each structure is checked inside its own box only: its pieces can't leave it, and checking the whole scan
+        # per structure made a 19-structure add-on's merge take a minute on a fine head-and-neck CT.
+        boxes = ndimage.find_objects(found)
         min_voxels = MIN_PIECE_ML * 1000 / float(np.prod(label_map.GetSpacing()))
         near = None if self.reach_mm is None else self.near_main(label_map)
         if near is not None:  # absorbed base pieces far from the organ go: the base model's false positives
@@ -284,11 +292,16 @@ class TotalSegmentatorAddOn(AddOn):
                 absorbed = merged == own_id
                 merged[absorbed & ~touching(absorbed, near)] = 0
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
+            if value > len(boxes) or (box := boxes[value - 1]) is None:
+                continue
+            region = merged[box]  # a view: written through
+            mask = found[box] == value
             if self.writes_over is not None:  # as it stands: a lens goes inside the eye just written
-                free = np.isin(merged, list(self.allowed_ids[shared_id]))
-            mask = (found == value) & free
+                mask &= np.isin(region, list(self.allowed_ids[shared_id]))
+            elif self.protected_ids:
+                mask &= ~np.isin(region, list(self.protected_ids))
             mask = without_specks(mask, min_voxels) if self.drops_specks else mask
-            merged[mask if near is None else touching(mask, near)] = shared_id
+            region[mask if near is None else touching(mask, near[box])] = shared_id
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
@@ -525,7 +538,10 @@ class HeartChambersAddOn(TotalSegmentatorAddOn):
         "heart_ventricle_right": "right ventricle",
         "pulmonary_artery": "pulmonary artery",
     }  # not its aorta: the base model's scores 0.954
-    writes_over = ("heart",)  # the pulmonary artery too: the base heart takes in its root
+    writes_over = ("heart",)
+    # The base heart takes in the pulmonary trunk, as TotalSegmentator's reference outlines it: written over the heart,
+    # the trunk cost the heart 0.03 Dice (up to 0.07) on TotalSegmentator's scans
+    outside = ("pulmonary artery",)
     absorbs: ClassVar = {"left atrial appendage": "left atrium"}
     reach_mm = 10.0  # the pulmonary artery leaves the heart; pieces away from it are false positives
 
@@ -571,7 +587,9 @@ class LarynxAddOn(TotalSegmentatorAddOn):
 class AirwayWallAddOn(TotalSegmentatorAddOn):
     name, task, main = "airway_wall", "lung_vessels", LUNGS  # the lung vessels add-on's model
     kept: ClassVar = {"lung_airways_wall": "airway wall"}
-    writes_over = ("airway", "trachea")
+    # Only the bronchi's: the base trachea is its lumen and wall, as TotalSegmentator's reference outlines it (written
+    # over, the trachea lost 0.05 Dice on all 43 TotalSegmentator scans that have it)
+    writes_over = ("airway",)
     reach_mm = 15.0
 
 

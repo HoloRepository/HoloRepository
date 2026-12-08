@@ -20,6 +20,7 @@ from holo.segmentation.addons import (
     ADDONS,
     CIRCULATORY,
     AbdominalArteriesAddOn,
+    AirwayWallAddOn,
     BrainRegionsAddOn,
     CoronaryArteriesAddOn,
     HeadGlandsAddOn,
@@ -542,12 +543,14 @@ def test_heart_chambers_write_only_over_the_heart_and_empty_space(predict):
     predict.output[0:4, 0:20, 20:30] = 2  # left atrium, inside the heart: written
     predict.output[0:4, 0:20, 30:40] = 3  # left ventricle
     predict.output[5, 5, 25] = 3  # over the lung: stays lung
-    predict.output[2, 12:18, 18:22] = 7  # pulmonary artery: over the heart, not over the liver beside it
+    predict.output[2, 12:18, 18:22] = 7  # pulmonary artery: over empty space, not over the heart or the liver
+    m[2, 12:18, 21] = 0
     merged = sitk.GetArrayFromImage(ready(HeartChambersAddOn).run(image(m), image(m)))
     assert (merged[0:4, 0:12, 22:30] == CHAMBER["left atrium"]).all()
     assert merged[0, 0, 20] == CHAMBER["left atrium"]  # the atrial appendage joins the atrium
     assert merged[5, 5, 25] == labels.id_of("right lung lower lobe")
     assert merged[2, 12, 18] == ID["liver"] and merged[2, 12, 21] == CHAMBER["pulmonary artery"]
+    assert merged[2, 12, 20] == HEART
 
 
 def test_heart_add_ons_after_the_chambers_find_the_heart_in_its_parts(predict):
@@ -574,6 +577,18 @@ def test_a_part_goes_inside_its_organ_written_just_before(predict):
     merged = sitk.GetArrayFromImage(ready(HeadGlandsAddOn).run(image(m), image(m)))
     assert (merged[13, 1:3, 26:28] == lens).all() and merged[12, 0, 25] == eye
     assert (merged[12:14, 2:5, 30:34] == ID["spleen"]).all()
+
+
+def test_the_airway_wall_writes_over_the_bronchi_not_the_trachea(predict):
+    """The base trachea is its lumen and wall, as TotalSegmentator's reference outlines it; the bronchi aren't."""
+    trachea, airway = labels.id_of("trachea"), labels.id_of("airway")
+    m = heart_map()
+    m[4:10, 0:4, 20:24] = trachea  # at the lung lobe's edge
+    m[4:10, 4:8, 20:24] = airway
+    predict.output[4:10, 0:8, 20:24] = 2  # the wall over both
+    merged = sitk.GetArrayFromImage(ready(AirwayWallAddOn).run(image(m), image(m)))
+    assert (merged[4:10, 0:4, 20:24] == trachea).all()
+    assert (merged[4:10, 4:8, 20:24] == labels.id_of("airway wall")).all()
 
 
 def test_add_ons_of_one_model_share_its_run_in_a_job(predict):
