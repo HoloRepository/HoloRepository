@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import uk.ac.ucl.holorepository.core.api.ServerAddress
 import uk.ac.ucl.holorepository.core.model.AppRole
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
@@ -25,7 +26,15 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { prefs -> if (role == null) prefs.remove(ROLE) else prefs[ROLE] = role.name }
     }
 
+    /** The HoloRepository server address as saved (checked when it was saved), or the emulator default. */
+    val serverAddress: Flow<String> = dataStore.data.map { prefs -> prefs[SERVER_ADDRESS] ?: ServerAddress.DEFAULT }
+
+    suspend fun setServerAddress(address: ServerAddress) {
+        dataStore.edit { prefs -> prefs[SERVER_ADDRESS] = address.text }
+    }
+
     private companion object {
         val ROLE = stringPreferencesKey("appRole")
+        val SERVER_ADDRESS = stringPreferencesKey("holoServerAddress")
     }
 }
