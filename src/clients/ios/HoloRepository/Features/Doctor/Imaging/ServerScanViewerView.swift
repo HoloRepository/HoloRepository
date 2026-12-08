@@ -15,8 +15,28 @@ import SwiftUI
 /// 2D: the first time a slice view is chosen, downloads the CT (it can be hundreds of MB, so not before) with its
 /// progress, then shows it with the label map coloured over it and a slider to move through the slices.
 /// Measure: on a slice, drag a line to measure a distance in mm (drawn by NiiVue on that slice).
+/// Pin: on a slice, adds a numbered pin with a short note at the crosshair. Pins and measurements are saved on this
+/// phone only (`ScanAnnotationsStore`) and come back when the scan is opened again.
 struct ServerScanViewerView: View {
     let record: APIRecord
+
+    init(record: APIRecord) {
+        self.record = record
+        _annotations = State(initialValue: ScanAnnotationsStore(recordID: record.id))
+    }
+
+    /// The pin sheet: a new pin at the crosshair, or an existing one.
+    private enum PinEditor: Identifiable {
+        case new(mm: [Double], view: ViewerView, structureID: String?)
+        case edit(ScanPin)
+
+        var id: String {
+            switch self {
+            case .new: "new"
+            case .edit(let pin): pin.id.uuidString
+            }
+        }
+    }
 
     private enum Phase: Equatable {
         case downloading
@@ -44,8 +64,13 @@ struct ServerScanViewerView: View {
     @State private var isShowingStructures = false
     @State private var isShowingQR = false
     @State private var isMeasuring = false
-    /// This visit's measurements, drawn on the slices they were made on.
-    @State private var measurements: [ViewerMeasurement] = []
+    /// The last distance measured on this visit, shown while measuring.
+    @State private var lastMeasured: ViewerMeasurement?
+    @State private var annotations: ScanAnnotationsStore
+    @State private var pinEditor: PinEditor?
+    @State private var isShowingAnnotations = false
+    /// A point to show once the CT is loaded (from the pins and measurements list), with its exact slice if known.
+    @State private var pendingGoTo: (mm: [Double], slicePosition: Double?)?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -81,24 +106,36 @@ struct ServerScanViewerView: View {
                     isShowingStructures = true
                 } label: {
                     Label("Structures", systemImage: "list.bullet")
-                        .labelStyle(.titleAndIcon)
                 }
                 .disabled(viewerModel == nil || !isShowingModel)
                 Spacer()
                 Toggle(isOn: $isMeasuring) {
                     Label("Measure", systemImage: "ruler")
-                        .labelStyle(.titleAndIcon)
                 }
                 .toggleStyle(.button)
                 .disabled(!canAnnotate)
                 .accessibilityHint(isMeasuring ? "Measuring: drag across the slice. Double-tap to stop."
-                                               : "Drag across a slice to measure a distance in millimetres.")
+                                               : "On a slice, drag to measure a distance in millimetres.")
+                Spacer()
+                Button {
+                    addPin()
+                } label: {
+                    Label("Add pin", systemImage: "mappin.and.ellipse")
+                }
+                .disabled(!canAnnotate || bridge.crosshairMM == nil)
+                .accessibilityHint("Adds a pin with a note where the crosshair is. Tap the slice to move the crosshair.")
+                Spacer()
+                Button {
+                    isShowingAnnotations = true
+                } label: {
+                    Label("Pins and measurements", systemImage: "list.number")
+                }
+                .disabled(!isShowingModel)
                 Spacer()
                 Button {
                     bridge.resetView()
                 } label: {
                     Label("Reset view", systemImage: "arrow.counterclockwise")
-                        .labelStyle(.titleAndIcon)
                 }
                 .disabled(!isShowingModel)
             }
@@ -115,6 +152,22 @@ struct ServerScanViewerView: View {
         .sheet(isPresented: $isShowingQR) {
             ShowQRSheet(record: record)
         }
+        .sheet(item: $pinEditor) { editor in
+            pinSheet(editor)
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $isShowingAnnotations) {
+            AnnotationsSheet(store: annotations, structureName: structureName(for:),
+                             showPin: { show($0) },
+                             editPin: { pin in
+                                 isShowingAnnotations = false
+                                 pinEditor = .edit(pin)
+                             },
+                             showMeasurement: { show($0) })
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+                .presentationBackground(Theme.card)
+        }
         .onChange(of: selectedName) { _, name in
             if let name {
                 AccessibilityNotification.Announcement(name).post()
@@ -129,15 +182,29 @@ struct ServerScanViewerView: View {
             bridge.setTool(measuring ? .measure : .none)
         }
         .onChange(of: bridge.slicesLoaded) { _, loaded in
-            if loaded { bridge.setMeasurements(measurements) }
+            if loaded {
+                bridge.setMeasurements(annotations.measurements.map(\.line))
+                applyPendingGoTo()
+            }
             #if DEBUG
             if loaded { runDemoMeasure() }
+            if loaded { Task { await addDemoPin() } }
             #endif
+        }
+        .onChange(of: annotations.pins) { _, _ in
+            bridge.setPins(viewerPins)
+        }
+        .onChange(of: annotations.measurements) { _, measurements in
+            if bridge.slicesLoaded { bridge.setMeasurements(measurements.map(\.line)) }
         }
         .onAppear {
             bridge.onMeasured = { measurement in
-                measurements.append(measurement)
+                lastMeasured = measurement
+                annotations.addMeasurement(measurement, view: view)
                 AccessibilityNotification.Announcement("Measured \(measurement.distance.formatted()) millimetres").post()
+            }
+            bridge.onPinTapped = { id in
+                if let pin = annotations.pin(id: id) { pinEditor = .edit(pin) }
             }
         }
         .task { await load() }
@@ -227,7 +294,7 @@ struct ServerScanViewerView: View {
     }
 
     private var measuringCapsule: some View {
-        let text = measurements.last.map { "Last: \($0.distance.formatted(.number.precision(.fractionLength(1)))) mm · drag to measure again" }
+        let text = lastMeasured.map { "Last: \($0.distance.formatted(.number.precision(.fractionLength(1)))) mm · drag to measure again" }
             ?? "Drag across the slice to measure"
         return Text(text)
             .font(.subheadline.weight(.semibold))
@@ -361,16 +428,20 @@ struct ServerScanViewerView: View {
             phase = .wholeModel
             bridge.loadServerMesh(caseID: record.id, meshName: meshName)
         }
+        // Pins saved on this phone for this scan (the page clears them when a case loads).
+        bridge.setPins(viewerPins)
         // A new case starts in the page's current view; reload the CT if a slice view is showing.
         bridge.setView(view)
         if view.isSlice { sliceRequest += 1 }
 
         #if DEBUG
         // Debug builds: -demoView axial|coronal|sagittal starts in that view; -demoHighlight <label name>
-        // highlights that structure.
+        // highlights that structure. -demoMeasure and -demoPin are further down.
         if let demo = UserDefaults.standard.string(forKey: "demoView").flatMap(ViewerView.init(rawValue:)) {
             view = demo
         }
+        // -demoAnnotations YES opens the pins and measurements list.
+        if UserDefaults.standard.bool(forKey: "demoAnnotations") { isShowingAnnotations = true }
         if let id = UserDefaults.standard.string(forKey: "demoHighlight"),
            let structure = viewerModel?.studyModel.structures.first(where: { $0.id == id }) {
             viewerModel?.highlight(structure)
@@ -379,6 +450,15 @@ struct ServerScanViewerView: View {
     }
 
     #if DEBUG
+    /// Debug builds: -demoPin <note> adds a pin with that note at the crosshair once the CT shows (after a
+    /// -demoHighlight has moved it), as the Pin button and its sheet would.
+    private func addDemoPin() async {
+        guard let note = UserDefaults.standard.string(forKey: "demoPin") else { return }
+        try? await Task.sleep(for: .seconds(2))
+        guard view.isSlice, let mm = bridge.crosshairMM else { return }
+        annotations.addPin(at: mm, view: view, note: note, structureID: bridge.crosshairStructureID)
+    }
+
     /// Debug builds: -demoMeasure YES turns Measure on once the CT shows and drags a line across the slice, as a
     /// finger would (the Simulator can't drag from the command line).
     private func runDemoMeasure() {
@@ -399,6 +479,63 @@ struct ServerScanViewerView: View {
         """)
     }
     #endif
+
+    // MARK: Pins and measurements
+
+    private var viewerPins: [ViewerPin] {
+        annotations.pins.map { ViewerPin(id: $0.id.uuidString, number: $0.number, mm: $0.mm) }
+    }
+
+    private func structureName(for id: String) -> String? {
+        viewerModel?.studyModel.structures.first { $0.id == id }?.name ?? ServerLabelCatalogue.displayName(for: id)
+    }
+
+    private func addPin() {
+        guard view.isSlice, let mm = bridge.crosshairMM else { return }
+        isMeasuring = false
+        pinEditor = .new(mm: mm, view: view, structureID: bridge.crosshairStructureID)
+    }
+
+    @ViewBuilder
+    private func pinSheet(_ editor: PinEditor) -> some View {
+        switch editor {
+        case .new(let mm, let pinView, let structureID):
+            PinNoteSheet(mode: .new(structureName: structureID.flatMap(structureName(for:)))) { note in
+                let pin = annotations.addPin(at: mm, view: pinView, note: note, structureID: structureID)
+                AccessibilityNotification.Announcement("Pin \(pin.number) added").post()
+            }
+        case .edit(let pin):
+            PinNoteSheet(mode: .edit(pin, structureName: pin.structureID.flatMap(structureName(for:))),
+                         onSave: { annotations.updateNote(of: pin, to: $0) },
+                         onDelete: { annotations.remove(pin) })
+        }
+    }
+
+    /// Shows a pin: on the slice it was placed on if the 3D view is showing, else on the current view's slice.
+    private func show(_ pin: ScanPin) {
+        if !view.isSlice, let pinView = ViewerView(rawValue: pin.view), pinView.isSlice { view = pinView }
+        goTo(pin.mm, slicePosition: nil)
+    }
+
+    /// Shows a measurement on the view and slice it was made on (NiiVue draws it only there).
+    private func show(_ measurement: ScanMeasurement) {
+        if let measuredView = ViewerView(rawValue: measurement.view), measuredView.isSlice { view = measuredView }
+        let start = measurement.line.startMM, end = measurement.line.endMM
+        let middle = (0..<3).map { (start[$0] + end[$0]) / 2 }
+        goTo(middle, slicePosition: measurement.line.slicePosition)
+    }
+
+    private func goTo(_ mm: [Double], slicePosition: Double?) {
+        pendingGoTo = (mm, slicePosition)
+        if bridge.slicesLoaded { applyPendingGoTo() }
+    }
+
+    private func applyPendingGoTo() {
+        guard let target = pendingGoTo else { return }
+        pendingGoTo = nil
+        bridge.goTo(target.mm)
+        if let position = target.slicePosition { bridge.setSlicePosition(position) }
+    }
 
     private func restartSlices() {
         sliceState = .notStarted

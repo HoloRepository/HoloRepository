@@ -4,15 +4,18 @@
 // App -> page:  HoloViewer.loadCase(case), HoloViewer.setVisible(ids), HoloViewer.resetView(),
 //               HoloViewer.setOpacity(group, value),
 //               HoloViewer.loadSlices(slices), HoloViewer.setView(view), HoloViewer.setSlicePosition(value),
-//               HoloViewer.highlight(id), HoloViewer.setTool(tool), HoloViewer.setMeasurements(list)
+//               HoloViewer.highlight(id), HoloViewer.setTool(tool), HoloViewer.setMeasurements(list),
+//               HoloViewer.setPins(pins), HoloViewer.goTo(mm)
 // Page -> app:  {type: "ready"}                      once, when the page can take calls
 //               {type: "tap", id}                     id is null when tapping empty space (3D) or background (slices)
 //               {type: "loaded", id}                  after each loadCase that could be shown
 //               {type: "error", message}              a case's meshes could not be shown
 //               {type: "slicesLoaded", id}            the CT (and label map) of the case are ready for 2D views
 //               {type: "slicesError", message}        they could not be shown (3D still works)
-//               {type: "slice", value, mm}            the 2D view's slice position changed, 0...1; mm: the crosshair
+//               {type: "slice", value, mm, structure} the 2D view's slice position changed, 0...1; mm: the crosshair,
+//                                                     structure: the structure under it (label map), or null
 //               {type: "measured", measurement}       a distance was measured on a slice (see setMeasurements)
+//               {type: "pinTapped", id}               a pin's marker was tapped
 //
 // case = { id, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh? }
 //   case.mesh:      one whole mesh, e.g. the server's coloured mesh with every organ in it, drawn in its own colours.
@@ -27,6 +30,7 @@
 // tool = "measure" (one finger draws a line on the slice and measures it) or "none" (one finger moves the crosshair).
 // measurement = { startMM: [x, y, z], endMM, distance (mm), sliceType, slicePosition, sliceIndex }, as NiiVue keeps
 //   its own measurements, so NiiVue draws each one, with its length, on the slice it was made on.
+// pin = { id, number, mm: [x, y, z] }: a numbered marker, shown in 3D and on slices within a voxel of it.
 (function () {
   "use strict";
 
@@ -54,6 +58,10 @@
   var measurements = []; // shown once the CT is loaded (NiiVue needs it to place them)
   var MIN_MEASURE_MM = 1; // shorter drags are taken as slips, not measurements
   var measureLayer = document.getElementById("measure");
+  var pinLayer = document.getElementById("pins");
+  var pins = [];
+  var pinElements = {}; // pin id -> its marker
+  var pinsQueued = false;
 
   function post(message) {
     try { window.webkit.messageHandlers.holoViewer.postMessage(message); } catch (e) { /* not in the app */ }
@@ -139,7 +147,8 @@
 
   function postSlice() {
     if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
-    post({ type: "slice", value: nv.scene.crosshairPos[AXIS[view]], mm: Array.from(nv.frac2mm(nv.scene.crosshairPos)) });
+    post({ type: "slice", value: nv.scene.crosshairPos[AXIS[view]], mm: Array.from(nv.frac2mm(nv.scene.crosshairPos)).slice(0, 3),
+           structure: structureAtCrosshair() });
   }
 
   // The structure in the label map under the crosshair, or null.
@@ -228,7 +237,7 @@
   function mmAt(point) {
     var dpr = nv.uiData.dpr || 1;
     var frac = nv.canvasPos2frac([point[0] * dpr, point[1] * dpr]);
-    return frac && frac[0] >= 0 ? Array.from(nv.frac2mm(frac)) : null;
+    return frac && frac[0] >= 0 ? Array.from(nv.frac2mm(frac)).slice(0, 3) : null;
   }
 
   function lengthMM(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
@@ -297,6 +306,62 @@
     post({ type: "measured", measurement: measurement });
   });
   measureLayer.addEventListener("pointercancel", function () { measureDrag = null; clearMeasureLayer(); });
+
+  // ---- Pins -----------------------------------------------------------------------------------------------------
+  // Numbered markers over the canvas, placed again after every NiiVue draw (turning, zooming, changing slice).
+
+  // Where a pin goes on screen (CSS pixels), or null if it isn't on the view showing.
+  function pinPosition(pin) {
+    if (!nv || renderer !== "meshes") { return null; }
+    var rect = glCanvas.getBoundingClientRect();
+    if (view === "3d") {
+      var m = nv.calculateMvpMatrix(null, [0, 0, glCanvas.width, glCanvas.height],
+        nv.scene.renderAzimuth, nv.scene.renderElevation)[0];
+      var p = pin.mm, clip = [0, 1, 2, 3].map(function (r) { return m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]; });
+      if (clip[3] <= 0) { return null; }
+      return [(clip[0] / clip[3] + 1) / 2 * rect.width, (1 - clip[1] / clip[3]) / 2 * rect.height];
+    }
+    if (nv.volumes.length === 0) { return null; }
+    var frac = Array.from(nv.mm2frac(pin.mm)), axis = AXIS[view];
+    var dims = nv.volumes[0].dimsRAS || [3, 1, 1, 1];
+    if (Math.abs(frac[axis] - nv.scene.crosshairPos[axis]) * (dims[axis + 1] || 1) > 1) { return null; } // > 1 voxel off
+    frac[axis] = nv.scene.crosshairPos[axis];
+    var at = nv.frac2canvasPos(frac);
+    if (!at) { return null; }
+    var dpr = nv.uiData.dpr || 1;
+    return [at[0] / dpr, at[1] / dpr];
+  }
+
+  function layoutPins() {
+    pinsQueued = false;
+    var keep = {};
+    pins.forEach(function (pin) {
+      keep[pin.id] = true;
+      var element = pinElements[pin.id];
+      if (!element) {
+        element = document.createElement("button");
+        element.className = "pin";
+        element.addEventListener("click", function () { post({ type: "pinTapped", id: pin.id }); });
+        pinLayer.appendChild(element);
+        pinElements[pin.id] = element;
+      }
+      if (!element.firstChild) { element.appendChild(document.createElement("span")); }
+      element.firstChild.textContent = String(pin.number);
+      element.setAttribute("aria-label", "Pin " + pin.number);
+      var at = pinPosition(pin);
+      element.style.display = at ? "block" : "none";
+      if (at) { element.style.transform = "translate(" + (at[0] - 22) + "px," + (at[1] - 22) + "px)"; }
+    });
+    Object.keys(pinElements).forEach(function (id) {
+      if (!keep[id]) { pinElements[id].remove(); delete pinElements[id]; }
+    });
+  }
+
+  function schedulePins() {
+    if (pinsQueued) { return; }
+    pinsQueued = true;
+    requestAnimationFrame(layoutPins);
+  }
 
   // ---- Tapping a structure ---------------------------------------------------------------------------------------
 
@@ -410,6 +475,8 @@
       highlighted = null;
       labelValues = {};
       measurements = [];
+      pins = [];
+      schedulePins();
       if (nv) { removeVolumes(); applyMeasurements(); }
       applyTool();
 
@@ -481,6 +548,7 @@
     setView: function (name) {
       view = AXIS[name] === undefined ? "3d" : name;
       applyView();
+      schedulePins();
       applyTool();
       postSlice();
     },
@@ -493,6 +561,17 @@
     setTool: function (name) {
       tool = name === "measure" ? "measure" : "none";
       applyTool();
+    },
+    setPins: function (list) {
+      pins = (list || []).filter(function (pin) { return pin && pin.id && pin.mm && pin.mm.length >= 3; });
+      schedulePins();
+    },
+    goTo: function (mm) {
+      if (!nv || nv.volumes.length === 0 || !mm) { return; }
+      var frac = nv.mm2frac(mm);
+      nv.scene.crosshairPos = [clamp(frac[0], 0, 1), clamp(frac[1], 0, 1), clamp(frac[2], 0, 1)];
+      nv.drawScene();
+      postSlice();
     },
     setMeasurements: function (list) {
       measurements = (list || []).filter(function (m) { return m && m.startMM && m.endMM; });
@@ -531,6 +610,9 @@
         measureTextColor: [1, 1, 1, 1]
       });
       await instance.attachTo("gl");
+      // Pins follow everything NiiVue draws: wrap its draw to place them again afterwards.
+      var draw = instance.drawScene;
+      instance.drawScene = function () { var result = draw.apply(instance, arguments); schedulePins(); return result; };
       instance.setSliceType(instance.sliceTypeRender);
       // Touching a 2D view moves the crosshair there: report the slice, and name the structure under it.
       instance.onLocationChange = function () {

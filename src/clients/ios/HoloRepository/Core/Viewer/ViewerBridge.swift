@@ -13,11 +13,11 @@ import WebKit
 ///
 /// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`,
 /// `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`, `setTool(tool)`,
-/// `setMeasurements(list)`.
+/// `setMeasurements(list)`, `setPins(pins)`, `goTo(mm)`.
 /// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space),
 /// `{type: "loaded", id}`, `{type: "error", message}` (e.g. no mesh, or no WebGL 2),
-/// `{type: "slicesLoaded"}`, `{type: "slicesError", message}`, `{type: "slice", value, mm}` and
-/// `{type: "measured", measurement}`.
+/// `{type: "slicesLoaded"}`, `{type: "slicesError", message}`, `{type: "slice", value, mm, structure}`,
+/// `{type: "measured", measurement}` and `{type: "pinTapped", id}`.
 /// Calls made before the page reports "ready" are queued and sent in order once it does.
 @Observable
 final class ViewerBridge {
@@ -39,9 +39,13 @@ final class ViewerBridge {
     private(set) var slicePosition = 0.5
     /// Where the 2D views' crosshair is, in the scan's millimetres (RAS), once the CT is loaded.
     private(set) var crosshairMM: [Double]?
+    /// The structure under the crosshair in the label map, if any.
+    private(set) var crosshairStructureID: String?
 
     /// Called when a distance is measured on a slice.
     @ObservationIgnored var onMeasured: ((ViewerMeasurement) -> Void)?
+    /// Called with a pin's id when its marker is tapped.
+    @ObservationIgnored var onPinTapped: ((String) -> Void)?
 
     @ObservationIgnored private weak var webView: WKWebView?
     @ObservationIgnored private var pendingScripts: [String] = []
@@ -78,6 +82,7 @@ final class ViewerBridge {
         slicesError = nil
         slicePosition = 0.5
         crosshairMM = nil
+        crosshairStructureID = nil
     }
 
     /// Loads the CT (and label map) for the 2D views, after the case's meshes. Names are in `ServerFileCache`.
@@ -115,6 +120,16 @@ final class ViewerBridge {
     /// The measurements to draw, each on the slice it was made on (replaces any shown).
     func setMeasurements(_ measurements: [ViewerMeasurement]) {
         send("HoloViewer.setMeasurements(\(json(measurements)))")
+    }
+
+    /// Numbered markers, shown in 3D and on the slices that pass through them (replaces any shown).
+    func setPins(_ pins: [ViewerPin]) {
+        send("HoloViewer.setPins(\(json(pins)))")
+    }
+
+    /// Moves the 2D views' crosshair to a point (scan millimetres), showing the slices through it.
+    func goTo(_ mm: [Double]) {
+        send("HoloViewer.goTo(\(json(mm)))")
     }
 
     func setVisible(_ ids: [String]) {
@@ -165,6 +180,9 @@ final class ViewerBridge {
         case "slice":
             if let value = message["value"] as? Double { slicePosition = value }
             if let mm = message["mm"] as? [Double], mm.count == 3 { crosshairMM = mm }
+            crosshairStructureID = message["structure"] as? String
+        case "pinTapped":
+            if let id = message["id"] as? String { onPinTapped?(id) }
         case "measured":
             if let object = message["measurement"],
                let data = try? JSONSerialization.data(withJSONObject: object),
@@ -243,6 +261,13 @@ struct ViewerMeasurement: Codable, Hashable, Sendable {
     let sliceType: Int
     let slicePosition: Double
     let sliceIndex: Int
+}
+
+/// A pin as the page draws it: a numbered marker at a point in the scan's millimetres.
+struct ViewerPin: Encodable, Sendable {
+    let id: String
+    let number: Int
+    let mm: [Double]
 }
 
 /// The object passed to `HoloViewer.loadSlices`.
