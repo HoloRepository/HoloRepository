@@ -144,7 +144,7 @@ private struct ResultViewSection: View {
                     .help("How see-through the 3D model is")
             }
             if job.labelsFile != nil {
-                OpacitySlider(title: "Organ colours", value: Binding(get: { viewer.labelOpacity }, set: { viewer.setLabelOpacity($0) }))
+                OpacitySlider(title: "Slice colours", value: Binding(get: { viewer.labelOpacity }, set: { viewer.setLabelOpacity($0) }))
                     .help("How strongly the organs are coloured in on the slices")
             }
         } header: {

@@ -32,7 +32,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 ## How to use it
 
 - **Open a scan:** click **Open…** or drag files onto the window. If a folder has several scans, pick one from the list.
-- **Change the layout:** use the buttons above the scan (Axial, Coronal, Sagittal, All views, 3D).
+- **Change the layout:** use the buttons above the scan (Axial, Coronal, Sagittal, 3D, All views), or ⌘1 to ⌘5.
 - **Choose what the mouse does:** Point, Contrast, Pan or Measure. Right-drag always changes contrast.
 - **Zoom:** pinch on the trackpad, or scroll with the Pan tool. **Reset** goes back to the normal view.
 - **Use the right-hand panel:** it shows scan details and the 3D options.
@@ -53,7 +53,7 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
 4. The job appears under **Server jobs** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
 5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Click an organ on a slice to see its name in the status bar.
 
-The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. You can also change how see-through the model and the organ colours are.
+The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. Under **View**, **Model opacity** sets how see-through the 3D model is, and **Slice colours** how strongly the organs are coloured in on the slices.
 
 Right-click a job in the sidebar for more:
 

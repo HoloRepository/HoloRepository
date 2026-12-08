@@ -11,6 +11,10 @@ private let viewerLog = Logger(subsystem: "uk.ac.ucl.holorepository2027", catego
 enum SliceLayout: Int, CaseIterable, Identifiable {
     case axial = 0, coronal, sagittal, multiplanar, render
 
+    /// The order on screen and in the View menu: the single views first, then all of them together.
+    /// (The raw values can't be reordered: they are NiiVue's.)
+    static let allCases: [SliceLayout] = [.axial, .coronal, .sagittal, .render, .multiplanar]
+
     var id: Int { rawValue }
 
     var title: String {
@@ -43,7 +47,8 @@ enum SliceLayout: Int, CaseIterable, Identifiable {
         }
     }
 
-    var shortcut: KeyEquivalent { KeyEquivalent(Character(String(rawValue + 1))) }
+    /// ⌘1 to ⌘5, in the order on screen.
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
 }
 
 /// What a left-drag does in the viewer. Raw values are NiiVue `DRAG_MODE` names.
