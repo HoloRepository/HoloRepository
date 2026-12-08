@@ -618,6 +618,9 @@ ADDONS: dict[str, type[AddOn]] = {
     "brain_regions": BrainRegionsAddOn,
     "head_glands": HeadGlandsAddOn,
 }
-# The viewer's two lists: "All vessels" and "All structures" tick these.
-VESSELS = ("liver", "lung_vessels", "neck_vessels", "coronary_arteries", "abdominal_arteries", "venous_sinuses")
-STRUCTURES = ("heart_chambers", "brain_regions", "larynx", "airway_wall", "head_glands")
+# The viewer's two lists, each ticked whole by its box: the heart and vessels, and other structures.
+CIRCULATORY = (
+    "heart_chambers", "coronary_arteries", "lung_vessels", "neck_vessels", "abdominal_arteries", "liver",
+    "venous_sinuses",
+)  # fmt: skip
+STRUCTURES = ("brain_regions", "larynx", "airway_wall", "head_glands")

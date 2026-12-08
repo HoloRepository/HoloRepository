@@ -18,7 +18,7 @@ from holo.processing.texturing import Tissue, tissue_of
 from holo.segmentation import addons, labels
 from holo.segmentation.addons import (
     ADDONS,
-    VESSELS,
+    CIRCULATORY,
     AbdominalArteriesAddOn,
     BrainRegionsAddOn,
     CoronaryArteriesAddOn,
@@ -364,10 +364,10 @@ def test_free_addons_never_touch_the_licence(weights, monkeypatch, tmp_path):
     assert LiverAddOn().prepare(CPU) and not (tmp_path / "totalseg" / "config.json").exists()
 
 
-def test_vessel_addons_write_only_vessels():
-    for name in VESSELS:
+def test_circulatory_addons_write_only_the_heart_and_vessels():
+    for name in CIRCULATORY:
         written = {labels.name_of(i) for i in ADDONS[name].outputs.values()}
-        assert written and all(tissue_of(n) in (Tissue.artery, Tissue.vein) for n in written), name
+        assert written and all(tissue_of(n) in (Tissue.artery, Tissue.vein, Tissue.heart) for n in written), name
     assert LungVesselsAddOn.outputs == {3: labels.id_of("lung arteries"), 4: labels.id_of("lung veins")}  # no airways
 
 

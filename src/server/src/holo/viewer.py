@@ -168,28 +168,28 @@ VIEWER_HTML = """<!doctype html>
       <input id="file" type="file" accept=".nii,.nii.gz,.gz,.zip" required>
       <label><input type="checkbox" name="addons" value="kidney"> Kidney cysts add-on</label>
       <!-- Dropdowns: the box ticks every add-on in the list; the rest of the line opens the list to pick some. -->
-      <details class="addon-group" id="vessel-addons">
+      <details class="addon-group" id="circulatory-addons">
         <summary>
-          <label><input class="addon-all" type="checkbox" aria-label="All vessel add-ons"></label>
-          <span>Vessel add-ons</span> <span class="addon-count">(none)</span>
+          <label><input class="addon-all" type="checkbox" aria-label="All circulatory system add-ons"></label>
+          <span>Circulatory system add-ons</span> <span class="addon-count">(none)</span>
         </summary>
-        <div class="addon-list" id="vessel-list">
-        <label><input type="checkbox" name="addons" value="liver"> Liver vessels</label>
+        <div class="addon-list" id="circulatory-list">
+        <label><input type="checkbox" name="addons" value="heart_chambers"> Heart chambers and pulmonary artery *</label>
+        <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
         <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
         <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
-        <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
         <label><input type="checkbox" name="addons" value="abdominal_arteries"> Abdominal arteries *</label>
+        <label><input type="checkbox" name="addons" value="liver"> Liver vessels</label>
         <label><input type="checkbox" name="addons" value="venous_sinuses"> Brain venous sinuses *</label>
         <p class="hint">* Needs a TotalSegmentator licence on the server.</p>
         </div>
       </details>
       <details class="addon-group" id="structure-addons">
         <summary>
-          <label><input class="addon-all" type="checkbox" aria-label="All structure add-ons"></label>
-          <span>Structure add-ons</span> <span class="addon-count">(none)</span>
+          <label><input class="addon-all" type="checkbox" aria-label="All other structure add-ons"></label>
+          <span>Other structure add-ons</span> <span class="addon-count">(none)</span>
         </summary>
         <div class="addon-list" id="structure-list">
-        <label><input type="checkbox" name="addons" value="heart_chambers"> Heart chambers and pulmonary artery *</label>
         <label><input type="checkbox" name="addons" value="brain_regions"> Brain regions *</label>
         <label><input type="checkbox" name="addons" value="larynx"> Larynx, hyoid and cartilages</label>
         <label><input type="checkbox" name="addons" value="airway_wall"> Airway wall</label>
