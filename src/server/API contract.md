@@ -89,7 +89,9 @@ while one of its files is open.
 
 ### `GET /files/{file_id}`
 
-Download a file's raw bytes.
+Download a file's raw bytes. The label map is sent gzip-encoded (`Content-Encoding: gzip`, about 50 times
+smaller) to clients whose `Accept-Encoding` includes `gzip`; HTTP libraries that send it unpack it themselves, so
+the bytes they hand over are the same either way.
 
 **Parameters**
 

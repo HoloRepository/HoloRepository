@@ -1,5 +1,6 @@
 """Job folders and the files stored in them."""
 
+import gzip
 import json
 import os
 import re
@@ -30,6 +31,10 @@ FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
     "mesh-textured": ("mesh-textured.mz3", FileType.mz3, MeshStyle.textured),
 }
 LABEL_TABLE = FILES["label-table"][0]
+# Kinds also kept gzipped beside the file (".gz"), sent to clients that accept gzip: the label map is almost all zeros,
+# 348 MB → 7 MB on a 0.5 mm scan. The CT barely compresses (348 → 215 MB), so it isn't.
+GZIPPED = ("labels",)
+GZIP_LEVEL = 1  # 2 s on that label map; higher levels gain little on runs of zeros
 
 
 class AddonOutcome(BaseModel):
@@ -111,6 +116,23 @@ def file_path(file_id: str) -> Path | None:
         return None
     path = job_folder / FILES[kind][0]
     return path if path.is_file() else None
+
+
+def gzip_copy(path: Path) -> None:
+    """`path` gzipped beside it (`<name>.gz`), written whole before it appears."""
+    with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as tmp:
+        with path.open("rb") as source, gzip.GzipFile(fileobj=tmp, mode="wb", compresslevel=GZIP_LEVEL, mtime=0) as out:
+            shutil.copyfileobj(source, out, length=1 << 20)
+        tmp.close()
+        Path(tmp.name).replace(path.with_name(path.name + ".gz"))
+
+
+def gzipped_path(file_id: str) -> Path | None:
+    """The file's gzipped copy, if its kind keeps one and it exists (jobs from before it was kept have none)."""
+    if (path := file_path(file_id)) is None or file_id.partition("-")[2] not in GZIPPED:
+        return None
+    copy = path.with_name(path.name + ".gz")
+    return copy if copy.is_file() else None
 
 
 def write_run(folder: Path, record: RunRecord, *, keep_times: bool = False) -> None:

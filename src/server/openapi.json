@@ -218,7 +218,7 @@
           "records"
         ],
         "summary": "Download File",
-        "description": "Download a file's raw bytes.",
+        "description": "Download a file's raw bytes. The label map is sent gzip-encoded (`Content-Encoding: gzip`, about 50 times\nsmaller) to clients whose `Accept-Encoding` includes `gzip`; HTTP libraries that send it unpack it themselves, so\nthe bytes they hand over are the same either way.",
         "operationId": "download_file_files__file_id__get",
         "parameters": [
           {
