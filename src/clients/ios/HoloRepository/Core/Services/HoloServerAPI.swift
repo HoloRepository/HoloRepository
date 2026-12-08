@@ -46,6 +46,9 @@ struct APIFileRecord: Decodable, Hashable, Sendable {
 struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
     let id: String
     let files: [APIFileRecord]
+    /// Display name set on the server (`PATCH /records/{id}`, added after v0.1.0); nil until renamed, or on an
+    /// older server.
+    var name: String? = nil
 
     /// The mesh the viewer shows: the `coloured` style (the `textured` one needs the server viewer's tissue shader).
     var colouredMesh: APIFileRecord? {
@@ -59,6 +62,12 @@ struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
 
     /// Short form of the id (the server's job id) for lists, e.g. "1a2b3c4d".
     var shortID: String { String(id.prefix(8)) }
+
+    /// The server's name for the record, or "Scan 1a2b3c4d".
+    var title: String {
+        if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
+        return "Scan \(shortID)"
+    }
 }
 
 /// Why a server request failed, in plain words for the screen.

@@ -9,7 +9,7 @@ import SwiftUI
 
 /// Places the doctor's Scans tab can push to.
 enum ImagingRoute: Hashable {
-    /// One server record in the 3D viewer.
+    /// One server record in the viewer.
     case serverScan(APIRecord)
 }
 
@@ -35,51 +35,51 @@ final class ServerScansModel {
     }
 
     private(set) var state: State = .idle
-    private(set) var address = HoloServerSettings.address
 
-    func load() async {
-        address = HoloServerSettings.address
-        guard let client = HoloServerSettings.client else {
+    func load(from address: String) async {
+        guard let url = HoloServerSettings.url(from: address) else {
             state = .failed(HoloServerError.invalidAddress.localizedDescription)
             return
         }
         if case .loaded = state {} else { state = .loading } // keep the list on screen while refreshing
         do {
-            state = .loaded(try await client.records())
+            state = .loaded(try await HoloServerClient(baseURL: url).records())
         } catch {
             state = .failed(error.localizedDescription)
         }
     }
+
+    /// Records whose name or id contains every word of `query`; all of them for an empty query.
+    static func filter(_ records: [APIRecord], by query: String) -> [APIRecord] {
+        let words = query.lowercased().split(separator: " ")
+        guard !words.isEmpty else { return records }
+        return records.filter { record in
+            let text = "\(record.name ?? "") \(record.id)".lowercased()
+            return words.allSatisfy { text.contains($0) }
+        }
+    }
 }
 
-/// Scans processed by the HoloRepository server, newest first. Each opens split into organs.
-/// Viewing only: scans are uploaded on the server's own page, not from the app.
+/// The doctor's Scans tab: records processed by the HoloRepository server, newest first, with search and pull to
+/// refresh. Viewing only: scans are uploaded on the server's own page, not from the app.
 struct ServerScansView: View {
+    @Environment(AppState.self) private var appState
     @State private var model = ServerScansModel()
-    @State private var isShowingAddress = false
+    @State private var query = ""
+    @State private var isEditingAddress = false
 
     var body: some View {
         content
-            .navigationTitle("Scans from the server")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        isShowingAddress = true
-                    } label: {
-                        Label("Server address", systemImage: "server.rack")
-                    }
-                }
+            .navigationTitle("Scans")
+            .sheet(isPresented: $isEditingAddress) {
+                ServerAddressSheet()
+                    .presentationDetents([.medium, .large])
             }
-            .sheet(isPresented: $isShowingAddress) {
-                ServerAddressSheet {
-                    Task { await model.load() }
-                }
-                .presentationDetents([.medium, .large])
-            }
-            .task {
-                if model.state == .idle { await model.load() }
-            }
+            .task(id: appState.serverAddress) { await reload() }
+    }
+
+    private func reload() async {
+        await model.load(from: appState.serverAddress)
     }
 
     @ViewBuilder
@@ -90,117 +90,87 @@ struct ServerScansView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             ContentUnavailableView {
-                Label("Can't load server scans", systemImage: "wifi.exclamationmark")
+                Label("Can't reach the server", systemImage: "wifi.exclamationmark")
             } description: {
-                Text(message)
+                Text("\(message)\n\nServer: \(appState.serverAddress)")
             } actions: {
-                Button("Try again") { Task { await model.load() } }
+                Button("Try again") { Task { await reload() } }
                     .buttonStyle(.borderedProminent)
-                Button("Change server address") { isShowingAddress = true }
+                Button("Change server address") { isEditingAddress = true }
             }
         case .loaded(let records) where records.isEmpty:
-            ContentUnavailableView {
-                Label("No scans on the server yet", systemImage: "tray")
-            } description: {
-                Text("Upload a CT on the server's own page (\(model.address)). When it has finished, pull down to refresh.")
-            } actions: {
-                Button("Refresh") { Task { await model.load() } }
-            }
-            .refreshable { await model.load() }
-        case .loaded(let records):
-            List {
-                Section {
-                    ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
-                        row(record, isNewest: index == 0)
-                    }
-                } footer: {
-                    Text("Finished scans on \(model.address), newest first. Each opens in the 3D viewer, split into organs.")
+            ScrollView {
+                ContentUnavailableView {
+                    Label("No scans on the server yet", systemImage: "tray")
+                } description: {
+                    Text("Upload a CT on the server's own page (\(appState.serverAddress)). When it has finished, pull down to refresh.")
+                } actions: {
+                    Button("Refresh") { Task { await reload() } }
                 }
             }
-            .listStyle(.insetGrouped)
-            .refreshable { await model.load() }
+            .refreshable { await reload() }
+        case .loaded(let records):
+            list(records)
         }
+    }
+
+    private func list(_ records: [APIRecord]) -> some View {
+        let shown = ServerScansModel.filter(records, by: query)
+        return List {
+            Section {
+                ForEach(shown) { record in
+                    row(record, isNewest: record.id == records.first?.id)
+                }
+            } footer: {
+                Text("\(records.count) \(records.count == 1 ? "scan" : "scans") on \(appState.serverAddress), newest first.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .overlay {
+            if shown.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
+        }
+        .searchable(text: $query, prompt: "Search name or scan ID")
+        .refreshable { await reload() }
     }
 
     @ViewBuilder
     private func row(_ record: APIRecord, isNewest: Bool) -> some View {
+        let canOpen = record.colouredMesh != nil
         let label = VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
-            Text("Scan \(record.shortID)")
+            Text(record.title)
                 .font(.headline)
                 .monospacedDigit()
-            Text(record.colouredMesh == nil ? "No 3D model" : (isNewest ? "Newest · 3D model ready" : "3D model ready"))
+            Text(rowDetail(record, isNewest: isNewest, canOpen: canOpen))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
         }
         .padding(.vertical, Theme.Spacing.xs)
 
-        if record.colouredMesh != nil {
+        if canOpen {
             NavigationLink(value: ImagingRoute.serverScan(record)) { label }
-                .accessibilityHint("Opens the scan in the 3D viewer.")
+                .accessibilityHint("Opens the scan in the viewer.")
         } else {
             label
-                .accessibilityLabel("Scan \(record.shortID), no 3D model")
+                .accessibilityElement(children: .combine)
         }
+    }
+
+    private func rowDetail(_ record: APIRecord, isNewest: Bool, canOpen: Bool) -> String {
+        var parts: [String] = []
+        if isNewest { parts.append("Newest") }
+        if record.name != nil { parts.append(record.shortID) }
+        parts.append(canOpen ? "Ready to view" : "No 3D model")
+        return parts.joined(separator: " · ")
     }
 }
 
-/// Edits the server address. The default suits the iOS Simulator; a phone needs the computer's network address.
-struct ServerAddressSheet: View {
-    let onSave: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var address = HoloServerSettings.address
-
-    private var isValid: Bool { HoloServerSettings.url(from: address) != nil }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("Server address", text: $address, prompt: Text(HoloServerSettings.defaultAddress))
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .monospaced()
-                } header: {
-                    Text("HoloRepository server")
-                } footer: {
-                    Text("In the Simulator, with the server on the same Mac, use \(HoloServerSettings.defaultAddress). On an iPhone, use the Mac's address on the same Wi-Fi, e.g. http://192.168.1.20:8000, and start the server so it listens on the network.")
-                }
-
-                Section {
-                    Button("Use the Simulator default") { address = HoloServerSettings.defaultAddress }
-                }
-            }
-            .navigationTitle("Server address")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        if let url = HoloServerSettings.url(from: address) {
-                            HoloServerSettings.address = url.absoluteString
-                        }
-                        onSave()
-                        dismiss()
-                    }
-                    .disabled(!isValid)
-                }
-            }
-        }
-    }
-}
-
-#Preview("Server scans") {
+#Preview("Scans") {
     NavigationStack {
         ServerScansView()
     }
+    .environment(AppState(role: .doctor))
     .tint(Theme.doctorAccent)
-}
-
-#Preview("Address sheet") {
-    ServerAddressSheet {}
-        .tint(Theme.doctorAccent)
 }

@@ -36,7 +36,7 @@ struct MyScansView: View {
                 }
             }
             .background(Theme.background)
-            .navigationTitle("My Scans")
+            .navigationTitle("My scans")
             .patientDestinations(model: model)
         }
     }
