@@ -1,5 +1,5 @@
 {
-  "name": "holorepository2027-webviewer",
+  "name": "holorepository-webviewer",
   "private": true,
   "description": "Pinned versions of the NiiVue packages copied into vendor/ by scripts/update-niivue.sh",
   "dependencies": {

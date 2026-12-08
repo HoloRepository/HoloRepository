@@ -7,7 +7,7 @@ import SwiftUI
 /// - `ServerJobs`: scans sent to the HoloRepository server for segmentation.
 /// - `AppModel`: ties them together (opening files, Recent scans, sending scans).
 @main
-struct HoloRepository2027App: App {
+struct HoloRepositoryApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {

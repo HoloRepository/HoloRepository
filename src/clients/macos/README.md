@@ -2,7 +2,7 @@
 
 # HoloRepository for macOS
 
-The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it, and show the results.
+The macOS app for HoloRepository. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it, and show the results.
 
 ![The organs the server found in a liver CT: coloured in on the slices, and as a 3D model](docs/screenshots/results.jpg)
 
@@ -26,7 +26,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 
 ## Run it
 
-1. Open `HoloRepository2027.xcodeproj` in Xcode (version 26 or later, on macOS 15 or later).
+1. Open `HoloRepository.xcodeproj` in Xcode (version 26 or later, on macOS 15 or later).
 2. Press **⌘R**.
 
 ## How to use it
@@ -88,7 +88,7 @@ The app uses the server's API (`src/server/API contract.md`):
 ## Folder layout
 
 ```
-HoloRepository2027/       The app (Swift)
+HoloRepository/           The app (Swift)
   App/                    App entry point and menus
   Model/                  Opening scans, Recent scans
   Server/                 Server API client, uploads, server jobs

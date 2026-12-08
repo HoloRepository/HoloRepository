@@ -1,4 +1,4 @@
-// HoloRepository2027 – web viewer glue.
+// HoloRepository – web viewer glue.
 //
 // This page runs inside a WKWebView in the macOS app (and can be reused as-is in a
 // WebView2 control in the Windows WinUI 3 app). Native code drives it through the
