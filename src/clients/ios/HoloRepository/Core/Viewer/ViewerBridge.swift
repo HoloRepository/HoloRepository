@@ -14,7 +14,7 @@ import WebKit
 /// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`,
 /// `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`.
 /// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space),
-/// `{type: "loaded", id, renderer}` ("meshes" or "placeholder"), `{type: "error", message}`,
+/// `{type: "loaded", id}`, `{type: "error", message}` (e.g. no mesh, or no WebGL 2),
 /// `{type: "slicesLoaded"}`, `{type: "slicesError", message}` and `{type: "slice", value}`.
 /// Calls made before the page reports "ready" are queued and sent in order once it does.
 @Observable
@@ -27,9 +27,6 @@ final class ViewerBridge {
     private(set) var tappedStructureID: String?
     /// The id of the case the page last finished loading (from its "loaded" message).
     private(set) var loadedCaseID: String?
-    /// True when the page drew the last case with the placeholder shapes (no mesh, or no WebGL 2),
-    /// so screens can label it as an example rather than the patient's scan.
-    private(set) var isShowingPlaceholder = false
     /// Why the page couldn't show the last case's mesh, if it couldn't.
     private(set) var loadError: String?
     /// The CT and label map are loaded for the 2D views.
@@ -44,9 +41,9 @@ final class ViewerBridge {
 
     // MARK: Swift → JS
 
-    /// `region` is the study's body part, e.g. "abdomen" (the placeholder viewer uses it to lay out structures).
+    /// `region` is the study's body part, e.g. "abdomen" (passed to the page; not used for drawing).
     /// `meshNames` gives structures their own mesh (structure id → name in `ServerFileCache`), e.g. a server scan
-    /// split into organs; structures without one are drawn by the placeholder.
+    /// split into organs; structures without one are listed but not drawn.
     func loadCase(_ model: StudyModel, region: String, visibleIDs: [String], meshNames: [String: String] = [:]) {
         let structures = model.structures.map {
             ViewerStructurePayload(structure: $0, mesh: meshNames[$0.id].map { ViewerSchemeHandler.serverPrefix + $0 })
@@ -69,7 +66,6 @@ final class ViewerBridge {
     private func startLoading() {
         tappedStructureID = nil
         loadedCaseID = nil
-        isShowingPlaceholder = false
         loadError = nil
         slicesLoaded = false
         slicesError = nil
@@ -137,7 +133,6 @@ final class ViewerBridge {
             tappedStructureID = message["id"] as? String
         case "loaded":
             loadedCaseID = message["id"] as? String
-            isShowingPlaceholder = message["renderer"] as? String == "placeholder"
         case "slicesLoaded":
             slicesLoaded = true
         case "slicesError":
@@ -145,7 +140,6 @@ final class ViewerBridge {
         case "slice":
             if let value = message["value"] as? Double { slicePosition = value }
         case "error":
-            // For a study the page falls back to the placeholder by itself; a server mesh has no fallback.
             let text = message["message"] as? String ?? "viewer error"
             loadError = text
             print("ViewerBridge: \(text)")

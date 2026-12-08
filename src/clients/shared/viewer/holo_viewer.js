@@ -1,6 +1,5 @@
-// HoloRepository viewer for the mobile apps: NiiVue draws surface meshes (.mz3), such as the HoloRepository
-// server's. Cases without meshes, and devices where NiiVue can't start (no WebGL 2), use the placeholder viewer
-// (holo_viewer_placeholder.js), so the apps' calls work the same either way.
+// HoloRepository viewer for the mobile apps: NiiVue draws the HoloRepository server's surface meshes (.mz3) in 3D,
+// and its CT and label map on 2D slices. A device where NiiVue can't start (no WebGL 2) reports an error instead.
 //
 // App -> page:  HoloViewer.loadCase(case), HoloViewer.setVisible(ids), HoloViewer.resetView(),
 //               HoloViewer.setOpacity(group, value),
@@ -8,13 +7,13 @@
 //               HoloViewer.highlight(id)
 // Page -> app:  {type: "ready"}                      once, when the page can take calls
 //               {type: "tap", id}                     id is null when tapping empty space (3D) or background (slices)
-//               {type: "loaded", id, renderer}        after each loadCase; renderer is "meshes" or "placeholder"
+//               {type: "loaded", id}                  after each loadCase that could be shown
 //               {type: "error", message}              a case's meshes could not be shown
 //               {type: "slicesLoaded", id}            the CT (and label map) of the case are ready for 2D views
 //               {type: "slicesError", message}        they could not be shown (3D still works)
 //               {type: "slice", value}                the 2D view's slice position changed, 0...1
 //
-// case = { id, region, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh? }
+// case = { id, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh? }
 //   case.mesh:      one whole mesh, e.g. the server's coloured mesh with every organ in it, drawn in its own colours.
 //                   It isn't a structure, so it can't be hidden, faded or tapped on its own.
 //   structure.mesh: that structure's own mesh, for when meshes come one per organ: shown, hidden, faded and tapped.
@@ -35,7 +34,7 @@
 
   var glCanvas = document.getElementById("gl");
   var nv = null; // null until NiiVue starts, and if it can't
-  var renderer = "placeholder";
+  var renderer = "none"; // "meshes" once a case's meshes are showing
   var loadCount = 0;
   var structures = {}; // structure id -> { structure, mesh }
   var visible = {};
@@ -61,14 +60,6 @@
 
   function opacityFor(structure) {
     return structure.group === "lesions" ? 1 : clamp(opacity[structure.group] == null ? 1 : opacity[structure.group], 0, 1);
-  }
-
-  function usePlaceholder(viewerCase) {
-    renderer = "placeholder";
-    glCanvas.style.display = "none";
-    window.HoloPlaceholder.show(true);
-    window.HoloPlaceholder.loadCase(viewerCase);
-    Object.keys(opacity).forEach(function (group) { window.HoloPlaceholder.setOpacity(group, opacity[group]); });
   }
 
   // ---- Meshes ---------------------------------------------------------------------------------------------------
@@ -314,42 +305,35 @@
       if (nv) { removeVolumes(); }
 
       var hasMeshes = !!viewerCase.mesh || viewerCase.structures.some(function (s) { return s.mesh; });
-      if (!nv && viewerCase.mesh) {
-        post({ type: "error", message: "This phone can't show 3D meshes (WebGL 2 is not available)." });
-      }
       if (!nv || !hasMeshes) {
-        usePlaceholder(viewerCase);
-        post({ type: "loaded", id: viewerCase.id || null, renderer: "placeholder" });
+        renderer = "none";
+        if (nv) { while (nv.meshes.length > 0) { nv.removeMesh(nv.meshes[0]); } structures = {}; nv.drawScene(); }
+        post({ type: "error", message: !nv ? "This phone can't show 3D pictures (WebGL 2 is not available)."
+                                           : "This scan has no 3D model." });
         return;
       }
       renderer = "meshes";
-      window.HoloPlaceholder.show(false);
-      glCanvas.style.display = "block";
       meshesReady = loadMeshes(viewerCase, load).then(function (current) {
         if (!current) { return; }
         applyView();
         window.HoloViewer.resetView();
         if (highlighted) { centreOn(highlighted); }
-        post({ type: "loaded", id: viewerCase.id || null, renderer: "meshes" });
+        post({ type: "loaded", id: viewerCase.id || null });
       }).catch(function (error) {
         if (load !== loadCount) { return; }
+        renderer = "none";
         post({ type: "error", message: "Could not show the meshes: " + (error && error.message ? error.message : error) });
-        usePlaceholder(viewerCase);
-        post({ type: "loaded", id: viewerCase.id || null, renderer: "placeholder" });
       });
     },
     setVisible: function (ids) {
       visible = {};
       (ids || []).forEach(function (id) { visible[id] = true; });
-      if (renderer === "meshes") {
-        applyMeshProperties();
-        if (nv.volumes[1]) { applyLabelColours(); nv.updateGLVolume(); }
-      } else {
-        window.HoloPlaceholder.setVisible(ids);
-      }
+      if (renderer !== "meshes") { return; }
+      applyMeshProperties();
+      if (nv.volumes[1]) { applyLabelColours(); nv.updateGLVolume(); }
     },
     resetView: function () {
-      if (renderer !== "meshes") { window.HoloPlaceholder.resetView(); return; }
+      if (renderer !== "meshes") { return; }
       nv.scene.pan2Dxyzmm = [0, 0, 0, 1];
       if (view !== "3d") { nv.drawScene(); return; }
       nv.scene.volScaleMultiplier = 1;
@@ -401,7 +385,7 @@
     setOpacity: function (group, value) {
       if (group === "lesions") { return; } // lesions always stay fully visible
       opacity[group] = clamp(Number(value), 0, 1);
-      if (renderer === "meshes") { applyMeshProperties(); } else { window.HoloPlaceholder.setOpacity(group, value); }
+      if (renderer === "meshes") { applyMeshProperties(); }
     }
   };
 
@@ -427,7 +411,7 @@
         post({ type: "tap", id: structureAtCrosshair() });
       };
       glCanvas.addEventListener("webglcontextlost", function (e) {
-        // The GPU was reset or ran out of memory: carry on with the placeholder.
+        // The GPU was reset or ran out of memory.
         e.preventDefault();
         nv = null;
         post({ type: "error", message: "The 3D view stopped (WebGL context lost)." });
