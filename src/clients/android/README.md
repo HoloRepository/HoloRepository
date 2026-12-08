@@ -51,6 +51,23 @@ The Scans tab's error screen also has **Change server address**.
 Plain http is allowed only where it's needed (`app/src/main/res/xml/network_security_config.xml`): release builds
 allow it for 10.0.2.2, localhost and 127.0.0.1 only; debug builds allow it everywhere so a phone can reach the Mac.
 
+## Scan links
+Format (the same as the iOS app): `holorepository://record/<id>?server=<address>`. The app also accepts an http(s)
+address with `/records/<id>` (or `?record=<id>`), and a bare record id. A link opens its scan from the server it
+names, for that scan only: the address in Settings doesn't change.
+
+Test a link on the emulator or a USB phone, with the app open or closed (use a record id from your server):
+```
+adb shell am start -a android.intent.action.VIEW \
+  -d "'holorepository://record/<id>?server=http://10.0.2.2:8000'"
+```
+Keep both sets of quotes: the inner ones stop the phone's shell from cutting the link at `?`.
+
+- **Doctor:** the scan opens in the Scans tab.
+- **Patient:** the scan is saved in My scans, then opens.
+- **No role chosen yet:** the link waits, and opens once Doctor or Patient is chosen.
+- A link that isn't a scan link, or a scan the server doesn't have, shows "Can't open this link".
+
 ## Tests and CI
 - Unit tests: `./gradlew testDebugUnitTest`. They decode `app/src/test/resources/records.json`, a real
   `GET /records` response saved from the server, and check the address rules and the list's search and text.

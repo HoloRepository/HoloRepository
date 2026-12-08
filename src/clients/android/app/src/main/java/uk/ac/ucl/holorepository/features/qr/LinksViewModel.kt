@@ -59,6 +59,7 @@ class LinksViewModel(
     )
 
     private data class Pending(val link: ScanLink, val source: Source)
+    private object Unset
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -66,14 +67,19 @@ class LinksViewModel(
     private var nextToken = 0L
 
     init {
-        // A scan shown for one role isn't shown after switching view.
         viewModelScope.launch {
-            role.distinctUntilChanged().collect { _state.update { it.copy(shown = null) } }
-        }
-        viewModelScope.launch {
-            combine(role, pending) { role, pending -> role to pending }.collectLatest { (role, pending) ->
-                if (role != null && pending != null) open(role, pending)
-            }
+            // One collector for both, so a role change is always seen before a link opens for it (with two, a
+            // slow first role could arrive after a link opened at start and close it again).
+            var lastRole: Any? = Unset
+            combine(role.distinctUntilChanged(), pending) { role, pending -> role to pending }
+                .collectLatest { (role, pending) ->
+                    // A scan shown for one role isn't shown after switching view.
+                    if (role != lastRole) {
+                        lastRole = role
+                        _state.update { it.copy(shown = null) }
+                    }
+                    if (role != null && pending != null) open(role, pending)
+                }
         }
     }
 
