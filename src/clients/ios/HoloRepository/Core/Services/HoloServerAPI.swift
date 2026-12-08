@@ -15,6 +15,8 @@ import Foundation
 enum APIFileType: String, Decodable, Hashable, Sendable {
     case nifti
     case niftiSegmented = "nifti_segmented"
+    /// JSON naming each label in the label map: `{"<id>": {"name", "parent", "ml"}}` (added after v0.1.0).
+    case labelTable = "label_table"
     case mz3
     case unknown
 
@@ -59,6 +61,11 @@ struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
     /// over the CT on the 2D views.
     var labelMap: APIFileRecord? {
         files.first { $0.fileType == .niftiSegmented }
+    }
+
+    /// The label map's names (`label_table`), on newer servers. Without it the app uses its bundled copy.
+    var labelTable: APIFileRecord? {
+        files.first { $0.fileType == .labelTable }
     }
 
     /// The CT itself (`nifti`), for the 2D views. Can be hundreds of MB.

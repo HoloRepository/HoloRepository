@@ -303,7 +303,7 @@ struct ServerScanViewerView: View {
         switch content {
         case .organs(let organs):
             let model = StudyViewerModel(studyModel: organs.studyModel, region: "", bridge: bridge,
-                                         meshNames: organs.meshNames)
+                                         meshNames: organs.meshNames, labelValues: organs.labelValues)
             viewerModel = model
             phase = .organs
             model.loadInViewer()

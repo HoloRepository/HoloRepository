@@ -18,6 +18,8 @@ final class StudyViewerModel {
     let bridge: ViewerBridge
     /// Structure id → mesh name in `ServerFileCache`, for server scans split into organs. Empty for mock studies.
     let meshNames: [String: String]
+    /// Each structure's value in the server's label map, for colouring it on the 2D views.
+    let labelValues: [String: Int]
 
     private(set) var visibleIDs: Set<String>
     private(set) var opacity: [StructureGroup: Double]
@@ -26,7 +28,8 @@ final class StudyViewerModel {
 
     /// `showingRelevantOnly` starts with only the relevant structures visible (the patient's guided view).
     init(studyModel: StudyModel, region: String, bridge: ViewerBridge = ViewerBridge(),
-         showingRelevantOnly: Bool = false, meshNames: [String: String] = [:]) {
+         showingRelevantOnly: Bool = false, meshNames: [String: String] = [:], labelValues: [String: Int] = [:]) {
+        self.labelValues = labelValues
         self.studyModel = studyModel
         self.meshNames = meshNames
         self.region = region
@@ -112,12 +115,6 @@ final class StudyViewerModel {
         bridge.highlight(structure?.id)
     }
 
-    /// Each structure's value in the server's label map, for colouring it on the 2D views.
-    var labelValues: [String: Int] {
-        Dictionary(uniqueKeysWithValues: studyModel.structures.compactMap { structure in
-            ServerLabelCatalogue.values[structure.id].map { (structure.id, $0) }
-        })
-    }
 
     // MARK: Private
 
