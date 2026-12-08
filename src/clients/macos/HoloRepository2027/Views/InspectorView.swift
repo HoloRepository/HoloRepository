@@ -13,6 +13,7 @@ struct InspectorView: View {
             Form {
                 ResultSection(job: job)
                 ResultViewSection(job: job)
+                BrightnessContrastSection()
                 OrgansSection()
             }
             .formStyle(.grouped)
@@ -20,6 +21,7 @@ struct InspectorView: View {
         } else {
             Form {
                 ScanSection()
+                BrightnessContrastSection()
                 ThreeDSection()
             }
             .formStyle(.grouped)
@@ -61,6 +63,66 @@ private struct ScanSection: View {
         guard let entry = getpwuid(getuid()) else { return url.path }
         let home = String(cString: entry.pointee.pw_dir)
         return url.path.hasPrefix(home + "/") ? "~" + url.path.dropFirst(home.count) : url.path
+    }
+}
+
+// MARK: - Brightness and contrast
+
+/// Two sliders for the slices' window: brightness (level) and contrast (width). They follow the
+/// window however it is changed (dragging on the scan, a preset, Reset), and change it in turn.
+private struct BrightnessContrastSection: View {
+    @Environment(ViewerController.self) private var viewer
+
+    var body: some View {
+        if let range = viewer.valueRange, let level = viewer.windowCenter, let width = viewer.windowWidth {
+            Section {
+                // Right is brighter: a lower level shows more of the scan as white.
+                WindowSlider(title: "Brightness", detail: "Level \(Int(level.rounded()))",
+                             value: Binding(get: { -level }, set: { viewer.applyWindow(center: -$0, width: width) }),
+                             range: -range.upperBound ... -range.lowerBound,
+                             lowSymbol: "sun.min", highSymbol: "sun.max")
+                    .help("Brightness of the slices (the window level). Right is brighter.")
+                // Right is more contrast: a narrower window. On a log scale, so narrow windows
+                // (Brain is 80 wide, a whole CT is thousands) are as easy to set as wide ones.
+                WindowSlider(title: "Contrast", detail: "Width \(Int(width.rounded()))",
+                             value: Binding(get: { -log(max(width, 1)) }, set: { viewer.applyWindow(center: level, width: exp(-$0)) }),
+                             range: -log(range.upperBound - range.lowerBound) ... 0,
+                             lowSymbol: "circle.lefthalf.filled", highSymbol: "circle.lefthalf.striped.horizontal")
+                    .help("Contrast of the slices (the window width). Right is more contrast.")
+            } header: {
+                Text("Slices")
+            } footer: {
+                Text("Dragging on the scan with the Contrast tool, or with the right button, moves these too.")
+                    .font(.caption2)
+            }
+        }
+    }
+}
+
+private struct WindowSlider: View {
+    let title: String
+    let detail: String
+    let value: Binding<Double>
+    let range: ClosedRange<Double>
+    let lowSymbol: String
+    let highSymbol: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(detail).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range) {
+                Text(title)
+            } minimumValueLabel: {
+                Image(systemName: lowSymbol)
+            } maximumValueLabel: {
+                Image(systemName: highSymbol)
+            }
+            .labelsHidden()
+        }
     }
 }
 

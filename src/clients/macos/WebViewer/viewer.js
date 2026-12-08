@@ -316,6 +316,7 @@ async function runLoad(job, key, name, format, urls, names) {
     job.send({
       type: 'loaded',
       looksLikeCT: state.looksLikeCT,
+      valueRange: [vol.global_min, vol.global_max],
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
     })
     reportWindow()
@@ -772,6 +773,7 @@ async function runResultLoad(job, files, style, options) {
     job.send({
       type: 'loaded',
       looksLikeCT: state.looksLikeCT,
+      valueRange: [vol.global_min, vol.global_max],
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
       organs: state.result.organs.map(({ id, name, parent, millilitres }) => ({ id, name, parent, millilitres })),
       hidesIn3D: state.result.parts !== null,
@@ -794,8 +796,21 @@ const RENDER_PRESETS = {
   skin: { min: -450, max: 600 },
 }
 
+// The brightness and contrast sliders send a new window for every step they move. Re-uploading a big
+// scan takes a moment, so the scan is redrawn once per frame, with the latest window. The new window
+// is reported at once, so the sliders and the status bar don't lag behind.
+let viewFrame = 0
+function applyViewSoon() {
+  applyView({ redraw: false })
+  if (viewFrame) return
+  viewFrame = requestAnimationFrame(() => {
+    viewFrame = 0
+    nv.updateGLVolume()
+  })
+}
+
 /** Applies window, 3D preset and visibility for the current layout. */
-function applyView() {
+function applyView({ redraw = true } = {}) {
   const vol = nv.volumes[0]
   if (!vol) return
   const in3DOnly = state.layout === SLICE_TYPE.RENDER
@@ -808,7 +823,7 @@ function applyView() {
   }
   vol.cal_min = win.min
   vol.cal_max = win.max
-  nv.updateGLVolume()
+  if (redraw) nv.updateGLVolume()
   reportWindow()
 }
 
@@ -854,7 +869,7 @@ window.holo = {
   setWindow(center, width) {
     state.win2D = { min: center - width / 2, max: center + width / 2 }
     if (state.layout === SLICE_TYPE.RENDER) state.win3D = state.win2D
-    applyView()
+    applyViewSoon()
   },
 
   resetView() {

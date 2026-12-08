@@ -10,7 +10,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 
 - Open DICOM files, NIfTI files (`.nii`, `.nii.gz`) or a whole folder.
 - View the scan as axial, coronal and sagittal slices, or in 3D.
-- Adjust brightness and contrast, with presets for CT.
+- Adjust brightness and contrast, with sliders, by dragging, or with presets for CT.
 - Pan, zoom and measure distances.
 - Show the 3D view as Standard, Bone or Skin.
 - Keep a list of recent scans for quick access. The app remembers where each scan is and never copies it.
@@ -34,6 +34,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 - **Open a scan:** click **Open…** or drag files onto the window. If a folder has several scans, pick one from the list.
 - **Change the layout:** use the buttons above the scan (Axial, Coronal, Sagittal, 3D, All views), or ⌘1 to ⌘5.
 - **Choose what the mouse does:** Point, Contrast, Pan or Measure. Right-drag always changes contrast.
+- **Change brightness and contrast:** use the **Brightness** and **Contrast** sliders in the right-hand panel, drag on the scan with the Contrast tool (or with the right button), or pick a CT preset from **Window**. The sliders follow however you change it.
 - **Zoom:** pinch on the trackpad, or scroll with the Pan tool. **Reset** goes back to the normal view.
 - **Use the right-hand panel:** it shows scan details and the 3D options.
 - **Find a scan again quickly:** click **Add to Recent**. It stays in **Recent scans** after you quit. **Remove** only takes it off the list; the scan's files are not touched. If the files are moved or deleted, the scan shows "File not found".

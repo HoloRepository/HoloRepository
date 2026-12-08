@@ -161,6 +161,8 @@ final class ViewerController {
     private(set) var windowCenter: Double?
     private(set) var windowWidth: Double?
     private(set) var volumeInfo = ""
+    /// The lowest and highest value in the scan, for the brightness and contrast sliders.
+    private(set) var valueRange: ClosedRange<Double>?
     /// True when the volume's values look like Hounsfield units, so CT presets make sense.
     private(set) var looksLikeCT = false
     private(set) var layout: SliceLayout = .multiplanar
@@ -274,6 +276,7 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         guard let ct = job.ctFile else {
             loadRunning = false
             status = .failed("The server didn't list this job's files. It may be a different version of the server.")
@@ -371,6 +374,7 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         locationText = ""
         call("window.holo.clearAll()", [:])
     }
@@ -398,6 +402,7 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         locationText = ""
         call("window.holo.clearAll()", [:])
     }
@@ -501,6 +506,11 @@ final class ViewerController {
             status = .ready
             volumeInfo = body["info"] as? String ?? ""
             looksLikeCT = body["looksLikeCT"] as? Bool ?? false
+            if let range = body["valueRange"] as? [Double], range.count == 2, range[0] < range[1] {
+                valueRange = range[0]...range[1]
+            } else {
+                valueRange = nil
+            }
             if loadedResult != nil {
                 organs = (body["organs"] as? [[String: Any]] ?? []).compactMap(Organ.init)
                 hidesOrgansIn3D = body["hidesIn3D"] as? Bool ?? false
@@ -558,6 +568,7 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         locationText = ""
         pending = next
         webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
