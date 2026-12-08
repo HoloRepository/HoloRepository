@@ -14,6 +14,7 @@ import SwiftUI
 /// be separated, it shows the mesh as one whole model instead.
 /// 2D: the first time a slice view is chosen, downloads the CT (it can be hundreds of MB, so not before) with its
 /// progress, then shows it with the label map coloured over it and a slider to move through the slices.
+/// Measure: on a slice, drag a line to measure a distance in mm (drawn by NiiVue on that slice).
 struct ServerScanViewerView: View {
     let record: APIRecord
 
@@ -42,6 +43,9 @@ struct ServerScanViewerView: View {
     @State private var sliceRequest = 0
     @State private var isShowingStructures = false
     @State private var isShowingQR = false
+    @State private var isMeasuring = false
+    /// This visit's measurements, drawn on the slices they were made on.
+    @State private var measurements: [ViewerMeasurement] = []
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -81,6 +85,15 @@ struct ServerScanViewerView: View {
                 }
                 .disabled(viewerModel == nil || !isShowingModel)
                 Spacer()
+                Toggle(isOn: $isMeasuring) {
+                    Label("Measure", systemImage: "ruler")
+                        .labelStyle(.titleAndIcon)
+                }
+                .toggleStyle(.button)
+                .disabled(!canAnnotate)
+                .accessibilityHint(isMeasuring ? "Measuring: drag across the slice. Double-tap to stop."
+                                               : "Drag across a slice to measure a distance in millimetres.")
+                Spacer()
                 Button {
                     bridge.resetView()
                 } label: {
@@ -110,6 +123,22 @@ struct ServerScanViewerView: View {
         .onChange(of: view) { _, newView in
             bridge.setView(newView)
             if newView.isSlice && sliceState == .notStarted { sliceRequest += 1 }
+            if !newView.isSlice { isMeasuring = false }
+        }
+        .onChange(of: isMeasuring) { _, measuring in
+            bridge.setTool(measuring ? .measure : .none)
+        }
+        .onChange(of: bridge.slicesLoaded) { _, loaded in
+            if loaded { bridge.setMeasurements(measurements) }
+            #if DEBUG
+            if loaded { runDemoMeasure() }
+            #endif
+        }
+        .onAppear {
+            bridge.onMeasured = { measurement in
+                measurements.append(measurement)
+                AccessibilityNotification.Announcement("Measured \(measurement.distance.formatted()) millimetres").post()
+            }
         }
         .task { await load() }
         .task(id: sliceRequest) {
@@ -118,6 +147,11 @@ struct ServerScanViewerView: View {
     }
 
     // MARK: State
+
+    /// Measuring and pins work on a slice with the CT showing.
+    private var canAnnotate: Bool {
+        view.isSlice && bridge.slicesLoaded && bridge.slicesError == nil
+    }
 
     private var isShowingModel: Bool {
         (phase == .organs || phase == .wholeModel) && bridge.loadedCaseID == record.id && bridge.loadError == nil
@@ -153,7 +187,11 @@ struct ServerScanViewerView: View {
             .padding(.horizontal, Theme.Spacing.m)
             .disabled(!isShowingModel)
 
-            selectedCapsule
+            if isMeasuring {
+                measuringCapsule
+            } else {
+                selectedCapsule
+            }
         }
         .padding(.top, Theme.Spacing.s)
         .animation(.default, value: selectedName)
@@ -186,6 +224,18 @@ struct ServerScanViewerView: View {
                 .accessibilityLabel("Selected structure: \(name)")
                 .transition(.opacity)
         }
+    }
+
+    private var measuringCapsule: some View {
+        let text = measurements.last.map { "Last: \($0.distance.formatted(.number.precision(.fractionLength(1)))) mm · drag to measure again" }
+            ?? "Drag across the slice to measure"
+        return Text(text)
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .padding(.horizontal, Theme.Spacing.m)
+            .padding(.vertical, Theme.Spacing.xs)
+            .background(.ultraThinMaterial, in: Capsule())
+            .accessibilityLabel(text)
     }
 
     private var subtitle: String {
@@ -327,6 +377,28 @@ struct ServerScanViewerView: View {
         }
         #endif
     }
+
+    #if DEBUG
+    /// Debug builds: -demoMeasure YES turns Measure on once the CT shows and drags a line across the slice, as a
+    /// finger would (the Simulator can't drag from the command line).
+    private func runDemoMeasure() {
+        guard UserDefaults.standard.bool(forKey: "demoMeasure") else { return }
+        isMeasuring = true
+        bridge.debugRun("""
+        (function () {
+          var layer = document.getElementById("measure"), r = layer.getBoundingClientRect();
+          function fire(type, fx, fy) {
+            layer.dispatchEvent(new PointerEvent(type, { pointerId: 7, bubbles: true, isPrimary: true,
+              clientX: r.left + r.width * fx, clientY: r.top + r.height * fy }));
+          }
+          setTimeout(function () {
+            fire("pointerdown", 0.25, 0.45); fire("pointermove", 0.45, 0.5); fire("pointermove", 0.65, 0.55);
+            fire("pointerup", 0.65, 0.55);
+          }, 1500);
+        })();
+        """)
+    }
+    #endif
 
     private func restartSlices() {
         sliceState = .notStarted

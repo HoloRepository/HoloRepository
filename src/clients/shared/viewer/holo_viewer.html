@@ -23,10 +23,13 @@
     touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
   canvas { display: block; width: 100%; height: 100%; }
+  /* Over the NiiVue canvas: takes one-finger drags only while measuring. */
+  #measure { position: fixed; inset: 0; pointer-events: none; touch-action: none; }
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
+<canvas id="measure"></canvas>
 <script src="niivue.umd.js"></script>
 <script src="holo_viewer.js"></script>
 </body>

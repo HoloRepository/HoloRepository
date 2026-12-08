@@ -4,14 +4,15 @@
 // App -> page:  HoloViewer.loadCase(case), HoloViewer.setVisible(ids), HoloViewer.resetView(),
 //               HoloViewer.setOpacity(group, value),
 //               HoloViewer.loadSlices(slices), HoloViewer.setView(view), HoloViewer.setSlicePosition(value),
-//               HoloViewer.highlight(id)
+//               HoloViewer.highlight(id), HoloViewer.setTool(tool), HoloViewer.setMeasurements(list)
 // Page -> app:  {type: "ready"}                      once, when the page can take calls
 //               {type: "tap", id}                     id is null when tapping empty space (3D) or background (slices)
 //               {type: "loaded", id}                  after each loadCase that could be shown
 //               {type: "error", message}              a case's meshes could not be shown
 //               {type: "slicesLoaded", id}            the CT (and label map) of the case are ready for 2D views
 //               {type: "slicesError", message}        they could not be shown (3D still works)
-//               {type: "slice", value}                the 2D view's slice position changed, 0...1
+//               {type: "slice", value, mm}            the 2D view's slice position changed, 0...1; mm: the crosshair
+//               {type: "measured", measurement}       a distance was measured on a slice (see setMeasurements)
 //
 // case = { id, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh? }
 //   case.mesh:      one whole mesh, e.g. the server's coloured mesh with every organ in it, drawn in its own colours.
@@ -23,6 +24,9 @@
 //   The CT is shown in grey (window -160...240 HU) with the label map over it, each structure in its colour.
 //   Hidden structures are clear on the slices too; a highlighted structure stays bright while the rest dim.
 // view = "3d" (the meshes), "axial", "coronal" or "sagittal" (one CT slice). Meshes show only in 3D.
+// tool = "measure" (one finger draws a line on the slice and measures it) or "none" (one finger moves the crosshair).
+// measurement = { startMM: [x, y, z], endMM, distance (mm), sliceType, slicePosition, sliceIndex }, as NiiVue keeps
+//   its own measurements, so NiiVue draws each one, with its length, on the slice it was made on.
 (function () {
   "use strict";
 
@@ -46,6 +50,10 @@
   var meshesReady = Promise.resolve();
   var LABEL_OPACITY = 0.5, DIMMED = 0.15;
   var AXIS = { sagittal: 0, coronal: 1, axial: 2 }; // which crosshair coordinate a 2D view steps through
+  var tool = "none";
+  var measurements = []; // shown once the CT is loaded (NiiVue needs it to place them)
+  var MIN_MEASURE_MM = 1; // shorter drags are taken as slips, not measurements
+  var measureLayer = document.getElementById("measure");
 
   function post(message) {
     try { window.webkit.messageHandlers.holoViewer.postMessage(message); } catch (e) { /* not in the app */ }
@@ -131,7 +139,7 @@
 
   function postSlice() {
     if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
-    post({ type: "slice", value: nv.scene.crosshairPos[AXIS[view]] });
+    post({ type: "slice", value: nv.scene.crosshairPos[AXIS[view]], mm: Array.from(nv.frac2mm(nv.scene.crosshairPos)) });
   }
 
   // The structure in the label map under the crosshair, or null.
@@ -190,6 +198,105 @@
       nv.drawScene();
     }
   }
+
+  // ---- Measuring (2D) --------------------------------------------------------------------------------------------
+  // While the tool is on, a layer over the canvas takes one-finger drags (NiiVue's own touch measuring needs a
+  // double tap first). The finished line goes into NiiVue's measurements, which NiiVue draws with its length.
+
+  function applyMeasurements() {
+    if (!nv) { return; }
+    nv.document.completedMeasurements = nv.volumes.length === 0 ? [] : measurements.map(function (m) {
+      return { startMM: m.startMM.slice(), endMM: m.endMM.slice(), distance: m.distance,
+               sliceType: m.sliceType, slicePosition: m.slicePosition, sliceIndex: m.sliceIndex };
+    });
+    nv.drawScene();
+    requestAnimationFrame(function () { if (nv) { nv.drawScene(); } }); // the first draw can be missed
+  }
+
+  function applyTool() {
+    var on = tool === "measure" && !!nv && view !== "3d" && nv.volumes.length > 0;
+    measureLayer.style.pointerEvents = on ? "auto" : "none";
+    if (!on) { clearMeasureLayer(); measureDrag = null; }
+  }
+
+  function layerPoint(e) {
+    var rect = measureLayer.getBoundingClientRect();
+    return [e.clientX - rect.left, e.clientY - rect.top];
+  }
+
+  // Millimetres under a point of the layer (CSS pixels), or null off the slice.
+  function mmAt(point) {
+    var dpr = nv.uiData.dpr || 1;
+    var frac = nv.canvasPos2frac([point[0] * dpr, point[1] * dpr]);
+    return frac && frac[0] >= 0 ? Array.from(nv.frac2mm(frac)) : null;
+  }
+
+  function lengthMM(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+
+  function clearMeasureLayer() {
+    var context = measureLayer.getContext("2d");
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, measureLayer.width, measureLayer.height);
+  }
+
+  // The line being drawn, with its length, until the finger lifts.
+  function drawMeasureDrag(drag) {
+    var dpr = window.devicePixelRatio || 1, rect = measureLayer.getBoundingClientRect();
+    if (measureLayer.width !== Math.round(rect.width * dpr)) { measureLayer.width = Math.round(rect.width * dpr); }
+    if (measureLayer.height !== Math.round(rect.height * dpr)) { measureLayer.height = Math.round(rect.height * dpr); }
+    clearMeasureLayer();
+    var context = measureLayer.getContext("2d");
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    context.strokeStyle = "rgba(255, 204, 51, 1)"; // as NiiVue draws finished measurements
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(drag.start[0], drag.start[1]);
+    context.lineTo(drag.end[0], drag.end[1]);
+    context.stroke();
+    if (drag.endMM) {
+      var text = lengthMM(drag.startMM, drag.endMM).toFixed(1) + " mm";
+      context.font = "600 15px -apple-system, sans-serif";
+      context.fillStyle = "rgba(255, 255, 255, 1)";
+      context.strokeStyle = "rgba(0, 0, 0, 0.8)";
+      context.lineWidth = 3;
+      context.strokeText(text, drag.end[0] + 10, drag.end[1] - 10);
+      context.fillText(text, drag.end[0] + 10, drag.end[1] - 10);
+    }
+  }
+
+  var measureDrag = null;
+  measureLayer.addEventListener("pointerdown", function (e) {
+    if (!nv || measureDrag) { return; }
+    var point = layerPoint(e), startMM = mmAt(point);
+    if (!startMM) { return; }
+    measureDrag = { id: e.pointerId, start: point, end: point, startMM: startMM, endMM: startMM };
+    try { measureLayer.setPointerCapture(e.pointerId); } catch (error) { /* already lifted */ }
+    drawMeasureDrag(measureDrag);
+  });
+  measureLayer.addEventListener("pointermove", function (e) {
+    if (!measureDrag || e.pointerId !== measureDrag.id) { return; }
+    measureDrag.end = layerPoint(e);
+    measureDrag.endMM = mmAt(measureDrag.end) || measureDrag.endMM;
+    drawMeasureDrag(measureDrag);
+  });
+  measureLayer.addEventListener("pointerup", function (e) {
+    if (!measureDrag || e.pointerId !== measureDrag.id) { return; }
+    var drag = measureDrag;
+    measureDrag = null;
+    clearMeasureLayer();
+    var distance = lengthMM(drag.startMM, drag.endMM);
+    if (!nv || distance < MIN_MEASURE_MM) { return; }
+    var dpr = nv.uiData.dpr || 1;
+    nv.uiData.dragStart[0] = drag.start[0] * dpr; // NiiVue finds the slice under the start of a drag
+    nv.uiData.dragStart[1] = drag.start[1] * dpr;
+    var info = nv.getCurrentSliceInfo();
+    var measurement = { startMM: drag.startMM, endMM: drag.endMM, distance: Math.round(distance * 10) / 10,
+                        sliceType: info.sliceType, slicePosition: info.slicePosition, sliceIndex: info.sliceIndex };
+    measurements.push(measurement);
+    applyMeasurements();
+    post({ type: "measured", measurement: measurement });
+  });
+  measureLayer.addEventListener("pointercancel", function () { measureDrag = null; clearMeasureLayer(); });
 
   // ---- Tapping a structure ---------------------------------------------------------------------------------------
 
@@ -302,7 +409,9 @@
       caseStructures = viewerCase.structures;
       highlighted = null;
       labelValues = {};
-      if (nv) { removeVolumes(); }
+      measurements = [];
+      if (nv) { removeVolumes(); applyMeasurements(); }
+      applyTool();
 
       var hasMeshes = !!viewerCase.mesh || viewerCase.structures.some(function (s) { return s.mesh; });
       if (!nv || !hasMeshes) {
@@ -362,18 +471,32 @@
         applyLabelColours();
         nv.scene.crosshairPos = [0.5, 0.5, 0.5];
         applyView();
+        applyMeasurements();
+        applyTool();
         post({ type: "slicesLoaded", id: null });
+        postSlice();
         if (highlighted) { centreOn(highlighted); } // highlighted before the CT arrived
       }).catch(fail);
     },
     setView: function (name) {
       view = AXIS[name] === undefined ? "3d" : name;
       applyView();
+      applyTool();
+      postSlice();
     },
     setSlicePosition: function (value) {
       if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
       nv.scene.crosshairPos[AXIS[view]] = clamp(Number(value), 0, 1);
       nv.drawScene();
+      postSlice();
+    },
+    setTool: function (name) {
+      tool = name === "measure" ? "measure" : "none";
+      applyTool();
+    },
+    setMeasurements: function (list) {
+      measurements = (list || []).filter(function (m) { return m && m.startMM && m.endMM; });
+      applyMeasurements();
     },
     highlight: function (id) {
       highlighted = id && structureById(id) ? id : null; // may come before the meshes have loaded
@@ -400,7 +523,12 @@
         isColorbar: false,
         isOrientCube: false,
         loadingText: "",
-        dragAndDropEnabled: false
+        dragAndDropEnabled: false,
+        // Measurements in yellow with white text, apart from the red crosshair.
+        measureLineColor: [1, 0.8, 0.2, 1],
+        rulerColor: [1, 0.8, 0.2, 1],
+        rulerWidth: 3,
+        measureTextColor: [1, 1, 1, 1]
       });
       await instance.attachTo("gl");
       instance.setSliceType(instance.sliceTypeRender);

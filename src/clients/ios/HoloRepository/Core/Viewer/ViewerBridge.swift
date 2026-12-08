@@ -12,10 +12,12 @@ import WebKit
 /// The only way the app talks to the shared web viewer (holo_viewer.html; NiiVue draws structures with meshes).
 ///
 /// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`,
-/// `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`.
+/// `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`, `setTool(tool)`,
+/// `setMeasurements(list)`.
 /// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space),
 /// `{type: "loaded", id}`, `{type: "error", message}` (e.g. no mesh, or no WebGL 2),
-/// `{type: "slicesLoaded"}`, `{type: "slicesError", message}` and `{type: "slice", value}`.
+/// `{type: "slicesLoaded"}`, `{type: "slicesError", message}`, `{type: "slice", value, mm}` and
+/// `{type: "measured", measurement}`.
 /// Calls made before the page reports "ready" are queued and sent in order once it does.
 @Observable
 final class ViewerBridge {
@@ -35,6 +37,11 @@ final class ViewerBridge {
     private(set) var slicesError: String?
     /// The 2D view's slice, 0...1 through the scan.
     private(set) var slicePosition = 0.5
+    /// Where the 2D views' crosshair is, in the scan's millimetres (RAS), once the CT is loaded.
+    private(set) var crosshairMM: [Double]?
+
+    /// Called when a distance is measured on a slice.
+    @ObservationIgnored var onMeasured: ((ViewerMeasurement) -> Void)?
 
     @ObservationIgnored private weak var webView: WKWebView?
     @ObservationIgnored private var pendingScripts: [String] = []
@@ -70,6 +77,7 @@ final class ViewerBridge {
         slicesLoaded = false
         slicesError = nil
         slicePosition = 0.5
+        crosshairMM = nil
     }
 
     /// Loads the CT (and label map) for the 2D views, after the case's meshes. Names are in `ServerFileCache`.
@@ -99,6 +107,16 @@ final class ViewerBridge {
         send("HoloViewer.highlight(\(id.map { json($0) } ?? "null"))")
     }
 
+    /// `.measure`: one finger draws a line on the slice and measures it. `.none`: one finger moves the crosshair.
+    func setTool(_ tool: ViewerTool) {
+        send("HoloViewer.setTool(\(json(tool.rawValue)))")
+    }
+
+    /// The measurements to draw, each on the slice it was made on (replaces any shown).
+    func setMeasurements(_ measurements: [ViewerMeasurement]) {
+        send("HoloViewer.setMeasurements(\(json(measurements)))")
+    }
+
     func setVisible(_ ids: [String]) {
         send("HoloViewer.setVisible(\(json(ids)))")
     }
@@ -111,6 +129,13 @@ final class ViewerBridge {
     func setOpacity(_ group: StructureGroup, _ value: Double) {
         send("HoloViewer.setOpacity(\(json(group.rawValue)), \(min(max(value, 0), 1)))")
     }
+
+    #if DEBUG
+    /// Debug builds: runs a script in the page (after it's ready), e.g. to simulate a gesture the Simulator can't.
+    func debugRun(_ script: String) {
+        send(script)
+    }
+    #endif
 
     // MARK: Web view wiring (used by ModelWebView)
 
@@ -139,10 +164,21 @@ final class ViewerBridge {
             slicesError = message["message"] as? String ?? "The CT couldn't be shown."
         case "slice":
             if let value = message["value"] as? Double { slicePosition = value }
+            if let mm = message["mm"] as? [Double], mm.count == 3 { crosshairMM = mm }
+        case "measured":
+            if let object = message["measurement"],
+               let data = try? JSONSerialization.data(withJSONObject: object),
+               let measurement = try? JSONDecoder().decode(ViewerMeasurement.self, from: data) {
+                onMeasured?(measurement)
+            }
         case "error":
             let text = message["message"] as? String ?? "viewer error"
             loadError = text
             print("ViewerBridge: \(text)")
+        #if DEBUG
+        case "log":
+            NSLog("ViewerPage: %@", String(describing: message["message"] ?? ""))
+        #endif
         default:
             break
         }
@@ -189,6 +225,24 @@ enum ViewerView: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 
     var isSlice: Bool { self != .threeD }
+}
+
+/// What one finger does on a slice.
+enum ViewerTool: String, Sendable {
+    case none
+    case measure
+}
+
+/// A distance measured on a slice, as the page (and NiiVue) keep it: the line's ends in the scan's millimetres,
+/// its length, and which slice it was drawn on, so it's drawn there again.
+struct ViewerMeasurement: Codable, Hashable, Sendable {
+    let startMM: [Double]
+    let endMM: [Double]
+    /// Length in mm, to a tenth.
+    let distance: Double
+    let sliceType: Int
+    let slicePosition: Double
+    let sliceIndex: Int
 }
 
 /// The object passed to `HoloViewer.loadSlices`.
