@@ -52,9 +52,15 @@ struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
     /// older server.
     var name: String? = nil
 
-    /// The mesh the viewer shows: the `coloured` style (the `textured` one needs the server viewer's tissue shader).
+    /// The mesh in flat colours, one per tissue. Every finished record has it; the viewer falls back to it.
     var colouredMesh: APIFileRecord? {
         files.first { $0.fileType == .mz3 && $0.meshStyle == .coloured }
+    }
+
+    /// The same mesh for the tissue shader: per vertex, ambient light in red and the tissue in green
+    /// (see `holo_tissue.js`). Newer servers only.
+    var texturedMesh: APIFileRecord? {
+        files.first { $0.fileType == .mz3 && $0.meshStyle == .textured }
     }
 
     /// The label map (`nifti_segmented`): which organ each voxel is. Used to split the mesh into organs, and drawn
@@ -258,9 +264,10 @@ enum ServerFileCache {
         return name
     }
 
-    /// Downloads a record's coloured mesh once and returns its name in the cache.
-    static func mesh(for record: APIRecord, using client: HoloServerClient) async throws -> String {
-        guard let mesh = record.colouredMesh,
+    /// Downloads one of a record's meshes once (the coloured one unless asked) and returns its name in the cache.
+    static func mesh(for record: APIRecord, style: APIMeshStyle = .coloured,
+                     using client: HoloServerClient) async throws -> String {
+        guard let mesh = style == .textured ? record.texturedMesh : record.colouredMesh,
               let name = fileName(forFileID: mesh.id, extension: "mz3", server: client.cacheKey) else {
             throw HoloServerError.fileNotFound
         }
