@@ -2,6 +2,7 @@
 
 import itertools
 import logging
+import math
 import os
 import shutil
 import time
@@ -102,6 +103,10 @@ class TotalSegmentatorAddOn(AddOn):
     never_over: ClassVar[tuple[str, ...]] = ()
     # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
     absorbs: ClassVar[dict[str, str]] = {}
+    # Its structures' pieces (its own and absorbed) are kept only if they come this close (mm) to its main organs' main
+    # pieces: a "lung vein" in the pelvis is a false positive. None: kept wherever they are (an add-on whose main
+    # organs are landmarks for the crop, not the organ its structures lie in).
+    reach_mm: ClassVar[float | None] = None
     # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
     config: dict[
         str, Any
@@ -171,21 +176,43 @@ class TotalSegmentatorAddOn(AddOn):
         counts = np.bincount(sitk.GetArrayViewFromImage(label_map).ravel(), minlength=max(self.main_ids) + 1)
         return max(int(counts[i]) for i in self.main_ids) * float(np.prod(label_map.GetSpacing())) / 1000
 
-    def crop_mask(self, label_map: sitk.Image) -> np.ndarray:
+    def crop_mask(self, label_map: sitk.Image, organ_ids: frozenset[int] | None = None) -> np.ndarray:
         """The crop organs' main pieces, [Z, Y, X] uint8 on the label map's grid. The add-ons run before clean-up, and
         a stray scrap far away (some "heart" in the pelvis) would stretch the crop over the whole scan: on a whole-body
         CT that made the add-ons 5-25 times slower. So, as clean-up does, each organ's pieces smaller than
-        STRAY_FRACTION of its largest are left out; an organ in several real pieces (the colon) keeps them."""
+        STRAY_FRACTION of its largest are left out; an organ in several real pieces (the colon) keeps them.
+        `organ_ids`: other organs' main pieces instead of the crop organs'."""
+        organ_ids = self.crop_ids if organ_ids is None else organ_ids
         array = sitk.GetArrayViewFromImage(label_map)
         mask = np.zeros(array.shape, np.uint8)
         for box, organ_id in zip(ndimage.find_objects(array), itertools.count(1), strict=False):
-            if box is None or organ_id not in self.crop_ids:
+            if box is None or organ_id not in organ_ids:
                 continue
             pieces, _ = ndimage.label(array[box] == organ_id, structure=CONNECTIVITY)
             sizes = np.bincount(pieces.ravel())
             sizes[0] = 0
             mask[box][np.isin(pieces, np.flatnonzero(sizes >= STRAY_FRACTION * sizes.max()))] = 1
         return mask
+
+    def near_main(self, label_map: sitk.Image) -> np.ndarray:
+        """[Z, Y, X] bool: within `reach_mm` of the main organs' main pieces (all False when there are none)."""
+        assert self.reach_mm is not None
+        mask = self.crop_mask(label_map, self.main_ids)
+        near = np.zeros(mask.shape, bool)
+        if not (boxes := [b for b in ndimage.find_objects(mask) if b is not None]):
+            return near
+        spacing = label_map.GetSpacing()[::-1]  # [Z, Y, X]
+        box = tuple(
+            slice(max(0, b.start - math.ceil(self.reach_mm / d)), min(n, b.stop + math.ceil(self.reach_mm / d)))
+            for b, d, n in zip(boxes[0], spacing, mask.shape, strict=True)
+        )  # the organs plus the reach: nothing outside it is near
+        organs = sitk.GetImageFromArray(mask[box])
+        organs.SetSpacing(label_map.GetSpacing())
+        # SimpleITK's distance map: multithreaded and float32 (scipy's EDT on a whole-body box takes GBs)
+        distance = sitk.SignedMaurerDistanceMap(organs, insideIsPositive=False, squaredDistance=False,
+                                                useImageSpacing=True)  # fmt: skip
+        near[box] = sitk.GetArrayViewFromImage(distance) <= self.reach_mm
+        return near
 
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
         ml = self.main_organ_ml(label_map)
@@ -208,14 +235,20 @@ class TotalSegmentatorAddOn(AddOn):
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
         their parent organ (NV-Segment-CT's kidney cysts → kidney), structures it supersedes become its own, then the
-        add-on's voxels are written over, except on the structures it never replaces and its pieces under
-        MIN_PIECE_ML (left to the base map)."""
+        add-on's voxels are written over, except on the structures it never replaces, its pieces under MIN_PIECE_ML
+        (left to the base map) and, with `reach_mm`, pieces that don't come that close to its main organs."""
         merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
         free = ~np.isin(merged, list(self.protected_ids)) if self.protected_ids else np.True_
         min_voxels = MIN_PIECE_ML * 1000 / float(np.prod(label_map.GetSpacing()))
+        near = None if self.reach_mm is None else self.near_main(label_map)
+        if near is not None:  # absorbed base pieces far from the organ go: the base model's false positives
+            for own_id in set(self.absorbed_ids.values()):
+                absorbed = merged == own_id
+                merged[absorbed & ~touching(absorbed, near)] = 0
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
-            merged[without_specks((found == value) & free, min_voxels)] = shared_id
+            mask = without_specks((found == value) & free, min_voxels)
+            merged[mask if near is None else touching(mask, near)] = shared_id
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
@@ -325,6 +358,20 @@ class TotalSegmentatorAddOn(AddOn):
         }
 
 
+def touching(mask: np.ndarray, region: np.ndarray) -> np.ndarray:
+    """`mask` without its pieces (26-connected) that have no voxel in `region`."""
+    box = ndimage.find_objects(mask.astype(np.uint8))
+    if not box:
+        return mask
+    pieces, _ = ndimage.label(mask[box[0]], structure=CONNECTIVITY)
+    hit = np.zeros(pieces.max() + 1, bool)
+    hit[np.unique(pieces[region[box[0]]])] = True
+    hit[0] = False  # the background
+    kept = np.zeros_like(mask)
+    kept[box[0]] = hit[pieces]
+    return kept
+
+
 def without_specks(mask: np.ndarray, min_voxels: float) -> np.ndarray:
     """`mask` without its pieces (26-connected) under `min_voxels`."""
     box = ndimage.find_objects(mask.astype(np.uint8))
@@ -360,6 +407,7 @@ class KidneyAddOn(TotalSegmentatorAddOn):
 
 class LiverAddOn(TotalSegmentatorAddOn):
     name, task, main = "liver", "liver_vessels", ("liver",)
+    reach_mm = 10.0  # hepatic veins leave the liver for the vena cava just outside it
     kept: ClassVar = {"liver_vessels": "hepatic vessel"}  # not its liver tumours
 
 
@@ -376,6 +424,9 @@ class LungVesselsAddOn(TotalSegmentatorAddOn):
     }  # not its airways: the base map has them
     never_over = ("heart",)  # its "lung veins" reach into the left atrium: 116 mL of the heart on a whole-body scan
     absorbs: ClassVar = {"pulmonary vein": "lung veins"}  # else left as scraps between its veins
+    # The hilum: pulmonary arteries and veins leave the lungs for the heart. amos_0124's "lung vein" 259 mm away, by
+    # the hip, was the base model's "pulmonary vein".
+    reach_mm = 15.0
 
 
 class NeckVesselsAddOn(TotalSegmentatorAddOn):
@@ -390,6 +441,7 @@ class NeckVesselsAddOn(TotalSegmentatorAddOn):
 
 class CoronaryArteriesAddOn(TotalSegmentatorAddOn):
     name, task, main = "coronary_arteries", "coronary_arteries", ("heart",)
+    reach_mm = 10.0  # on the heart's surface, from the aortic root
     kept: ClassVar = {"coronary_arteries": "coronary arteries"}
 
 

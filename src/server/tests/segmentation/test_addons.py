@@ -390,6 +390,42 @@ def test_heart_side_addons_never_write_over_the_heart(predict):
     assert np.asarray(sitk.GetArrayViewFromImage(LungVesselsAddOn().hand_back(image(m))))[0, 30, 30] == veins
 
 
+def test_pieces_far_from_the_organ_are_dropped_own_and_absorbed(predict):
+    """Lung vessels keep only pieces within 15 mm of the lungs (SPACING 1 x 1 x 2 mm): their own and the base
+    pulmonary veins they take over (amos_0124: a "pulmonary vein" by the hip)."""
+    pv, veins, arteries = (labels.id_of(n) for n in ("pulmonary vein", "lung veins", "lung arteries"))
+    m = base_map()
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")  # z 4-20 mm, y 20-40 mm
+    m[11, 25, 5] = pv  # 4 mm below the lung: near
+    m[19, 2, 2] = pv  # 20 mm below it, 18 mm to its side: far
+    predict.output[3, 25, 0] = 3  # in the lung: kept
+    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    assert merged[11, 25, 5] == veins and merged[19, 2, 2] == 0
+    assert merged[3, 25, 0] == arteries
+
+
+def test_coronary_pieces_more_than_10_mm_from_the_heart_are_left_to_the_base_map(predict):
+    heart, coronary = labels.id_of("heart"), labels.id_of("coronary arteries")
+    value = next(iter(CoronaryArteriesAddOn.outputs))
+    m = base_map()
+    m[0:4, 0:20, 0:20] = heart  # 1600 voxels: 3.2 mL
+    predict.output[0, 5, 25] = value  # 6 mm from the heart: kept
+    predict.output[0, 5, 35] = value  # 16 mm (inside the 20 mm crop): dropped
+    merged = sitk.GetArrayViewFromImage(ready(CoronaryArteriesAddOn).run(image(m), image(m)))
+    assert merged[0, 5, 25] == coronary
+    assert merged[0, 5, 35] == m[0, 5, 35]
+
+
+def test_touching_keeps_whole_pieces_with_a_voxel_in_the_region():
+    mask = np.zeros((5, 5, 10), bool)
+    mask[2, 2, 0:4] = True  # one piece, its end in the region
+    mask[2, 2, 7:9] = True  # another, outside it
+    region = np.zeros_like(mask)
+    region[2, 2, 0] = True
+    kept = addons.touching(mask, region)
+    assert kept[2, 2, 0:4].all() and not kept[2, 2, 7:9].any()
+
+
 def test_specks_are_left_to_the_base_map(predict, monkeypatch):
     monkeypatch.setattr(addons, "MIN_PIECE_ML", 0.05)  # 25 voxels of 2 µL
     m = base_map()
