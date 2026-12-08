@@ -9,8 +9,9 @@ import SwiftUI
 
 /// Places the doctor's Scans tab can push to.
 enum ImagingRoute: Hashable {
-    /// One server record in the viewer.
-    case serverScan(APIRecord)
+    /// One server record in the viewer, with the server it's on (a scan opened by QR code or link can be on another
+    /// server than the one in Settings).
+    case serverScan(APIRecord, server: String)
 }
 
 extension View {
@@ -18,8 +19,8 @@ extension View {
     func imagingDestinations() -> some View {
         navigationDestination(for: ImagingRoute.self) { route in
             switch route {
-            case .serverScan(let record):
-                ServerScanViewerView(record: record)
+            case .serverScan(let record, let server):
+                ServerScanViewerView(record: record, serverAddress: server)
             }
         }
     }
@@ -150,7 +151,7 @@ struct ServerScansView: View {
         .padding(.vertical, Theme.Spacing.xs)
 
         if canOpen {
-            NavigationLink(value: ImagingRoute.serverScan(record)) { label }
+            NavigationLink(value: ImagingRoute.serverScan(record, server: appState.serverAddress)) { label }
                 .accessibilityHint("Opens the scan in the viewer.")
         } else {
             label

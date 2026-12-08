@@ -19,9 +19,12 @@ import SwiftUI
 /// phone only (`ScanAnnotationsStore`) and come back when the scan is opened again.
 struct ServerScanViewerView: View {
     let record: APIRecord
+    /// The server the record is on.
+    let serverAddress: String
 
-    init(record: APIRecord) {
+    init(record: APIRecord, serverAddress: String) {
         self.record = record
+        self.serverAddress = serverAddress
         _annotations = State(initialValue: ScanAnnotationsStore(recordID: record.id))
     }
 
@@ -150,7 +153,7 @@ struct ServerScanViewerView: View {
             }
         }
         .sheet(isPresented: $isShowingQR) {
-            ShowQRSheet(record: record)
+            ShowQRSheet(record: record, serverAddress: serverAddress)
         }
         .sheet(item: $pinEditor) { editor in
             pinSheet(editor)
@@ -405,7 +408,7 @@ struct ServerScanViewerView: View {
         phase = .downloading
         viewerModel = nil
         sliceState = .notStarted
-        guard let client = HoloServerSettings.client else {
+        guard let client = HoloServerSettings.url(from: serverAddress).map({ HoloServerClient(baseURL: $0) }) else {
             phase = .failed(HoloServerError.invalidAddress.localizedDescription)
             return
         }
@@ -549,7 +552,7 @@ struct ServerScanViewerView: View {
             sliceState = .unavailable
             return
         }
-        guard let client = HoloServerSettings.client else {
+        guard let client = HoloServerSettings.url(from: serverAddress).map({ HoloServerClient(baseURL: $0) }) else {
             sliceState = .failed(HoloServerError.invalidAddress.localizedDescription)
             return
         }

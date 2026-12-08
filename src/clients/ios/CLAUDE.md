@@ -22,7 +22,7 @@ Native iOS client for HoloRepository (UCL IXN). It shows the HoloRepository serv
 ## QR codes and links
 - A scan link is `holorepository://record/<id>?server=<address>`. `ScanLink.parse` is the only reader; it also takes http(s) links with `/record(s)/<id>` or `?record=`/`?id=`, and a bare id.
 - Doctor: "Show QR to patient" in the viewer (`ShowQRSheet`). Both roles: the Scan QR tab (camera, or paste a link). The app also opens `holorepository://` links from outside (`onOpenURL` → `AppState.pendingLink` → `opensPendingScanLinks`).
-- Opening a link finds the record on the link's server and saves that server as the address. A doctor's scan opens in the viewer; a patient's is saved to My scans (`OpenedScansStore`, on this phone) and opened.
+- Opening a link finds the record on the link's server and uses that server for this scan only (`ImagingRoute.serverScan` and `OpenedScan` carry it). It never changes the saved address, so a QR code can't move the app to another server. A doctor's scan opens in the viewer; a patient's is saved to My scans (`OpenedScansStore`, on this phone) and opened.
 - The target's Info settings (camera and local network usage descriptions, `NSAllowsLocalNetworking`, the `holorepository` URL type) are in Xcode. **Never hand-edit the Xcode project**; files in the folders are picked up automatically.
 
 ## Viewer

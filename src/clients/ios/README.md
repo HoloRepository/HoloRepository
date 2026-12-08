@@ -24,7 +24,7 @@ The role is picked on the first screen. It is a demo choice, not a sign-in: the 
    - **Simulator:** the default `http://127.0.0.1:8000` reaches a server running on the same Mac.
    - **iPhone:** use the Mac's network address (e.g. `http://192.168.1.20:8000`), with the server listening on the network (host `0.0.0.0`) and the phone on the same Wi‑Fi. Allow Local Network access when asked.
 
-Opening a QR code or link also sets the server address from the link.
+A QR code or link opens its scan from the server it names, for that scan only: the address in Settings doesn't change.
 
 ## How it fits together
 - The app only reads from the server: `GET /records` and `GET /files/{id}` (`Core/Services/HoloServerAPI.swift`). Files are downloaded once and cached. The CT is only downloaded when a 2D view is first opened, because it can be hundreds of MB.

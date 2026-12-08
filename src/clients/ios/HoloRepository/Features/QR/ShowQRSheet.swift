@@ -12,17 +12,19 @@ import SwiftUI
 /// the patient's phone knows where to download it from.
 struct ShowQRSheet: View {
     let record: APIRecord
+    /// The server the record is on.
+    let serverAddress: String
 
     @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
 
     private var link: ScanLink {
-        ScanLink(recordID: record.id, serverAddress: appState.serverAddress)
+        ScanLink(recordID: record.id, serverAddress: serverAddress)
     }
 
     /// 127.0.0.1 and localhost only mean "this device", so another phone can't use them.
     private var isLocalOnly: Bool {
-        guard let host = HoloServerSettings.url(from: appState.serverAddress)?.host()?.lowercased() else { return false }
+        guard let host = HoloServerSettings.url(from: serverAddress)?.host()?.lowercased() else { return false }
         return host == "localhost" || host == "127.0.0.1" || host == "::1"
     }
 
@@ -49,7 +51,7 @@ struct ShowQRSheet: View {
                     VStack(spacing: Theme.Spacing.xs) {
                         Text(record.title)
                             .font(.headline)
-                        Text(appState.serverAddress)
+                        Text(serverAddress)
                             .font(.subheadline)
                             .monospaced()
                             .foregroundStyle(.secondary)
@@ -57,7 +59,7 @@ struct ShowQRSheet: View {
                     .multilineTextAlignment(.center)
 
                     if isLocalOnly {
-                        Label("The server address is \(appState.serverAddress), which only works on this device. Set the computer's network address in Settings so the patient's phone can reach it.",
+                        Label("The server address is \(serverAddress), which only works on this device. Set the computer's network address in Settings so the patient's phone can reach it.",
                               systemImage: "exclamationmark.triangle")
                             .font(.subheadline)
                             .foregroundStyle(Theme.pending)

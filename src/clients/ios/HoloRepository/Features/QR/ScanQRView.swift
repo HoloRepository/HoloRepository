@@ -8,11 +8,12 @@
 import SwiftUI
 
 /// The Scan QR tab for both roles: reads a scan link, then finds that record on the server. If the link names a
-/// server, that server is used and saved in Settings, so a phone can reach a computer it hasn't been set up for.
+/// server, that server is used for this scan only: Settings keeps its own, so a QR code can't move the app to
+/// another server.
 struct ScanQRView: View {
     let role: AppRole
-    /// Called with the record once the server has it.
-    let onOpen: (APIRecord) -> Void
+    /// Called with the record and its server's address once the server has it.
+    let onOpen: (APIRecord, String) -> Void
 
     @Environment(AppState.self) private var appState
     @State private var isLooking = false
@@ -53,7 +54,7 @@ struct ScanQRView: View {
         isLooking = true
         defer { isLooking = false }
         switch await ScanLinkResolver.resolve(link, appState: appState) {
-        case .success(let record): onOpen(record)
+        case .success(let found): onOpen(found.record, found.serverAddress)
         case .failure(let error): failure = error.message
         }
     }
@@ -65,9 +66,14 @@ enum ScanLinkResolver {
         let message: String
     }
 
-    /// Uses the link's server if it names one, else the saved address; once the record is found there, that
-    /// server is saved in Settings.
-    static func resolve(_ link: ScanLink, appState: AppState) async -> Result<APIRecord, Failure> {
+    /// The record, and the address of the server it was found on.
+    struct Found {
+        let record: APIRecord
+        let serverAddress: String
+    }
+
+    /// Uses the link's server if it names one, else the saved address. The saved address never changes here.
+    static func resolve(_ link: ScanLink, appState: AppState) async -> Result<Found, Failure> {
         let address = link.serverAddress ?? appState.serverAddress
         guard let url = HoloServerSettings.url(from: address) else {
             return .failure(Failure(message: HoloServerError.invalidAddress.localizedDescription))
@@ -76,10 +82,7 @@ enum ScanLinkResolver {
             guard let record = try await HoloServerClient(baseURL: url).record(id: link.recordID) else {
                 return .failure(Failure(message: "The server at \(url.absoluteString) doesn't have this scan. It may have been deleted, or the code may be for a different server."))
             }
-            if url.absoluteString != appState.serverAddress {
-                appState.serverAddress = url.absoluteString
-            }
-            return .success(record)
+            return .success(Found(record: record, serverAddress: url.absoluteString))
         } catch {
             return .failure(Failure(message: "\(error.localizedDescription)\n\nServer: \(url.absoluteString)"))
         }
@@ -87,7 +90,7 @@ enum ScanLinkResolver {
 }
 
 #Preview {
-    ScanQRView(role: .patient) { _ in }
+    ScanQRView(role: .patient) { _, _ in }
         .environment(AppState(role: .patient))
         .patientStyle()
 }

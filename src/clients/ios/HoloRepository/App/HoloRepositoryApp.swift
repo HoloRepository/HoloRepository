@@ -57,7 +57,7 @@ private struct DemoServerScreen: View {
         .task {
             guard opensNewest, let client = HoloServerSettings.client,
                   let newest = try? await client.records().first(where: { $0.colouredMesh != nil }) else { return }
-            path = [.serverScan(newest)]
+            path = [.serverScan(newest, server: HoloServerSettings.address)]
         }
     }
 }

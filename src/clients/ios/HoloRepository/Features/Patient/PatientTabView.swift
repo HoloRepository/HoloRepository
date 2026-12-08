@@ -26,8 +26,8 @@ struct PatientTabView: View {
                 .tabItem { Label("My scans", systemImage: "cube") }
                 .tag(PatientTab.myScans)
 
-            ScanQRView(role: .patient) { record in
-                openedScans.add(record, serverAddress: appState.serverAddress)
+            ScanQRView(role: .patient) { record, server in
+                openedScans.add(record, serverAddress: server)
                 selection = .myScans
             }
             .tabItem { Label("Scan QR", systemImage: "qrcode.viewfinder") }
@@ -44,8 +44,8 @@ struct PatientTabView: View {
         }
         .patientStyle()
         // A holorepository:// link saves the scan in My scans, then opens it.
-        .opensPendingScanLinks { record in
-            openedScans.add(record, serverAddress: appState.serverAddress)
+        .opensPendingScanLinks { record, server in
+            openedScans.add(record, serverAddress: server)
             selection = .myScans
             if let scan = openedScans.scan(id: record.id) { myScansPath = [scan] }
         }

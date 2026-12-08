@@ -32,9 +32,9 @@ struct DoctorTabView: View {
             .tag(DoctorTab.scans)
 
             // A scanned scan opens in the Scans tab, so the camera stops and Back returns to the list.
-            ScanQRView(role: .doctor) { record in
+            ScanQRView(role: .doctor) { record, server in
                 selection = .scans
-                scansPath = [.serverScan(record)]
+                scansPath = [.serverScan(record, server: server)]
             }
             .tabItem { Label("Scan QR", systemImage: "qrcode.viewfinder") }
             .tag(DoctorTab.scanQR)
@@ -55,9 +55,9 @@ struct DoctorTabView: View {
         }
         .tint(Theme.doctorAccent)
         // A holorepository:// link opens the scan in the viewer, in the Scans tab.
-        .opensPendingScanLinks { record in
+        .opensPendingScanLinks { record, server in
             selection = .scans
-            scansPath = [.serverScan(record)]
+            scansPath = [.serverScan(record, server: server)]
         }
     }
 }

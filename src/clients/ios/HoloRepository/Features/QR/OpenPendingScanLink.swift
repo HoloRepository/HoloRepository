@@ -9,15 +9,15 @@ import SwiftUI
 
 extension View {
     /// Opens `AppState.pendingLink` (a holorepository:// link opened from outside the app) once this role's tabs
-    /// show: finds the record on the server, then calls `onOpen`. Shows progress meanwhile, and an alert if the
+    /// show: finds the record on the server, then calls `onOpen` with it and that server's address. Shows progress meanwhile, and an alert if the
     /// server doesn't have the scan or can't be reached.
-    func opensPendingScanLinks(_ onOpen: @escaping (APIRecord) -> Void) -> some View {
+    func opensPendingScanLinks(_ onOpen: @escaping (APIRecord, String) -> Void) -> some View {
         modifier(OpenPendingScanLink(onOpen: onOpen))
     }
 }
 
 private struct OpenPendingScanLink: ViewModifier {
-    let onOpen: (APIRecord) -> Void
+    let onOpen: (APIRecord, String) -> Void
 
     @Environment(AppState.self) private var appState
     @State private var isOpening = false
@@ -40,7 +40,7 @@ private struct OpenPendingScanLink: ViewModifier {
                 isOpening = false
                 appState.pendingLink = nil
                 switch result {
-                case .success(let record): onOpen(record)
+                case .success(let found): onOpen(found.record, found.serverAddress)
                 case .failure(let failure): appState.linkError = failure.message
                 }
             }
