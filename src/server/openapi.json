@@ -306,7 +306,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set for `mz3` files only. Show one style at a time and switch between them to toggle colours and textures."
+            "description": "Set for `mz3` files only. New results have only `textured`; older ones may also, or only, have `coloured`, with the same geometry."
           }
         },
         "type": "object",
@@ -412,7 +412,7 @@
           "textured"
         ],
         "title": "MeshStyle",
-        "description": "How a mesh is coloured. Both styles of one record share the same geometry."
+        "description": "How a mesh is coloured. Results list a `textured` mesh, which carries each vertex's tissue, so clients draw\neither style from it. Older results may also list a `coloured` one, or have only that."
       },
       "Record": {
         "properties": {
