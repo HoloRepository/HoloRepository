@@ -11,8 +11,8 @@ import SwiftUI
 /// Reads a scan link from a QR code with the camera, or from a pasted link. Shared by both roles: it only reads
 /// the link (`ScanLink.parse`); what happens next is up to the screen using it.
 ///
-/// The camera needs `NSCameraUsageDescription` in the target's Info settings. Without it (or without a camera,
-/// as in the Simulator, or without permission) only pasting is offered.
+/// The camera asks for permission the first time. If it's refused, the screen says so and offers a button to the
+/// app's page in the Settings app; with no camera (the Simulator) only pasting is offered.
 struct QRScannerView: View {
     /// One or two sentences above the camera, e.g. "Scan the QR code your doctor shows you."
     let instructions: String
@@ -21,6 +21,8 @@ struct QRScannerView: View {
     @State private var pasted = ""
     @State private var invalidMessage: String?
     @State private var cameraState = CameraState.current
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         ScrollView {
@@ -39,6 +41,10 @@ struct QRScannerView: View {
                 _ = await AVCaptureDevice.requestAccess(for: .video)
                 cameraState = .current
             }
+        }
+        // Coming back from the Settings app, camera access may have been turned on.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { cameraState = .current }
         }
     }
 
@@ -65,14 +71,24 @@ struct QRScannerView: View {
             ProgressView("Asking to use the camera…")
                 .frame(maxWidth: .infinity, minHeight: 200)
         case .denied:
-            cameraNote("Camera access is off", systemImage: "camera",
-                       text: "Turn on camera access for HoloRepository in the Settings app, or paste the link below.")
+            ContentUnavailableView {
+                Label("Camera access is off", systemImage: "camera")
+            } description: {
+                Text("To scan QR codes, turn on Camera for HoloRepository in the Settings app. Or paste the link below.")
+            } actions: {
+                Button("Open Settings") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityHint("Opens HoloRepository's page in the Settings app, to turn on the camera.")
+            }
+            .cardStyle()
         case .unavailable:
             cameraNote("No camera", systemImage: "camera",
                        text: "This device has no camera (the Simulator doesn't). Paste the link below instead.")
         case .notConfigured:
             cameraNote("Camera not set up", systemImage: "camera",
-                       text: "The app needs a camera usage description (NSCameraUsageDescription) before it can scan. Paste the link below instead.")
+                       text: "This build has no camera usage description (NSCameraUsageDescription), so it can't scan. Paste the link below instead.")
         }
     }
 
@@ -151,7 +167,8 @@ enum CameraState: Equatable {
 
 // MARK: - Camera preview
 
-/// The camera feed, reporting each QR code it reads (once per code, until a different one is seen).
+/// The camera feed, reporting each QR code it reads. A code held in view is reported once; moving it away for a
+/// few seconds lets it be scanned again (e.g. after the server couldn't be reached).
 private struct QRCameraView: UIViewControllerRepresentable {
     let onCode: (String) -> Void
 
@@ -172,6 +189,7 @@ private final class QRCameraController: UIViewController, AVCaptureMetadataOutpu
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var lastCode: String?
+    private var lastCodeTime = Date.distantPast
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -217,8 +235,12 @@ private final class QRCameraController: UIViewController, AVCaptureMetadataOutpu
                                     from connection: AVCaptureConnection) {
         let code = metadataObjects.compactMap { ($0 as? AVMetadataMachineReadableCodeObject)?.stringValue }.first
         MainActor.assumeIsolated {
-            guard let code, code != lastCode else { return }
+            guard let code else { return }
+            // While the same code stays in view it's reported once; after 3 s out of view it's read again.
+            let isRepeat = code == lastCode && Date.now.timeIntervalSince(lastCodeTime) < 3
             lastCode = code
+            lastCodeTime = .now
+            guard !isRepeat else { return }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             onCode?(code)
         }
