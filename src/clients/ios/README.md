@@ -8,7 +8,7 @@ The iPhone app for HoloRepository. It shows the CT scans that the HoloRepository
 The app only reads from the server. It doesn't upload scans or run segmentation: scans are sent to the server from the Windows or macOS app, or from the server's own page.
 
 <p>
-  <img src="docs/screenshots/viewer-3d.jpg" alt="Doctor's viewer: the organs the server found, in 3D" width="240">
+  <img src="docs/screenshots/viewer-3d.jpg" alt="Doctor's viewer: the organs the server found, in 3D with tissue textures" width="240">
   <img src="docs/screenshots/viewer-axial.jpg" alt="Doctor's viewer: an axial slice with the organs coloured in" width="240">
   <img src="docs/screenshots/patient-guided.jpg" alt="Patient's guided 3D view with a plain-language card" width="240">
 </p>
