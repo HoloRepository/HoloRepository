@@ -47,3 +47,17 @@ def test_mesh_labels_meshes_only_the_thin_labels_as_thin(monkeypatch):
     M.mesh_labels(data, np.eye(4), thin={2})
 
     assert seen == {8: False, 27: True}
+
+
+def test_thick_slices_smooth_the_kept_voxels_but_keep_the_vessel():
+    """5 mm slices: a vessel crossing them obliquely, 2 voxels wide in-plane, shifting 2 voxels per slice. The kept
+    voxels are smoothed across slices (no outline step per slice) and the vessel stays one piece."""
+    mask = np.zeros((40, 12, 14), bool)
+    for z in range(2, 12):
+        mask[2 * z : 2 * z + 2, 5:7, z] = True
+    affine = np.diag([0.8, 0.8, 5.0, 1.0])
+
+    mesh = M.meshing(mask, affine, thin=True)
+
+    assert len(mesh.split(only_watertight=False)) == 1
+    assert mesh.extents[2] > 40  # spans the 10 slices

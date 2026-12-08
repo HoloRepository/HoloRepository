@@ -18,6 +18,10 @@ MIN_SIGMA_MM = 1.5  # then blurred by this much, or 0.4 of the coarsest spacing:
 # cream). Meshed as thin, s0470's lung arteries keep the label map's 11 pieces and 82% of its volume (was 330 and 29%).
 THIN_SIGMA_MM = 0.75
 KEPT = 0.55  # thin labels: the fine grid's inside voxels stay at least this, above the 0.5 level
+# Slices further apart than this: thin labels' kept voxels are smoothed first (THIN_SIGMA_MM in-plane, 0.4 of each
+# spacing across), else each slice's outline shows as a step. A 5 mm MSD liver: hepatic vessels without steps, in 29
+# pieces and 39 mL against 16 and 44 mL kept exactly (the label map: 51 mL).
+THICK_SLICE_MM = 3.0
 PAD = 4  # voxels around a label's crop: room for the blur to fall to 0
 WORKERS = 8  # labels meshed at once: scipy, scikit-image and numpy release the GIL for most of the work
 
@@ -46,7 +50,14 @@ def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64], thin: 
     fine = ndimage.zoom(padded, spacing / GRID_MM, order=1, grid_mode=True, mode="grid-constant")
     sigma = max(THIN_SIGMA_MM if thin else MIN_SIGMA_MM, 0.4 * spacing.max())
     blurred = ndimage.gaussian_filter(fine, sigma=sigma / GRID_MM)
-    fine = np.maximum(blurred, np.where(fine >= 0.5, KEPT, 0).astype(np.float32)) if thin else blurred
+    if thin:  # every voxel inside stays inside: exactly, or smoothed first on thick slices
+        if spacing.max() > THICK_SLICE_MM:
+            smoothed = ndimage.gaussian_filter(fine, sigma=np.maximum(THIN_SIGMA_MM, 0.4 * spacing) / GRID_MM)
+            kept = np.minimum(smoothed, KEPT)
+        else:
+            kept = np.where(fine >= 0.5, KEPT, 0).astype(np.float32)
+        blurred = np.maximum(blurred, kept)
+    fine = blurred
     if fine.max() > 0.5:
         vertices, faces, _, _ = marching_cubes(fine, level=0.5, allow_degenerate=False)
         # grid_mode zoom: the fine grid's voxel centres sit at (i + 0.5) / zoom - 0.5 in the padded grid

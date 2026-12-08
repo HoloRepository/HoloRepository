@@ -107,6 +107,9 @@ class TotalSegmentatorAddOn(AddOn):
     # pieces: a "lung vein" in the pelvis is a false positive. None: kept wherever they are (an add-on whose main
     # organs are landmarks for the crop, not the organ its structures lie in).
     reach_mm: ClassVar[float | None] = None
+    # Its pieces under MIN_PIECE_ML are left to the base map (the lung model's specks); False keeps them all (a 4 mm
+    # kidney cyst is real).
+    drops_specks: ClassVar[bool] = True
     # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
     config: dict[
         str, Any
@@ -114,7 +117,7 @@ class TotalSegmentatorAddOn(AddOn):
     task_id: int
     licensed: bool  # TotalSegmentator's weights need a licence number (README, "Add-ons")
     crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around; empty: the whole scan
-    margin: list[int]  # voxels added around the crop on each axis
+    margin: list[int]  # mm added around the crop on each axis (TotalSegmentator's crop_addon)
     outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
     main_ids: frozenset[int]
     protected_ids: frozenset[int]
@@ -247,7 +250,8 @@ class TotalSegmentatorAddOn(AddOn):
                 absorbed = merged == own_id
                 merged[absorbed & ~touching(absorbed, near)] = 0
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
-            mask = without_specks((found == value) & free, min_voxels)
+            mask = (found == value) & free
+            mask = without_specks(mask, min_voxels) if self.drops_specks else mask
             merged[mask if near is None else touching(mask, near)] = shared_id
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
@@ -403,6 +407,7 @@ def _has_checkpoint(folder: Path) -> bool:
 class KidneyAddOn(TotalSegmentatorAddOn):
     name, task, main = "kidney", "kidney_cysts", ("left kidney", "right kidney")
     kept: ClassVar = {"kidney_cyst_left": "left kidney cyst", "kidney_cyst_right": "right kidney cyst"}
+    drops_specks = False
 
 
 class LiverAddOn(TotalSegmentatorAddOn):

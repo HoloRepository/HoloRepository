@@ -439,6 +439,14 @@ def test_specks_are_left_to_the_base_map(predict, monkeypatch):
     assert merged[8, 35, 35] == labels.id_of("right lung lower lobe")
 
 
+def test_small_kidney_cysts_are_kept(predict, monkeypatch):
+    monkeypatch.setattr(addons, "MIN_PIECE_ML", 0.05)  # 25 voxels of 2 µL
+    m = base_map()
+    predict.output[12, 22, 2] = 1  # one voxel: a speck for the vessel add-ons, a small cyst here
+    merged = sitk.GetArrayViewFromImage(ready(KidneyAddOn).run(image(m), image(m)))
+    assert merged[12, 22, 2] == LEFT_CYST
+
+
 def test_addon_without_crop_organs_runs_on_the_whole_scan(predict):
     assert AbdominalArteriesAddOn.crop_ids == frozenset()
     ready(AbdominalArteriesAddOn).run(image(base_map()), image(base_map()))  # the kidneys make it run
