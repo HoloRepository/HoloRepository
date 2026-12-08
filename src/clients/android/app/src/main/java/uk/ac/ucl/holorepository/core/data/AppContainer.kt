@@ -7,5 +7,6 @@ import java.io.File
 class AppContainer(context: Context) {
     val settings = SettingsRepository(context.applicationContext)
     val server = ServerRepository(settings)
+    val linkOpener = LinkOpener(server::records)
     val openedScans = OpenedScansStore(File(context.applicationContext.filesDir, OpenedScansStore.FILE_NAME))
 }

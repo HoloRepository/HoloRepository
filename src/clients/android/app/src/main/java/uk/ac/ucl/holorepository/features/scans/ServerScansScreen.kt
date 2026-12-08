@@ -42,7 +42,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +53,6 @@ import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.launch
 import uk.ac.ucl.holorepository.core.api.ApiRecord
 import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.Content
 import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.UiState
@@ -71,12 +69,13 @@ import uk.ac.ucl.holorepository.ui.theme.Spacing
 /** The doctor's Scans tab: the server's scans, newest first (as iOS `ServerScansView`). */
 @Composable
 fun ServerScansScreen(
+    /** Opens a scan, with the address of the server it's on. */
+    onOpen: (ApiRecord, String) -> Unit,
     viewModel: ServerScansViewModel = viewModel(factory = ServerScansViewModel.Factory),
     serverSettings: ServerSettingsViewModel = viewModel(factory = ServerSettingsViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     var editingAddress by rememberSaveable { mutableStateOf(false) }
     if (editingAddress) {
         ServerAddressDialog(current = state.address, onSave = serverSettings::save, onDismiss = { editingAddress = false })
@@ -87,8 +86,7 @@ fun ServerScansScreen(
         onQuery = viewModel::setQuery,
         onRefresh = viewModel::refresh,
         onChangeAddress = { editingAddress = true },
-        // The viewer arrives in android/3-viewer.
-        onOpen = { scope.launch { snackbar.showSnackbar("The viewer comes in a later update.") } },
+        onOpen = { onOpen(it, state.address) },
     )
 }
 
