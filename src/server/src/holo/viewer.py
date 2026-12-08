@@ -174,7 +174,7 @@ VIEWER_HTML = """<!doctype html>
           <span>Circulatory system add-ons</span> <span class="addon-count">(none)</span>
         </summary>
         <div class="addon-list" id="circulatory-list">
-        <label><input type="checkbox" name="addons" value="heart_chambers"> Heart chambers and pulmonary artery *</label>
+        <label><input type="checkbox" name="addons" value="heart_chambers"> Cardiac anatomy: chambers, myocardium, pulmonary artery *</label>
         <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
         <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
         <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
@@ -745,6 +745,8 @@ const organSubgroups = {
   ],
   "Internal Organs": [
     { name: "Lung Lobes", pattern: /^(left|right) lung .+ lobe$/i },
+    // the Cardiac anatomy add-on's parts of the heart, shown and hidden together
+    { name: "Heart", pattern: /^(heart|myocardium|(left|right) (atrium|ventricle))$/i, min: 2 },
   ],
 };
 
@@ -831,7 +833,7 @@ function organGroupRows(name, members) {
   const rows = [];
   for (const rule of organSubgroups[name] ?? []) {
     const matching = Array.from(remaining).filter(({ label }) => rule.pattern.test(organName(label)));
-    if (!matching.length) continue;
+    if (matching.length < (rule.min ?? 1)) continue;  // a lone heart (no chambers) stays a row of its own
     if (rule.compare) matching.sort(rule.compare);
     for (const part of matching) remaining.delete(part);
     rows.push(organGroup(rule.name, matching, matching.map(organRow)));

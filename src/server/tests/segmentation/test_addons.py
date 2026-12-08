@@ -552,7 +552,8 @@ def test_heart_chambers_write_only_over_the_heart_and_empty_space(predict):
 
 
 def test_the_heart_beyond_the_chambers_goes_to_the_nearest_one(predict):
-    """Where the base heart is larger than the chambers, each voxel joins the nearest; over 10 mm away it stays heart."""
+    """Where the base heart is larger than the chambers, each voxel joins the nearest; over 10 mm away it goes, so
+    no heart of its own is left."""
     m = heart_map()
     m[0:4, 0:20, 0:12] = 0  # no liver beside it: the heart's own space
     m[0:4, 0:20, 0:20] = HEART
@@ -562,7 +563,8 @@ def test_the_heart_beyond_the_chambers_goes_to_the_nearest_one(predict):
     assert (merged[0:4, 0:2, 22:30] == CHAMBER["left atrium"]).all()  # a rim beside the atrium
     assert (merged[0:4, 0:2, 31:40] == CHAMBER["left ventricle"]).all()
     assert (merged[0:4, 5:20, 13:22] == CHAMBER["left atrium"]).all()  # within 10 mm of it
-    assert (merged[0:4, 5:20, 0:10] == HEART).all()  # further
+    assert (merged[0:4, 5:20, 0:10] == 0).all()  # further: a stray scrap
+    assert not (merged == HEART).any()
 
 
 def test_heart_add_ons_after_the_chambers_find_the_heart_in_its_parts(predict):

@@ -126,8 +126,9 @@ class TotalSegmentatorAddOn(AddOn):
     # structures and the organ each of them is a part of: chambers inside the heart or outside every organ, never over
     # the aorta or the lungs, so no neighbour loses voxels to it.
     writes_over: ClassVar[tuple[str, ...] | None] = None
-    # An organ it splits into its structures: what the base map has of it beyond them goes to the nearest one (within
-    # FILL_MM), so no loose shell of the organ is left where the two models' outlines differ.
+    # An organ it splits into its structures: what the base map has of it beyond them goes to the nearest one within
+    # FILL_MM, so no loose shell of the organ is left where the two models' outlines differ; further away, it's a
+    # stray scrap of the base model's and goes. The organ itself is then left out of the map.
     fills: ClassVar[str | None] = None
     # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
     absorbs: ClassVar[dict[str, str]] = {}
@@ -424,9 +425,9 @@ class TotalSegmentatorAddOn(AddOn):
 
 
 def fill_nearest(array: np.ndarray, organ_id: int, ids: Collection[int], spacing: Sequence[float]) -> None:
-    """Give each `organ_id` voxel in `array` ([Z, Y, X], changed in place) the nearest of `ids` within FILL_MM; those
-    further from every one keep `organ_id`. Only the organ's box plus FILL_MM is searched: the nearest-voxel indices
-    of a whole 0.5 mm heart would take GBs."""
+    """Give each `organ_id` voxel in `array` ([Z, Y, X], changed in place) the nearest of `ids` within FILL_MM, and
+    those further from every one background. Only the organ's box plus FILL_MM is searched: the nearest-voxel indices
+    of a whole 0.5 mm heart would take GBs. Nothing changes when none of `ids` is near the organ (no structures found)."""
     left = array == organ_id
     if not (found := ndimage.find_objects(left.astype(np.uint8))):
         return
@@ -448,6 +449,7 @@ def fill_nearest(array: np.ndarray, organ_id: int, ids: Collection[int], spacing
     mm = np.sqrt(sum(((n - w) * d) ** 2 for n, w, d in zip(nearest, where, spacing, strict=True)))
     close = mm <= FILL_MM
     region[tuple(w[close] for w in where)] = region[tuple(n[close] for n in nearest)]
+    region[tuple(w[~close] for w in where)] = 0
 
 
 def touching(mask: np.ndarray, region: np.ndarray) -> np.ndarray:
