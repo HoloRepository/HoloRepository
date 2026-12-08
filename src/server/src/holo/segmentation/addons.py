@@ -71,7 +71,9 @@ MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this vol
 MIN_PIECE_ML = 0.05
 # An add-on's labels back onto the CT's grid: each label resampled linearly on its own, in its box (TotalSegmentator's
 # higher_order_resampling), not nearest-neighbour, which leaves blocky edges on scans finer than the model's grid.
-SMOOTH_LABELS = False
+# HaN-Seg (42 scans, cream): optic nerves +0.02 Dice, eyes, parotids and brainstem +0.002, submandibular glands -0.008;
+# TotalSegmentator's structures unchanged; a few seconds per job.
+SMOOTH_LABELS = True
 RESAMPLE_THREADS = 4
 FILL_MM = 10.0  # `fills`: how far the organ's voxels beyond its structures may be given to the nearest one
 
