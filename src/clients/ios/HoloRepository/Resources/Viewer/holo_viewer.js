@@ -21,6 +21,8 @@
 //   case.mesh:      one whole mesh, e.g. the server's coloured mesh with every organ in it, drawn in its own colours.
 //                   It isn't a structure, so it can't be hidden, faded or tapped on its own.
 //   structure.mesh: that structure's own mesh, for when meshes come one per organ: shown, hidden, faded and tapped.
+//   structure.textured: true when that mesh is the server's textured style (tissue data in its vertex colours): it is
+//                   drawn with the server's tissue shader and textures (holo_tissue.js) instead of in colorHex.
 //   Mesh paths are relative to this page, e.g. "server/<name>.mz3"; the app serves them. Meshes are in RAS mm.
 //
 // slices = { ct: "server/<name>.nii", labels: "server/<name>.nii" or null, labelValues: { structureId: value } }
@@ -52,6 +54,7 @@
   var highlighted = null; // structure id
   var labelValues = {}; // structure id -> label value in the label map
   var meshesReady = Promise.resolve();
+  var tissueShader = null; // the tissue shader, added to NiiVue the first time a textured mesh is shown
   var LABEL_OPACITY = 0.5, DIMMED = 0.15;
   var AXIS = { sagittal: 0, coronal: 1, axial: 2 }; // which crosshair coordinate a 2D view steps through
   var tool = "none";
@@ -182,7 +185,8 @@
     var fileName = function (path) { return String(path).split("/").pop(); };
     var withMeshes = viewerCase.structures.filter(function (s) { return s.mesh; });
     var list = withMeshes.map(function (s) {
-      return { url: s.mesh, name: fileName(s.mesh), rgba255: rgba255(s.colorHex, 1) };
+      // A textured mesh in white, so its vertex colours (the tissue data) reach the shader unchanged.
+      return { url: s.mesh, name: fileName(s.mesh), rgba255: s.textured ? [255, 255, 255, 255] : rgba255(s.colorHex, 1) };
     });
     if (viewerCase.mesh) {
       // White, so the mesh's own per-vertex colours show unchanged.
@@ -196,7 +200,25 @@
       var structure = byName[mesh.name];
       if (structure) { structures[structure.id] = { structure: structure, mesh: mesh }; }
     });
+    applyTissueShader(withMeshes);
     return true;
+  }
+
+  // Draws the textured structures with the server's tissue shader; the textures load once, in the background.
+  function applyTissueShader(withMeshes) {
+    var textured = withMeshes.filter(function (s) { return s.textured && structures[s.id]; });
+    if (textured.length === 0 || !window.HoloTissue) { return; }
+    try {
+      if (!tissueShader) { tissueShader = window.HoloTissue.addTissueShader(nv); }
+      tissueShader.setTextured(true);
+      textured.forEach(function (s) { nv.setMeshShader(structures[s.id].mesh.id, tissueShader.index); });
+      tissueShader.loadTextures().catch(function (error) {
+        // The shader then draws each tissue in its flat colour.
+        console.warn("Tissue textures not loaded: " + (error && error.message ? error.message : error));
+      });
+    } catch (error) {
+      console.warn("Tissue shader not available: " + (error && error.message ? error.message : error));
+    }
   }
 
   function clampZoom() {

@@ -73,17 +73,21 @@ nonisolated enum MZ3 {
         }
     }
 
-    /// Writes faces and vertices only, uncompressed: the viewer colours each organ by its structure colour.
-    static func write(_ mesh: SurfaceMesh) -> Data {
-        var data = Data(capacity: 16 + mesh.indices.count * 4 + mesh.vertices.count * 4)
+    /// Writes the mesh uncompressed. Without `colours` (the default) only faces and vertices are written, and the
+    /// viewer colours the organ by its structure colour; with them, the per-vertex RGBA too (the textured style
+    /// keeps its tissue data that way).
+    static func write(_ mesh: SurfaceMesh, colours: Bool = false) -> Data {
+        let rgba = colours ? mesh.colours.flatMap { $0.count == mesh.vertexCount * 4 ? $0 : nil } : nil
+        var data = Data(capacity: 16 + mesh.indices.count * 4 + mesh.vertices.count * 4 + (rgba?.count ?? 0))
         func append<T>(_ value: T) { withUnsafeBytes(of: value) { data.append(contentsOf: $0) } }
         append(magic.littleEndian)
-        append((facesBit | verticesBit).littleEndian)
+        append((facesBit | verticesBit | (rgba == nil ? 0 : rgbaBit)).littleEndian)
         append(UInt32(mesh.triangleCount).littleEndian)
         append(UInt32(mesh.vertexCount).littleEndian)
         append(UInt32(0))
         mesh.indices.withUnsafeBytes { data.append(contentsOf: $0) }
         mesh.vertices.withUnsafeBytes { data.append(contentsOf: $0) }
+        if let rgba { data.append(contentsOf: rgba) }
         return data
     }
 }
