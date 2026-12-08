@@ -1,47 +1,119 @@
-# HoloRepository iOS app
+# HoloRepository for iPhone
 
-An iPhone client for the HoloRepository server's CT scans.
+The iPhone app for HoloRepository. It shows the CT scans that the HoloRepository server has segmented. Doctors and patients use it differently:
 
-- **Doctor:** browse the server's scans and open one in a viewer with Axial, Coronal, Sagittal and 3D views. Find an organ, measure distances, and add pins with short notes. Show the patient a QR code for the scan.
-- **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone and opens in a simple guided 3D view.
+- **Doctor:** browse the server's scans and open one as 2D slices (axial, coronal, sagittal) or as a 3D model of the organs. Find an organ, measure distances and add pins with short notes. Then show the patient a QR code for the scan.
+- **Patient:** scan the doctor's QR code. The scan opens in a simple guided 3D view, in plain language, and stays in **My scans** on the phone.
 
-Doctors also have Video Meeting and Reports tabs, and patients a Reports tab. These say "Coming soon" for now.
+The app only reads from the server. It doesn't upload scans or run segmentation: scans are sent to the server from the Windows or macOS app, or from the server's own page.
 
-The role is picked on the first screen. It is a demo choice, not a sign-in: the server has no accounts.
+<p>
+  <img src="docs/screenshots/viewer-3d.jpg" alt="Doctor's viewer: the organs the server found, in 3D" width="240">
+  <img src="docs/screenshots/viewer-axial.jpg" alt="Doctor's viewer: an axial slice with the organs coloured in" width="240">
+  <img src="docs/screenshots/patient-guided.jpg" alt="Patient's guided 3D view with a plain-language card" width="240">
+</p>
+
+## Features
+
+### Doctor
+- **Scans:** the server's finished scans, newest first, with search by name or scan ID and pull to refresh.
+- **Viewer:** one large view that switches between **Axial**, **Coronal**, **Sagittal** and **3D**.
+- **3D model:** the server's organ surfaces, split into one piece per organ. Turn the model by dragging and zoom by pinching. Tap an organ to see its name.
+- **Slices:** the CT with each organ coloured in. The colours match the 3D model. Move through the scan with the slider, and tap to move the crosshair and see the name of the structure under it. The CT is downloaded the first time a slice view is opened, with progress shown.
+- **Structures:**
+  - every structure the server found, in groups (lesions, organs, vessels, bones, muscles)
+  - the volume the server measured for each
+  - show or hide one structure, or show only it
+  - make a whole group see-through
+  - **Show all** and **Show relevant**: the latter hides bones and muscles so the organs can be seen
+- **Find an organ:** search the structures, then highlight one. The others are dimmed and the slices move to it.
+- **Measure:** drag across a slice. The length in mm is drawn on that slice.
+- **Pins:** a numbered pin with a short note at the crosshair. It shows in 3D and on the slices through it.
+- **Pins and measurements list:** tap an item to jump to it. Pins and measurements are saved on the phone per scan and come back when the scan is reopened.
+- **Show QR to patient:** a QR code and a share link for the scan.
+- **Video Meeting** and **Reports** tabs: these say "Coming soon" for now.
+
+### Patient
+- **Scan QR:** scan the doctor's QR code with the camera, or paste the link.
+- **My scans:** the scans opened on this phone. Swipe to remove one.
+- **Guided 3D view:**
+  - 3D only, with the main organs first; **Show more** (the eye button) adds bones and muscles
+  - a short card that says what you're looking at, in plain language
+  - tap a part to see its name
+- **Reports** tab: says "Coming soon" for now. The server has no reports.
+
+### Both
+- The first screen asks **Doctor** or **Patient**. This is a demo choice, not a sign-in: the server has no accounts. **Settings › Switch view** changes it.
+- **Settings** also holds the server address.
+- The app follows the phone's light or dark setting. The viewer is always dark. It supports Dynamic Type and VoiceOver.
+
+## Screenshots
+
+| Choose a view | Scans | Structures |
+| --- | --- | --- |
+| <img src="docs/screenshots/role-picker.jpg" alt="Choosing Doctor or Patient" width="240"> | <img src="docs/screenshots/scans.jpg" alt="The server's scans, newest first" width="240"> | <img src="docs/screenshots/structures.jpg" alt="Structures sheet with volumes, show only and show or hide" width="240"> |
+
+| Slices | Show QR to patient | Patient: tap a part |
+| --- | --- | --- |
+| <img src="docs/screenshots/viewer-axial.jpg" alt="Axial slice with the crosshair on the liver" width="240"> | <img src="docs/screenshots/show-qr.jpg" alt="QR code and share link for a scan" width="240"> | <img src="docs/screenshots/patient-tapped.jpg" alt="Patient's view naming the part tapped" width="240"> |
+
+The scan shown is a small, low-resolution CT (122 × 101 × 30 voxels, 3 mm), so the slices look blocky.
 
 ## Requirements
-- Xcode (built and tested with Xcode 27.2), iOS 17 or later, iPhone (no iPad layout).
-- A running HoloRepository server (`src/server`) with at least one finished record.
+- Xcode 27.2 (the version the app is built and tested with), on a Mac
+- iPhone with iOS 17 or later; there is no iPad layout
+- A running HoloRepository server (`src/server`) with at least one finished scan
 
 ## Build and run
-1. Open `HoloRepository.xcodeproj` and run the **HoloRepository** scheme on an iPhone simulator or device.
-2. Command line, from this folder:
+1. Open `HoloRepository.xcodeproj` and run the **HoloRepository** scheme (⌘R) on an iPhone simulator or device.
+2. Or build from the command line, in this folder:
    ```
    xcodebuild -project HoloRepository.xcodeproj -scheme HoloRepository \
      -destination 'generic/platform=iOS Simulator' build
    ```
-3. Choose Doctor or Patient. The server address is in **Settings**:
-   - **Simulator:** the default `http://127.0.0.1:8000` reaches a server running on the same Mac.
-   - **iPhone:** use the Mac's network address (e.g. `http://192.168.1.20:8000`), with the server listening on the network (host `0.0.0.0`) and the phone on the same Wi‑Fi. Allow Local Network access when asked.
 
-A QR code or link opens its scan from the server it names, for that scan only: the address in Settings doesn't change.
+Pull requests and pushes to `main` that touch `src/clients/ios/` run the [iOS client workflow](../../../.github/workflows/ios-client.yml), which builds the app for the Simulator.
 
-## How it fits together
-- The app only reads from the server: `GET /records` and `GET /files/{id}` (`Core/Services/HoloServerAPI.swift`). Files are downloaded once and cached. The CT is only downloaded when a 2D view is first opened, because it can be hundreds of MB.
-- The 3D and 2D views are a web viewer (`HoloRepository/Resources/Viewer`, NiiVue 0.69.0) in a web view, driven through `ViewerBridge`.
-- The server sends all organs as one mesh. The app splits it into organs with the label map, as the Windows client does, and names them from the record's `labels.json`, or from the bundled copy if the record has none.
-- Saved on the phone only:
-  - the role and server address
-  - the patient's opened scans
-  - the doctor's pins and measurements (per scan, in Application Support)
+## Try it with the server
+1. Start the server. From `src/server`:
+   ```
+   uv run fastapi run src/holo/main.py
+   ```
+   Wait for `Ready in … s` in the log. Scans are segmented on the server, using its page at <http://127.0.0.1:8000/> or the Windows or macOS app. A scan needs a finished job before it can be opened on the phone.
+2. Set the server address in the app's **Settings**:
+   - **Simulator:** the default `http://127.0.0.1:8000` reaches a server on the same Mac.
+   - **iPhone:** use the Mac's network address (e.g. `http://192.168.1.20:8000`). The phone must be on the same network. `fastapi run` already listens on the network. Allow Local Network access when asked. Some networks, such as eduroam, block one device from reaching another; a phone hotspot works.
+3. **Doctor:** choose **Doctor**, open **Scans** and tap a scan. Try 3D, the slice views, **Structures**, **Measure** and **Add pin**.
+4. **Patient:** in the doctor's viewer, tap the QR button. On the patient's phone, choose **Patient**, open **Scan QR** and scan the code. In the Simulator, use **Share link**, then paste the link in **Scan QR**.
 
-  Nothing is uploaded.
+A QR code made with `127.0.0.1` only works on the same device. The app warns about this, as shown in the screenshot above.
 
 ## Scan links
 Format: `holorepository://record/<id>?server=<address>`. You can open one in three ways:
 - the Scan QR tab (camera, or paste the link)
 - the iPhone Camera app (scan the doctor's QR code)
 - Safari's address bar
+
+A link opens its scan from the server it names, for that scan only. The address in Settings doesn't change, so a QR code can't move the app to another server.
+
+## How it works
+The screens are SwiftUI. The 3D model and the slices are drawn by [NiiVue](https://niivue.com) 0.69.0, in a web view (`HoloRepository/Resources/Viewer`). NiiVue is bundled, so the viewer never loads anything from the internet.
+
+The app uses two routes of the server's API (`src/server/API contract.md`):
+
+1. `GET /records` lists the server's scans and their files.
+2. `GET /files/{id}` downloads a scan's files. Each is downloaded once and kept in a cache for that server:
+   - `mz3`: the 3D model, in the `coloured` style
+   - `nifti_segmented`: the label map, which holds one structure number per voxel
+   - `label_table`: each structure's name, its group and its volume in mL
+   - `nifti`: the CT itself. It can be hundreds of MB, so it is only downloaded when a slice view is first opened.
+
+The server sends every organ in one 3D model. The app splits it into one piece per organ using the label map, as the Windows app does. It names each piece from the label table, or from a bundled copy of the server's labels if a scan has none.
+
+Saved on the phone only, never uploaded:
+- the role and server address
+- the patient's opened scans
+- the doctor's pins and measurements, per scan
 
 ## Debug launch arguments
 Set these in the Xcode scheme, or use `xcrun simctl launch <device> uk.ac.ucl.holorepository <args>`.
@@ -60,9 +132,25 @@ Set these in the Xcode scheme, or use `xcrun simctl launch <device> uk.ac.ucl.ho
 | `-demoPin <note>` | Adds a pin with that note at the crosshair | Debug |
 | `-demoAnnotations YES` | Opens the pins and measurements list | Debug |
 
+## Project layout
+```
+HoloRepository/
+├── App/            app entry, role and server address, opening links
+├── Core/           theme, models, server API and file cache, organ splitting, scan links, saved data, viewer bridge
+├── Features/       role picker, doctor (scans, viewer, structures, pins), patient (My scans, guided view), QR, settings
+├── Components/     shared views such as the "Coming soon" page
+└── Resources/      assets, the bundled server labels, the NiiVue viewer
+docs/               APP_PLAN.md and screenshots
+```
+
 ## Known limitations
 - The role picker is not authentication: anyone can choose either role.
 - The server has no authentication, so anyone with a QR code or record id can open that scan.
-- Measurements and pins are saved only on the phone they were made on.
+- Measurements and pins are saved only on the phone they were made on. They aren't shared with other clinicians or the patient.
 - Large CT downloads may be slow on mobile data.
-- iPhone only.
+- iPhone only, CT only.
+- Server records have no patient or date, so scans aren't linked to patients.
+
+## Privacy
+- The app has no accounts and no telemetry. It only talks to the HoloRepository server whose address is set in Settings, or that a scan link names.
+- Downloaded scan files stay in the app's cache on the phone. Pins, measurements and the patient's list of scans never leave the phone.
