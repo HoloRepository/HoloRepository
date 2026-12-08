@@ -1,0 +1,24 @@
+# Gradle and build output
+.gradle/
+build/
+.kotlin/
+.externalNativeBuild/
+.cxx/
+captures/
+
+# Machine-specific (the Android SDK path)
+local.properties
+
+# Android Studio: only the shared code style is kept
+.idea/*
+!.idea/codeStyles/
+*.iml
+
+# Packages and signing keys
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# macOS
+.DS_Store

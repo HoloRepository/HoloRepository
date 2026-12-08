@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Debug builds only: plain http to any address, so a phone on the same Wi-Fi can reach the HoloRepository
+    server on the Mac's network address. The Android version of iOS NSAllowsLocalNetworking; release builds use
+    src/main/res/xml/network_security_config.xml, which allows http only to local addresses.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

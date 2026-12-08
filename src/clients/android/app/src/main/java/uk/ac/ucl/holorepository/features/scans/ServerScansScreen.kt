@@ -1,0 +1,244 @@
+package uk.ac.ucl.holorepository.features.scans
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.tooling.preview.PreviewLightDark
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import uk.ac.ucl.holorepository.core.api.ApiRecord
+import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.Content
+import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.UiState
+import uk.ac.ucl.holorepository.features.settings.ServerAddressDialog
+import uk.ac.ucl.holorepository.features.settings.ServerSettingsViewModel
+import uk.ac.ucl.holorepository.ui.components.HoloScreen
+import uk.ac.ucl.holorepository.ui.components.MessageState
+import uk.ac.ucl.holorepository.ui.theme.HoloRepositoryTheme
+import uk.ac.ucl.holorepository.ui.theme.HoloTheme
+import uk.ac.ucl.holorepository.ui.theme.MinTouchTarget
+import uk.ac.ucl.holorepository.ui.theme.Radius
+import uk.ac.ucl.holorepository.ui.theme.Spacing
+
+/** The doctor's Scans tab: the server's scans, newest first (as iOS `ServerScansView`). */
+@Composable
+fun ServerScansScreen(
+    viewModel: ServerScansViewModel = viewModel(factory = ServerScansViewModel.Factory),
+    serverSettings: ServerSettingsViewModel = viewModel(factory = ServerSettingsViewModel.Factory),
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var editingAddress by rememberSaveable { mutableStateOf(false) }
+    if (editingAddress) {
+        ServerAddressDialog(current = state.address, onSave = serverSettings::save, onDismiss = { editingAddress = false })
+    }
+    ServerScansContent(
+        state = state,
+        snackbar = snackbar,
+        onQuery = viewModel::setQuery,
+        onRefresh = viewModel::refresh,
+        onChangeAddress = { editingAddress = true },
+        // The viewer arrives in android/3-viewer.
+        onOpen = { scope.launch { snackbar.showSnackbar("The viewer comes in a later update.") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ServerScansContent(
+    state: UiState,
+    snackbar: SnackbarHostState,
+    onQuery: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onChangeAddress: () -> Unit,
+    onOpen: (ApiRecord) -> Unit,
+) {
+    HoloScreen(title = "Scans", snackbarHostState = snackbar) { padding ->
+        val modifier = Modifier.fillMaxSize().padding(padding)
+        when (val content = state.content) {
+            Content.Loading -> Column(
+                modifier, horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Spacing.s, Alignment.CenterVertically),
+            ) {
+                CircularProgressIndicator()
+                Text("Checking the server…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            is Content.Failed -> MessageState(
+                icon = Icons.Outlined.WifiOff,
+                title = "Can't reach the server",
+                message = "${content.message}\n\nServer: ${state.address}",
+                modifier = modifier,
+                actionLabel = "Try again", onAction = onRefresh,
+                secondaryLabel = "Change server address", onSecondary = onChangeAddress,
+            )
+
+            is Content.Loaded -> PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = onRefresh,
+                                                  modifier = modifier) {
+                if (content.records.isEmpty()) {
+                    MessageState(
+                        icon = Icons.Outlined.Inbox,
+                        title = "No scans on the server yet",
+                        message = "Upload a CT on the server's own page (${state.address}). When it has finished, pull down to refresh.",
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        actionLabel = "Refresh", onAction = onRefresh,
+                    )
+                } else {
+                    ScanList(state, content.records, onQuery, onOpen)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanList(state: UiState, records: List<ApiRecord>, onQuery: (String) -> Unit, onOpen: (ApiRecord) -> Unit) {
+    val shown = state.shown.orEmpty()
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(Spacing.m),
+        verticalArrangement = Arrangement.spacedBy(Spacing.s),
+    ) {
+        item { SearchField(state.query, onQuery) }
+        if (shown.isEmpty()) {
+            item {
+                MessageState(
+                    icon = Icons.Outlined.SearchOff,
+                    title = "No results for \"${state.query.trim()}\"",
+                    message = "Check the spelling or try a new search.",
+                    modifier = Modifier.heightIn(min = 240.dp),
+                )
+            }
+        } else {
+            item {
+                val shape = RoundedCornerShape(Radius.card)
+                Column(
+                    Modifier.clip(shape).background(HoloTheme.colors.card, shape)
+                        .border(1.dp, HoloTheme.colors.cardBorder, shape)
+                ) {
+                    shown.forEachIndexed { index, record ->
+                        if (index > 0) HorizontalDivider(color = HoloTheme.colors.cardBorder)
+                        ScanRow(record, isNewest = record.id == records.first().id, onOpen = onOpen)
+                    }
+                }
+            }
+        }
+        item {
+            Text(
+                "${records.size} ${if (records.size == 1) "scan" else "scans"} on ${state.address}, newest first.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.m),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchField(query: String, onQuery: (String) -> Unit) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQuery,
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Search name or scan ID") },
+        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQuery("") }) { Icon(Icons.Outlined.Close, contentDescription = "Clear search") }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(Radius.button),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = HoloTheme.colors.card, focusedContainerColor = HoloTheme.colors.card,
+            unfocusedBorderColor = HoloTheme.colors.cardBorder,
+        ),
+    )
+}
+
+/** One scan: its name (or "Scan 1a2b3c4d") and "Newest · Ready to view". Opens only with a 3D model. */
+@Composable
+private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) -> Unit) {
+    val canOpen = record.colouredMesh != null
+    val detail = ServerScansViewModel.detail(record, isNewest)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { if (canOpen) it.clickable(onClickLabel = "Open the scan in the viewer") { onOpen(record) } else it }
+            .semantics(mergeDescendants = true) { contentDescription = "${record.title}. $detail" }
+            .padding(horizontal = Spacing.m, vertical = Spacing.s)
+            .heightIn(min = MinTouchTarget),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+            Text(record.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (canOpen) {
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@PreviewLightDark
+@Composable
+private fun ServerScansErrorPreview() {
+    HoloRepositoryTheme {
+        ServerScansContent(
+            state = UiState(address = "http://10.0.2.2:8000",
+                            content = Content.Failed("Can't reach the HoloRepository server. Check it's running and that this phone is on the same network.")),
+            snackbar = remember { SnackbarHostState() }, onQuery = {}, onRefresh = {}, onChangeAddress = {}, onOpen = {},
+        )
+    }
+}
