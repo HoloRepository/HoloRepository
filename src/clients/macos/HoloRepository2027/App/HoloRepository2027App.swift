@@ -65,6 +65,9 @@ private struct AppCommands: Commands {
             Divider()
             Button("Reset View") { model.viewer.resetView() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button("Delete All Measurements") { model.viewer.deleteAllMeasurements() }
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                .disabled(model.viewer.measurements.isEmpty)
             Divider()
         }
     }

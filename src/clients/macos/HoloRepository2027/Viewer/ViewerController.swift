@@ -7,6 +7,19 @@ import WebKit
 /// `log stream --predicate 'subsystem == "uk.ac.ucl.holorepository2027"'`
 private let viewerLog = Logger(subsystem: "uk.ac.ucl.holorepository2027", category: "viewer")
 
+/// A line drawn with the Measure tool.
+struct Measurement: Identifiable, Hashable {
+    /// Its place in the page's list, which is how the page finds it.
+    let id: Int
+    let millimetres: Double
+    /// The view it was drawn in: "Axial", "Coronal" or "Sagittal".
+    let view: String
+
+    var title: String {
+        millimetres.formatted(.number.precision(.fractionLength(1))) + " mm"
+    }
+}
+
 /// The NiiVue view layouts. Raw values match NiiVue's `SLICE_TYPE` enum.
 enum SliceLayout: Int, CaseIterable, Identifiable {
     case axial = 0, coronal, sagittal, multiplanar, render
@@ -167,6 +180,9 @@ final class ViewerController {
     private(set) var looksLikeCT = false
     private(set) var layout: SliceLayout = .multiplanar
     private(set) var tool: MouseTool = .crosshair
+
+    /// The lines drawn with the Measure tool, oldest first.
+    private(set) var measurements: [Measurement] = []
 
     // 3D
     private(set) var renderPreset: RenderPreset = .standard
@@ -407,6 +423,21 @@ final class ViewerController {
         call("window.holo.clearAll()", [:])
     }
 
+    // MARK: - Measurements
+
+    func deleteMeasurement(_ measurement: Measurement) {
+        call("window.holo.deleteMeasurement(index)", ["index": measurement.id])
+    }
+
+    func deleteAllMeasurements() {
+        call("window.holo.clearMeasurements()", [:])
+    }
+
+    /// Moves the crosshair to the measurement, so the slice it was drawn on is shown.
+    func goTo(_ measurement: Measurement) {
+        call("window.holo.goToMeasurement(index)", ["index": measurement.id])
+    }
+
     // MARK: - View controls
 
     func setLayout(_ newLayout: SliceLayout) {
@@ -525,6 +556,11 @@ final class ViewerController {
         case "renderPreset":
             // The page left Bone or Skin itself (the user dragged the brightness in the 3D view).
             renderPreset = RenderPreset(rawValue: body["value"] as? String ?? "") ?? .standard
+        case "measurements":
+            let items = body["items"] as? [[String: Any]] ?? []
+            measurements = items.enumerated().map { index, item in
+                Measurement(id: index, millimetres: item["distance"] as? Double ?? 0, view: item["view"] as? String ?? "")
+            }
         case "location":
             locationText = body["text"] as? String ?? ""
         case "window":
@@ -558,6 +594,7 @@ final class ViewerController {
         }
         loadRunning = false
         pageReady = false
+        measurements = []
         pageNumber += 1
         loadID += 1
         fileServer.unpublish(group: "scan")

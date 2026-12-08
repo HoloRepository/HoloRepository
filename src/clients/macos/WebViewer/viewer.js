@@ -137,6 +137,30 @@ function reportWindow() {
   native({ type: 'window', center: (vol.cal_max + vol.cal_min) / 2, width: vol.cal_max - vol.cal_min })
 }
 
+// ---- Measurements --------------------------------------------------------
+// NiiVue keeps the lines drawn with the Measure tool in `nv.document.completedMeasurements`. The app
+// lists them, so each can be deleted (or all at once), and the list is sent after every change.
+
+const SLICE_NAMES = ['Axial', 'Coronal', 'Sagittal']
+
+function reportMeasurements() {
+  native({
+    type: 'measurements',
+    items: nv.document.completedMeasurements.map((m) => ({
+      distance: m.distance,
+      view: SLICE_NAMES[m.sliceType] ?? '',
+    })),
+  })
+}
+
+nv.onMeasurementCompleted = () => reportMeasurements()
+
+function clearMeasurements() {
+  if (!nv.document.completedMeasurements.length) return
+  nv.clearMeasurements()
+  reportMeasurements()
+}
+
 // ---- Loading scans -------------------------------------------------------
 
 let converter = null
@@ -219,6 +243,7 @@ async function dicomToNifti(urls, names, job) {
 }
 
 function clearVolumes() {
+  clearMeasurements() // they belong to the scan they were drawn on
   while (nv.volumes.length > 0) nv.removeVolumeByIndex(0)
   for (const mesh of [...nv.meshes]) nv.removeMesh(mesh)
   state.win2D = state.win3D = state.winLoaded = null
@@ -915,6 +940,27 @@ window.holo = {
     state.result.hidden = new Set(ids)
     applyLabelColours()
     applyOrganVisibilitySoon()
+  },
+
+  /** Deletes one measurement line: its place in the list the app was last sent. */
+  deleteMeasurement(index) {
+    const lines = nv.document.completedMeasurements
+    if (index < 0 || index >= lines.length) return
+    lines.splice(index, 1)
+    nv.drawScene()
+    reportMeasurements()
+  },
+
+  clearMeasurements,
+
+  /** Moves the crosshair to the middle of a measurement line, so the slice it is on is shown. */
+  goToMeasurement(index) {
+    const line = nv.document.completedMeasurements[index]
+    if (!line || !nv.volumes.length) return
+    const middle = [0, 1, 2].map((i) => (line.startMM[i] + line.endMM[i]) / 2)
+    nv.scene.crosshairPos = nv.mm2frac(middle)
+    nv.drawScene()
+    nv.createOnLocationChange()
   },
 
   /** Moves the crosshair into an organ, so every slice view shows it. */

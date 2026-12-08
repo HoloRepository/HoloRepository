@@ -14,6 +14,7 @@ struct InspectorView: View {
                 ResultSection(job: job)
                 ResultViewSection(job: job)
                 BrightnessContrastSection()
+                MeasurementsSection()
                 OrgansSection()
             }
             .formStyle(.grouped)
@@ -22,6 +23,7 @@ struct InspectorView: View {
             Form {
                 ScanSection()
                 BrightnessContrastSection()
+                MeasurementsSection()
                 ThreeDSection()
             }
             .formStyle(.grouped)
@@ -122,6 +124,79 @@ private struct WindowSlider: View {
                 Image(systemName: highSymbol)
             }
             .labelsHidden()
+        }
+    }
+}
+
+// MARK: - Measurements
+
+/// The lines drawn with the Measure tool. Each can be deleted, or all of them at once.
+private struct MeasurementsSection: View {
+    @Environment(ViewerController.self) private var viewer
+
+    var body: some View {
+        if !viewer.measurements.isEmpty || viewer.tool == .measurement {
+            Section {
+                if viewer.measurements.isEmpty {
+                    Text("Drag across a slice to measure a distance.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(viewer.measurements) { measurement in
+                    MeasurementRow(measurement: measurement)
+                }
+            } header: {
+                HStack {
+                    Text("Measurements (\(viewer.measurements.count))")
+                    Spacer()
+                    if !viewer.measurements.isEmpty {
+                        Button("Delete All") { viewer.deleteAllMeasurements() }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .help("Delete every measurement line (⇧⌘⌫)")
+                    }
+                }
+            } footer: {
+                if !viewer.measurements.isEmpty {
+                    Text("Click a measurement to go to its slice.").font(.caption2)
+                }
+            }
+        }
+    }
+}
+
+private struct MeasurementRow: View {
+    @Environment(ViewerController.self) private var viewer
+    let measurement: Measurement
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                viewer.goTo(measurement)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "ruler").foregroundStyle(.secondary)
+                    Text(measurement.title).monospacedDigit()
+                    Spacer(minLength: 4)
+                    Text(measurement.view).font(.caption).foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Go to the slice this measurement is on")
+            Button {
+                viewer.deleteMeasurement(measurement)
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Delete this measurement")
+            .accessibilityLabel("Delete \(measurement.title) measurement")
+        }
+        .contextMenu {
+            Button("Go to Slice") { viewer.goTo(measurement) }
+            Divider()
+            Button("Delete Measurement") { viewer.deleteMeasurement(measurement) }
+            Button("Delete All Measurements") { viewer.deleteAllMeasurements() }
         }
     }
 }
