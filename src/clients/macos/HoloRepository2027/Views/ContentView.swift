@@ -163,8 +163,18 @@ private struct StatusBar: View {
                 Label("Level \(Int(c.rounded()))  Width \(Int(w.rounded()))", systemImage: "circle.lefthalf.filled")
                     .help("Current brightness (level) and contrast (width)")
             }
+            if !viewer.sliceText.isEmpty {
+                Text(viewer.sliceText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .help("The slice the crosshair is on, and how many slices there are. Scroll over a view to move through them (with the Pan tool, scrolling zooms instead).")
+            }
             if !viewer.volumeInfo.isEmpty {
                 Text(viewer.volumeInfo)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1) // the first to give way when the window is narrow
             }
             Spacer()
             Text(viewer.locationText).monospacedDigit().lineLimit(1).truncationMode(.head)

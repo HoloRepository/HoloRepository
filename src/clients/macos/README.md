@@ -37,6 +37,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 - **Change brightness and contrast:** use the **Brightness** and **Contrast** sliders in the right-hand panel, drag on the scan with the Contrast tool (or with the right button), or pick a CT preset from **Window**. The sliders follow however you change it.
 - **Measure:** pick **Measure** and drag across a slice. Each line is listed under **Measurements** in the right-hand panel: click one to go to its slice, click ⓧ to delete it, or click **Delete All** (⇧⌘⌫). Opening another scan clears them.
 - **Zoom:** pinch on the trackpad, or scroll with the Pan tool. **Reset** goes back to the normal view.
+- **See where you are:** the status bar shows which slice you are on, such as "Slice 120 of 240" (in All views, one for each view).
 - **Use the right-hand panel:** it shows scan details and the 3D options.
 - **Find a scan again quickly:** click **Add to Recent**. It stays in **Recent scans** after you quit. **Remove** only takes it off the list; the scan's files are not touched. If the files are moved or deleted, the scan shows "File not found".
 

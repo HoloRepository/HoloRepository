@@ -67,7 +67,23 @@ const state = {
 }
 
 nv.onLocationChange = (data) => {
-  native({ type: 'location', text: describeLocation(data) })
+  native({ type: 'location', text: describeLocation(data), slices: sliceNumbers() })
+}
+
+/**
+ * Which slice the crosshair is on in each view, counted from 1, and how many there are:
+ * `{ axial: [12, 240], coronal: [...], sagittal: [...] }`. Null with no scan open.
+ */
+function sliceNumbers() {
+  const vol = nv.volumes[0]
+  const dims = vol?.dimsRAS // the scan's size turned to the patient's axes, as the views show it
+  const frac = nv.scene.crosshairPos
+  if (!dims || !frac) return null
+  const slice = (axis) => {
+    const count = dims[axis + 1]
+    return [Math.min(Math.max(Math.floor(frac[axis] * count), 0), count - 1) + 1, count]
+  }
+  return { sagittal: slice(0), coronal: slice(1), axial: slice(2) }
 }
 
 /**
@@ -345,6 +361,7 @@ async function runLoad(job, key, name, format, urls, names) {
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
     })
     reportWindow()
+    nv.createOnLocationChange()
     log(`Loaded ${name} (${format}) in ${seconds}s`)
   } catch (error) {
     if (error instanceof Superseded || job.id !== currentLoad) return // a newer load owns the screen
@@ -804,6 +821,7 @@ async function runResultLoad(job, files, style, options) {
       hidesIn3D: state.result.parts !== null,
     })
     reportWindow()
+    nv.createOnLocationChange()
     log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? `, ${style} model` : ''}${state.result.parts ? `, ${state.result.parts.length} organ parts` : ''}`)
   } catch (error) {
     if (error instanceof Superseded || job.id !== currentLoad) return

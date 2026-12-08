@@ -171,6 +171,8 @@ final class ViewerController {
     private(set) var status: Status = .starting
     private(set) var loadedScan: Scan?
     private(set) var locationText = ""
+    /// The slice the crosshair is on in each 2D view, and how many there are, by view title.
+    private(set) var sliceNumbers: [String: (number: Int, count: Int)] = [:]
     private(set) var windowCenter: Double?
     private(set) var windowWidth: Double?
     private(set) var volumeInfo = ""
@@ -263,6 +265,7 @@ final class ViewerController {
         loadedScan = scan
         clearResult()
         locationText = "" // the old scan's position means nothing for this one
+        sliceNumbers = [:]
         status = .loading(scan.format == .dicom ? "Reading \(scan.imageFiles.count) DICOM files…" : "Reading NIfTI file…")
         volumeInfo = ""
         // Publishing replaces the previous load's files, so an older load still running can't read them.
@@ -289,6 +292,7 @@ final class ViewerController {
         clearResult()
         loadedResult = job
         locationText = ""
+        sliceNumbers = [:]
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
@@ -392,6 +396,7 @@ final class ViewerController {
         windowWidth = nil
         valueRange = nil
         locationText = ""
+        sliceNumbers = [:]
         call("window.holo.clearAll()", [:])
     }
 
@@ -420,7 +425,24 @@ final class ViewerController {
         windowWidth = nil
         valueRange = nil
         locationText = ""
+        sliceNumbers = [:]
         call("window.holo.clearAll()", [:])
+    }
+
+    /// "Slice 120 of 240" for the 2D view on screen; in All views, the slice in each view. Empty in 3D.
+    var sliceText: String {
+        func text(_ view: String) -> String? {
+            sliceNumbers[view].map { "\($0.number) of \($0.count)" }
+        }
+        switch layout {
+        case .axial: return text("axial").map { "Slice \($0)" } ?? ""
+        case .coronal: return text("coronal").map { "Slice \($0)" } ?? ""
+        case .sagittal: return text("sagittal").map { "Slice \($0)" } ?? ""
+        case .multiplanar:
+            guard let a = text("axial"), let c = text("coronal"), let s = text("sagittal") else { return "" }
+            return "Axial \(a) · Coronal \(c) · Sagittal \(s)"
+        case .render: return ""
+        }
     }
 
     // MARK: - Measurements
@@ -563,6 +585,10 @@ final class ViewerController {
             }
         case "location":
             locationText = body["text"] as? String ?? ""
+            sliceNumbers = [:]
+            for (view, value) in body["slices"] as? [String: [Int]] ?? [:] where value.count == 2 {
+                sliceNumbers[view] = (value[0], value[1])
+            }
         case "window":
             windowCenter = body["center"] as? Double
             windowWidth = body["width"] as? Double
@@ -607,6 +633,7 @@ final class ViewerController {
         windowWidth = nil
         valueRange = nil
         locationText = ""
+        sliceNumbers = [:]
         pending = next
         webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
     }
