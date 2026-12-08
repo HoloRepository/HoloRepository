@@ -543,14 +543,26 @@ def test_heart_chambers_write_only_over_the_heart_and_empty_space(predict):
     predict.output[0:4, 0:20, 20:30] = 2  # left atrium, inside the heart: written
     predict.output[0:4, 0:20, 30:40] = 3  # left ventricle
     predict.output[5, 5, 25] = 3  # over the lung: stays lung
-    predict.output[2, 12:18, 18:22] = 7  # pulmonary artery: over empty space, not over the heart or the liver
-    m[2, 12:18, 21] = 0
+    predict.output[2, 12:18, 18:22] = 7  # pulmonary artery: over the heart, not over the liver beside it
     merged = sitk.GetArrayFromImage(ready(HeartChambersAddOn).run(image(m), image(m)))
     assert (merged[0:4, 0:12, 22:30] == CHAMBER["left atrium"]).all()
     assert merged[0, 0, 20] == CHAMBER["left atrium"]  # the atrial appendage joins the atrium
     assert merged[5, 5, 25] == labels.id_of("right lung lower lobe")
     assert merged[2, 12, 18] == ID["liver"] and merged[2, 12, 21] == CHAMBER["pulmonary artery"]
-    assert merged[2, 12, 20] == HEART
+
+
+def test_the_heart_beyond_the_chambers_goes_to_the_nearest_one(predict):
+    """Where the base heart is larger than the chambers, each voxel joins the nearest; over 10 mm away it stays heart."""
+    m = heart_map()
+    m[0:4, 0:20, 0:12] = 0  # no liver beside it: the heart's own space
+    m[0:4, 0:20, 0:20] = HEART
+    predict.output[0:4, 2:20, 22:30] = 2  # left atrium
+    predict.output[0:4, 2:20, 30:40] = 3  # left ventricle
+    merged = sitk.GetArrayFromImage(ready(HeartChambersAddOn).run(image(m), image(m)))
+    assert (merged[0:4, 0:2, 22:30] == CHAMBER["left atrium"]).all()  # a rim beside the atrium
+    assert (merged[0:4, 0:2, 31:40] == CHAMBER["left ventricle"]).all()
+    assert (merged[0:4, 5:20, 13:22] == CHAMBER["left atrium"]).all()  # within 10 mm of it
+    assert (merged[0:4, 5:20, 0:10] == HEART).all()  # further
 
 
 def test_heart_add_ons_after_the_chambers_find_the_heart_in_its_parts(predict):

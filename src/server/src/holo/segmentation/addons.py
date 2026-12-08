@@ -7,7 +7,7 @@ import os
 import shutil
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
@@ -69,6 +69,7 @@ CROP_ORGAN = {
 MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
 # An add-on's pieces under this volume are left out: specks (the lung model leaves ~100 per scan, 0.5-5 mL in all).
 MIN_PIECE_ML = 0.05
+FILL_MM = 10.0  # `fills`: how far the organ's voxels beyond its structures may be given to the nearest one
 
 # Add-ons of one TotalSegmentator task (the venous sinuses and the brain regions) share its model, and inside
 # `sharing_runs` (one job) its labels: the second add-on reads the first one's run instead of running the model again.
@@ -125,8 +126,9 @@ class TotalSegmentatorAddOn(AddOn):
     # structures and the organ each of them is a part of: chambers inside the heart or outside every organ, never over
     # the aorta or the lungs, so no neighbour loses voxels to it.
     writes_over: ClassVar[tuple[str, ...] | None] = None
-    # With `writes_over`: its structures that write only over background and themselves, not over `writes_over`.
-    outside: ClassVar[tuple[str, ...]] = ()
+    # An organ it splits into its structures: what the base map has of it beyond them goes to the nearest one (within
+    # FILL_MM), so no loose shell of the organ is left where the two models' outlines differ.
+    fills: ClassVar[str | None] = None
     # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
     absorbs: ClassVar[dict[str, str]] = {}
     # Its structures' pieces (its own and absorbed) are kept only if they come this close (mm) to its main organs' main
@@ -168,7 +170,6 @@ class TotalSegmentatorAddOn(AddOn):
         if cls.writes_over is not None:
             shared = {0, *labels.family(*(labels.id_of(name) for name in cls.writes_over)), *cls.outputs.values()}
             cls.allowed_ids = {i: frozenset(shared | {*labels.ancestors(i)}) for i in cls.outputs.values()}
-            cls.allowed_ids |= {i: frozenset({0, i}) for i in map(labels.id_of, cls.outside)}
         if stray := set(cls.absorbs.values()) - set(cls.kept.values()):
             raise KeyError(f"{cls.name} absorbs into {sorted(stray)}, which it doesn't write")
         cls.absorbed_ids = {labels.id_of(base): labels.id_of(own) for base, own in cls.absorbs.items()}
@@ -302,6 +303,8 @@ class TotalSegmentatorAddOn(AddOn):
                 mask &= ~np.isin(region, list(self.protected_ids))
             mask = without_specks(mask, min_voxels) if self.drops_specks else mask
             region[mask if near is None else touching(mask, near[box])] = shared_id
+        if self.fills is not None:
+            fill_nearest(merged, labels.id_of(self.fills), self.outputs.values(), label_map.GetSpacing()[::-1])
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
@@ -418,6 +421,33 @@ class TotalSegmentatorAddOn(AddOn):
             "task": self.task,
             "task_id": self.task_id,
         }
+
+
+def fill_nearest(array: np.ndarray, organ_id: int, ids: Collection[int], spacing: Sequence[float]) -> None:
+    """Give each `organ_id` voxel in `array` ([Z, Y, X], changed in place) the nearest of `ids` within FILL_MM; those
+    further from every one keep `organ_id`. Only the organ's box plus FILL_MM is searched: the nearest-voxel indices
+    of a whole 0.5 mm heart would take GBs."""
+    left = array == organ_id
+    if not (found := ndimage.find_objects(left.astype(np.uint8))):
+        return
+    box = tuple(
+        slice(max(0, b.start - math.ceil(FILL_MM / d)), min(n, b.stop + math.ceil(FILL_MM / d)))
+        for b, d, n in zip(found[0], spacing, array.shape, strict=True)
+    )
+    region = array[box]  # a view: written through
+    targets = np.isin(region, list(ids))
+    if not targets.any():
+        return
+    # The nearest target's indices only, int32 (the distances too, float64, would double it): 200 MB for a whole
+    # 0.5 mm heart
+    indices = np.empty((3, *region.shape), np.int32)
+    ndimage.distance_transform_edt(~targets, sampling=spacing, return_distances=False, return_indices=True,
+                                   indices=indices)  # fmt: skip
+    where = np.nonzero(region == organ_id)
+    nearest = tuple(axis[where] for axis in indices)
+    mm = np.sqrt(sum(((n - w) * d) ** 2 for n, w, d in zip(nearest, where, spacing, strict=True)))
+    close = mm <= FILL_MM
+    region[tuple(w[close] for w in where)] = region[tuple(n[close] for n in nearest)]
 
 
 def touching(mask: np.ndarray, region: np.ndarray) -> np.ndarray:
@@ -538,10 +568,10 @@ class HeartChambersAddOn(TotalSegmentatorAddOn):
         "heart_ventricle_right": "right ventricle",
         "pulmonary_artery": "pulmonary artery",
     }  # not its aorta: the base model's scores 0.954
+    # The pulmonary artery too: the base heart takes in its trunk and main branches (45 mL on aeropath_23). Against
+    # TotalSegmentator's reference, which counts the trunk's root as heart, that costs the heart 0.03 Dice.
     writes_over = ("heart",)
-    # The base heart takes in the pulmonary trunk, as TotalSegmentator's reference outlines it: written over the heart,
-    # the trunk cost the heart 0.03 Dice (up to 0.07) on TotalSegmentator's scans
-    outside = ("pulmonary artery",)
+    fills = "heart"
     absorbs: ClassVar = {"left atrial appendage": "left atrium"}
     reach_mm = 10.0  # the pulmonary artery leaves the heart; pieces away from it are false positives
 
