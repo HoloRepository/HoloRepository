@@ -31,6 +31,9 @@ enum ServerLabelCatalogue {
         return Dictionary(uniqueKeysWithValues: table.compactMap { key, entry in Int(key).map { ($0, entry.name) } })
     }()
 
+    /// NV-Segment-CT label name → label value, e.g. "right kidney" → 5.
+    static let values: [String: Int] = Dictionary(names.map { ($0.value, $0.key) }, uniquingKeysWith: min)
+
     /// The app's group for a label name. Lesions are checked first, so "bone lesion" is a lesion, not a bone.
     static func group(for name: String) -> StructureGroup {
         let n = name.lowercased()
@@ -66,9 +69,7 @@ extension ServerFileCache {
             return cached
         }
 
-        if url(forName: labelsName) == nil {
-            try await client.download(id: labelsFile.id, to: directory.appending(path: labelsName))
-        }
+        _ = try await file(labelsFile, extension: "nii", using: client)
         guard let meshURL = url(forName: meshName), let labelsURL = url(forName: labelsName) else { return nil }
 
         let recordID = record.id

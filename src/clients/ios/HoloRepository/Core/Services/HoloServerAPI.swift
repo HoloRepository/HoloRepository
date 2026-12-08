@@ -55,9 +55,15 @@ struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
         files.first { $0.fileType == .mz3 && $0.meshStyle == .coloured }
     }
 
-    /// The label map (`nifti_segmented`): which organ each voxel is. Used to split the mesh into organs.
+    /// The label map (`nifti_segmented`): which organ each voxel is. Used to split the mesh into organs, and drawn
+    /// over the CT on the 2D views.
     var labelMap: APIFileRecord? {
         files.first { $0.fileType == .niftiSegmented }
+    }
+
+    /// The CT itself (`nifti`), for the 2D views. Can be hundreds of MB.
+    var ct: APIFileRecord? {
+        files.first { $0.fileType == .nifti }
     }
 
     /// Short form of the id (the server's job id) for lists, e.g. "1a2b3c4d".
@@ -116,14 +122,20 @@ struct HoloServerClient: Sendable {
         try await get("files/\(id)", timeout: 120)
     }
 
-    /// `GET /files/{file_id}`, saved straight to `destination` (for large files such as the label map).
-    func download(id: String, to destination: URL) async throws {
+    /// `GET /files/{file_id}`, saved straight to `destination` (for large files such as the label map and CT).
+    /// `progress` is called with 0...1 as it downloads, on any thread.
+    func download(id: String, to destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         var request = URLRequest(url: baseURL.appending(path: "files/\(id)"), timeoutInterval: 300)
         request.httpMethod = "GET"
         let temporary: URL
         let response: URLResponse
         do {
-            (temporary, response) = try await session.download(for: request)
+            (temporary, response) = try await session.download(for: request,
+                                                               delegate: progress.map(DownloadProgress.init))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw HoloServerError.unreachable
         }
@@ -154,6 +166,23 @@ struct HoloServerClient: Sendable {
         case 200..<300: return data
         case 404: throw path.hasPrefix("files/") ? HoloServerError.fileNotFound : HoloServerError.notAHoloRepositoryServer
         default: throw HoloServerError.unexpectedStatus(status)
+        }
+    }
+}
+
+/// Reports a download's progress (`URLSessionTask.progress`) as it goes.
+private nonisolated final class DownloadProgress: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let report: @Sendable (Double) -> Void
+    private var observation: NSKeyValueObservation?
+
+    init(_ report: @escaping @Sendable (Double) -> Void) {
+        self.report = report
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let report = report
+        observation = task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
+            report(progress.fractionCompleted)
         }
     }
 }
@@ -202,6 +231,15 @@ enum ServerFileCache {
         guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else { return nil }
         let url = directory.appending(path: name)
         return FileManager.default.fileExists(atPath: url.path()) ? url : nil
+    }
+
+    /// Downloads a server file once (straight to disk) and returns its name in the cache.
+    static func file(_ file: APIFileRecord, extension ext: String, using client: HoloServerClient,
+                     progress: (@Sendable (Double) -> Void)? = nil) async throws -> String {
+        guard let name = fileName(forFileID: file.id, extension: ext) else { throw HoloServerError.fileNotFound }
+        if url(forName: name) != nil { return name }
+        try await client.download(id: file.id, to: directory.appending(path: name), progress: progress)
+        return name
     }
 
     /// Downloads a record's coloured mesh once and returns its name in the cache.
