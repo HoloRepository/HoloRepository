@@ -96,10 +96,14 @@ class FakePredictor:
 @pytest.fixture
 def fake_nnunet(monkeypatch):
     import nnunetv2.inference.predict_from_raw_data as nnunet
-    import totalsegmentator.nnunet  # noqa: F401  (patches nnU-Net's predictor when imported: before the fake goes in)
+    import totalsegmentator.nnunet  # patches nnU-Net's predictor when imported: before the fake goes in
 
     FakePredictor.made = []
     monkeypatch.setattr(nnunet, "nnUNetPredictor", FakePredictor)
+    # The task's results folder, as TotalSegmentator names it; its own lookup needs the downloaded weights
+    monkeypatch.setattr(
+        totalsegmentator.nnunet, "get_output_folder", lambda *task: "results/" + "/".join(map(str, task))
+    )
     return FakePredictor
 
 
@@ -173,12 +177,10 @@ def test_segment_box_resamples_to_the_task_spacing_and_back(fake_nnunet):
 
 
 def test_predictor_gets_the_task_settings_and_is_kept(fake_nnunet):
-    from totalsegmentator.nnunet import get_output_folder
-
     addon = ready(KidneyAddOn)
     cpu = addon.predictor(torch.device("cpu"))
     assert addon.predictor(torch.device("cpu")) is cpu  # loaded once
-    assert cpu.folder == get_output_folder(789, "nnUNetTrainer_DASegOrd0_NoMirroring", "nnUNetPlans", "3d_fullres")
+    assert cpu.folder == "results/789/nnUNetTrainer_DASegOrd0_NoMirroring/nnUNetPlans/3d_fullres"
     assert (cpu.folds, cpu.checkpoint) == ([0], "checkpoint_final.pth")
     assert cpu.settings | {"device": None} == {
         "tile_step_size": 0.5, "use_gaussian": True, "use_mirroring": False, "perform_everything_on_device": True,
@@ -371,7 +373,7 @@ def test_lung_vessels_merge_leaves_the_base_airway(predict):
     predict.output[5, 25, 6] = 4  # lung veins
     m[:2, 20:30, :10] = labels.id_of("left lung upper lobe")  # 200 voxels: under 2 mL
     m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")  # 6400 voxels
-    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    merged = sitk.GetArrayFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
     assert merged[0, 0, 0] == labels.id_of("airway")  # inside the crop (3 mm around the lobes), not written
     assert (merged[5, 25, 5], merged[5, 25, 6]) == (labels.id_of("lung arteries"), labels.id_of("lung veins"))
 
@@ -384,10 +386,10 @@ def test_heart_side_addons_never_write_over_the_heart(predict):
     m[0, 30, 30] = pv
     predict.output[0, 0:2, 0:2] = 4  # lung veins over the heart (its left atrium): stays heart
     predict.output[3, 25, 0] = 4  # in the lung: written
-    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    merged = sitk.GetArrayFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
     assert (merged[0, 0:2, 0:2] == heart).all() and merged[3, 25, 0] == veins
     assert merged[0, 30, 30] == veins  # the base pulmonary vein becomes lung veins
-    assert np.asarray(sitk.GetArrayViewFromImage(LungVesselsAddOn().hand_back(image(m))))[0, 30, 30] == veins
+    assert sitk.GetArrayFromImage(LungVesselsAddOn().hand_back(image(m)))[0, 30, 30] == veins
 
 
 def test_pieces_far_from_the_organ_are_dropped_own_and_absorbed(predict):
@@ -399,7 +401,7 @@ def test_pieces_far_from_the_organ_are_dropped_own_and_absorbed(predict):
     m[11, 25, 5] = pv  # 4 mm below the lung: near
     m[19, 2, 2] = pv  # 20 mm below it, 18 mm to its side: far
     predict.output[3, 25, 0] = 3  # in the lung: kept
-    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    merged = sitk.GetArrayFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
     assert merged[11, 25, 5] == veins and merged[19, 2, 2] == 0
     assert merged[3, 25, 0] == arteries
 
@@ -411,7 +413,7 @@ def test_coronary_pieces_more_than_10_mm_from_the_heart_are_left_to_the_base_map
     m[0:4, 0:20, 0:20] = heart  # 1600 voxels: 3.2 mL
     predict.output[0, 5, 25] = value  # 6 mm from the heart: kept
     predict.output[0, 5, 35] = value  # 16 mm (inside the 20 mm crop): dropped
-    merged = sitk.GetArrayViewFromImage(ready(CoronaryArteriesAddOn).run(image(m), image(m)))
+    merged = sitk.GetArrayFromImage(ready(CoronaryArteriesAddOn).run(image(m), image(m)))
     assert merged[0, 5, 25] == coronary
     assert merged[0, 5, 35] == m[0, 5, 35]
 
@@ -433,7 +435,7 @@ def test_specks_are_left_to_the_base_map(predict, monkeypatch):
     predict.output[3:6, 22:25, 2:5] = 3  # 27 voxels: kept
     predict.output[3:5, 30:33, 30:34] = 3  # 24 voxels: a speck
     predict.output[8, 35, 35] = 4  # a lone voxel
-    merged = sitk.GetArrayViewFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
+    merged = sitk.GetArrayFromImage(ready(LungVesselsAddOn).run(image(m), image(m)))
     assert (merged[3:6, 22:25, 2:5] == labels.id_of("lung arteries")).all()
     assert (merged[3:5, 30:33, 30:34] == labels.id_of("right lung lower lobe")).all()
     assert merged[8, 35, 35] == labels.id_of("right lung lower lobe")
@@ -443,7 +445,7 @@ def test_small_kidney_cysts_are_kept(predict, monkeypatch):
     monkeypatch.setattr(addons, "MIN_PIECE_ML", 0.05)  # 25 voxels of 2 µL
     m = base_map()
     predict.output[12, 22, 2] = 1  # one voxel: a speck for the vessel add-ons, a small cyst here
-    merged = sitk.GetArrayViewFromImage(ready(KidneyAddOn).run(image(m), image(m)))
+    merged = sitk.GetArrayFromImage(ready(KidneyAddOn).run(image(m), image(m)))
     assert merged[12, 22, 2] == LEFT_CYST
 
 
