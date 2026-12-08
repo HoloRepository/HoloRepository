@@ -17,7 +17,7 @@
 	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-		<key>Allow Local Networking</key>
+		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 </dict>
