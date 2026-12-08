@@ -10,7 +10,6 @@ import UIKit
 
 // HoloRepository design tokens: minimal, native iOS, one blue accent.
 // Light and dark values are built in; SwiftUI switches automatically.
-// Keep the same hex values in src/clients/shared/theme.json for Android.
 
 enum Theme {
 

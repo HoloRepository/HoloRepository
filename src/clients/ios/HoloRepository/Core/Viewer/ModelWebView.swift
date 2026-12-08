@@ -43,7 +43,7 @@ struct ModelWebView: UIViewRepresentable {
         if ViewerSchemeHandler.bundleURL(forPath: ViewerSchemeHandler.pageURL.path) != nil {
             webView.load(URLRequest(url: ViewerSchemeHandler.pageURL))
         } else {
-            assertionFailure("holo_viewer.html is missing from the app bundle. Run scripts/sync-shared.sh.")
+            assertionFailure("holo_viewer.html is missing from the app bundle (Resources/Viewer).")
         }
         return webView
     }

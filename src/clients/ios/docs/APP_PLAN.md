@@ -50,7 +50,7 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 - **Server API used:** `GET /records` and `GET /files/{id}` only (`src/server/API contract.md`). No uploads, no authentication.
 - **Files:** `nifti` (CT), `nifti_segmented` (label map), `label_table` (names and volumes), `mz3` (mesh, `coloured` style used).
 - **Organs:** the server sends one mesh for all organs. The app splits it using the label map, as the Windows client does, and names the pieces from the record's label table. It falls back to the bundled copy of the server's labels.
-- **Viewer:** the shared web viewer (`src/clients/shared/viewer`, NiiVue 0.69.0) in a web view. The same page could serve Android.
+- **Viewer:** a web viewer (`HoloRepository/Resources/Viewer`, NiiVue 0.69.0) in a web view. The same page could serve Android.
 - **Stored on the phone:**
   - the role and server address
   - the patient's opened scans

@@ -28,7 +28,7 @@ A QR code or link opens its scan from the server it names, for that scan only: t
 
 ## How it fits together
 - The app only reads from the server: `GET /records` and `GET /files/{id}` (`Core/Services/HoloServerAPI.swift`). Files are downloaded once and cached. The CT is only downloaded when a 2D view is first opened, because it can be hundreds of MB.
-- The 3D and 2D views are the shared web viewer (`../shared/viewer`, NiiVue 0.69.0) in a web view, driven through `ViewerBridge`. Keep `HoloRepository/Resources/Viewer` identical to `../shared/viewer`: edit the shared copy, then run `scripts/sync-shared.sh`.
+- The 3D and 2D views are a web viewer (`HoloRepository/Resources/Viewer`, NiiVue 0.69.0) in a web view, driven through `ViewerBridge`.
 - The server sends all organs as one mesh. The app splits it into organs with the label map, as the Windows client does, and names them from the record's `labels.json`, or from the bundled copy if the record has none.
 - Saved on the phone only:
   - the role and server address
