@@ -17,10 +17,11 @@ struct PatientTabView: View {
     @State private var selection: PatientTab = .myScans
     @Environment(AppState.self) private var appState
     @State private var openedScans = OpenedScansStore()
+    @State private var myScansPath: [OpenedScan] = []
 
     var body: some View {
         TabView(selection: $selection) {
-            MyScansView(store: openedScans) { selection = .scanQR }
+            MyScansView(store: openedScans, path: $myScansPath) { selection = .scanQR }
                 .tabItem { Label("My scans", systemImage: "cube") }
                 .tag(PatientTab.myScans)
 
@@ -36,13 +37,12 @@ struct PatientTabView: View {
                 .tag(PatientTab.settings)
         }
         .patientStyle()
-        #if DEBUG
-        .task {
-            guard let link = ScanLinkResolver.takeDemoLink(),
-                  case .success(let record) = await ScanLinkResolver.resolve(link, appState: appState) else { return }
+        // A holorepository:// link saves the scan in My scans, then opens it.
+        .opensPendingScanLinks { record in
             openedScans.add(record, serverAddress: appState.serverAddress)
+            selection = .myScans
+            if let scan = openedScans.scan(id: record.id) { myScansPath = [scan] }
         }
-        #endif
     }
 }
 

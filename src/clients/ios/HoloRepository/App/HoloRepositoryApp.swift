@@ -28,6 +28,13 @@ struct HoloRepositoryApp: App {
                 #endif
             }
             .environment(appState)
+            .onOpenURL { url in appState.open(url) }
+            .alert("Can't open this link", isPresented: Binding(get: { appState.linkError != nil },
+                                                                 set: { if !$0 { appState.linkError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(appState.linkError ?? "")
+            }
         }
     }
 }

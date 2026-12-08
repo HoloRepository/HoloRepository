@@ -59,7 +59,7 @@ struct ScanQRView: View {
     }
 }
 
-/// Finds a scan link's record on the server. Used by Scan QR (and, in debug builds, `-demoScanLink`).
+/// Finds a scan link's record on the server. Used by Scan QR and by links opened from outside the app.
 enum ScanLinkResolver {
     struct Failure: Error {
         let message: String
@@ -84,17 +84,6 @@ enum ScanLinkResolver {
             return .failure(Failure(message: "\(error.localizedDescription)\n\nServer: \(url.absoluteString)"))
         }
     }
-
-    #if DEBUG
-    /// Debug builds: `-demoScanLink <link>` opens that link as if it had been scanned, once per launch.
-    static func takeDemoLink() -> ScanLink? {
-        guard !demoLinkTaken, let text = UserDefaults.standard.string(forKey: "demoScanLink") else { return nil }
-        demoLinkTaken = true
-        return ScanLink.parse(text)
-    }
-
-    private static var demoLinkTaken = false
-    #endif
 }
 
 #Preview {

@@ -43,13 +43,11 @@ struct DoctorTabView: View {
                 .tag(DoctorTab.settings)
         }
         .tint(Theme.doctorAccent)
-        #if DEBUG
-        .task {
-            guard let link = ScanLinkResolver.takeDemoLink(),
-                  case .success(let record) = await ScanLinkResolver.resolve(link, appState: appState) else { return }
+        // A holorepository:// link opens the scan in the viewer, in the Scans tab.
+        .opensPendingScanLinks { record in
+            selection = .scans
             scansPath = [.serverScan(record)]
         }
-        #endif
     }
 }
 

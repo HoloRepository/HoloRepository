@@ -36,6 +36,12 @@ final class AppState {
         didSet { if persists { HoloServerSettings.address = serverAddress } }
     }
 
+    /// A scan link opened from outside the app (a holorepository:// link), waiting for a role's tabs to open it.
+    /// Kept while the role picker shows, so the link opens once a role is chosen.
+    var pendingLink: ScanLink?
+    /// Why the last link couldn't be opened, shown in an alert.
+    var linkError: String?
+
     @ObservationIgnored private let persists: Bool
 
     /// For previews: nothing is read from or saved to the phone.
@@ -53,6 +59,27 @@ final class AppState {
 
     /// The role and address saved on this phone.
     static func restored() -> AppState {
-        AppState(restoring: .standard)
+        let state = AppState(restoring: .standard)
+        #if DEBUG
+        // Debug builds: -demoScanLink <link> opens that link as if it had been opened from outside the app.
+        if let text = UserDefaults.standard.string(forKey: "demoScanLink") {
+            state.open(text)
+        }
+        #endif
+        return state
+    }
+
+    /// Opens a link from outside the app (`onOpenURL`), e.g. holorepository://record/<id>?server=….
+    func open(_ url: URL) {
+        open(url.absoluteString)
+    }
+
+    private func open(_ text: String) {
+        guard let link = ScanLink.parse(text) else {
+            linkError = "This link isn't a HoloRepository scan link, so it can't be opened. Ask for a new QR code or link."
+            return
+        }
+        linkError = nil
+        pendingLink = link
     }
 }

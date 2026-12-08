@@ -10,10 +10,10 @@ import SwiftUI
 /// The patient's scans: only the ones opened by QR code or link on this phone, newest first.
 struct MyScansView: View {
     let store: OpenedScansStore
+    /// The open scan, if any; set from outside when a link opens a scan.
+    @Binding var path: [OpenedScan]
     /// Switches to the Scan QR tab.
     var onScanQR: () -> Void = {}
-
-    @State private var path: [OpenedScan] = []
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -53,10 +53,9 @@ struct MyScansView: View {
             }
         }
         #if DEBUG
-        // Debug builds: -demoOpenScan YES opens the newest scan (with -demoScanLink, the one just added).
+        // Debug builds: -demoOpenScan YES opens the newest scan saved on this phone.
         .task {
             guard UserDefaults.standard.bool(forKey: "demoOpenScan") else { return }
-            try? await Task.sleep(for: .seconds(3)) // after -demoScanLink has added its scan
             if path.isEmpty, let first = store.scans.first { path = [first] }
         }
         #endif
@@ -84,6 +83,6 @@ private struct ScanRow: View {
 // MARK: - Previews
 
 #Preview("My scans, empty") {
-    MyScansView(store: OpenedScansStore(defaults: nil))
+    MyScansView(store: OpenedScansStore(defaults: nil), path: .constant([]))
         .patientStyle()
 }
