@@ -12,7 +12,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import uk.ac.ucl.holorepository.core.model.AppRole
 import uk.ac.ucl.holorepository.features.qr.LinksViewModel
 import uk.ac.ucl.holorepository.features.qr.ScanQrScreen
-import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerScreen
 import uk.ac.ucl.holorepository.features.viewer.ViewerTarget
 import kotlinx.serialization.Serializable
 import uk.ac.ucl.holorepository.ui.components.ComingSoonScreen
@@ -40,7 +39,7 @@ fun PatientTabs(links: LinksViewModel, settings: @Composable () -> Unit) {
         tabs = listOf(
             TabSpec(MyScansTab, "My scans", Icons.Outlined.ViewInAr) {
                 val shown = state.shown
-                if (shown != null) ServerScanViewerScreen(
+                if (shown != null) GuidedViewerScreen(
                     ViewerTarget(shown.recordId, shown.title, shown.serverAddress, shown.record, AppRole.Patient),
                     token = shown.token,
                     onBack = links::closeShown,

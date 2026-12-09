@@ -102,6 +102,8 @@ class ServerScanViewerViewModel(
         val showingAnnotations: Boolean = false,
         /** The doctor's Structures sheet is open. */
         val showingStructures: Boolean = false,
+        /** Patient: "Show more" is on, so bones and muscles show too (as iOS's guided view). */
+        val showingMore: Boolean = false,
         /** Bumped to make a new WebView after the page's renderer stopped. */
         val webViewKey: Int = 0,
     ) {
@@ -227,6 +229,13 @@ class ServerScanViewerViewModel(
     fun clearMeasurements() = viewModelScope.launch { annotations.removeAllMeasurements() }
 
     fun showAnnotations(show: Boolean) = _state.update { it.copy(showingAnnotations = show) }
+
+    /** Patient: everything in the scan, or back to the main organs. */
+    fun setShowingMore(on: Boolean) {
+        val organs = state.value.organs ?: return
+        _state.update { it.copy(showingMore = on) }
+        if (on) organs.showAll() else organs.showRelevant()
+    }
 
     fun showStructures(show: Boolean) = _state.update { it.copy(showingStructures = show && it.organs != null) }
 
