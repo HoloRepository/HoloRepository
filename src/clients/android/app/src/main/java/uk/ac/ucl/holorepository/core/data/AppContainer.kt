@@ -9,4 +9,5 @@ class AppContainer(context: Context) {
     val server = ServerRepository(settings)
     val linkOpener = LinkOpener(server::records)
     val openedScans = OpenedScansStore(File(context.applicationContext.filesDir, OpenedScansStore.FILE_NAME))
+    val files = ServerFileCache(File(context.applicationContext.cacheDir, ServerFileCache.FOLDER))
 }
