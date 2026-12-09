@@ -2,7 +2,7 @@
 
 ## Overview
 - **Purpose:** let a clinician look at the HoloRepository server's CT scans on an iPhone, and let them hand a scan to the patient with a QR code. The patient then sees a simple, plain-language 3D view on their own phone.
-- **Platform:** native iOS (Swift / SwiftUI), iPhone, iOS 17+. Android isn't started (`src/clients/android` has only a README).
+- **Platform:** native iOS (Swift / SwiftUI), iPhone, iOS 17+. An Android client with the same features is in `src/clients/android` (see [Android](#android)).
 - **Data:** only what the HoloRepository server provides, and what the user does on the phone. The server has no accounts, patients, reports or appointments, so the app has none either.
 - **Imaging:** CT only. The server segments CT with NVIDIA NV-Segment-CT and sends a label map, a label table and surface meshes.
 
@@ -50,7 +50,7 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 - **Server API used:** `GET /records` and `GET /files/{id}` only (`src/server/API contract.md`). No uploads, no authentication.
 - **Files:** `nifti` (CT), `nifti_segmented` (label map), `label_table` (names and volumes), `mz3` (mesh, `coloured` style used).
 - **Organs:** the server sends one mesh for all organs. The app splits it using the label map, as the Windows client does, and names the pieces from the record's label table. It falls back to the bundled copy of the server's labels.
-- **Viewer:** a web viewer (`HoloRepository/Resources/Viewer`, NiiVue 0.69.0) in a web view. The same page could serve Android.
+- **Viewer:** a web viewer (`HoloRepository/Resources/Viewer`, NiiVue 0.69.0) in a web view. The Android app shows the same page.
 - **Stored on the phone:**
   - the role and server address
   - the patient's opened scans
@@ -79,6 +79,32 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 
 ---
 
+## Android
+**Who builds Android viewing?** Xin Ning Ng built it, as a native Android app (Kotlin, Jetpack Compose, phone
+only, Android 8+) in `src/clients/android`, following this iOS app as the reference design. See its
+[README](../../android/README.md) and [CLAUDE.md](../../android/CLAUDE.md).
+
+**What was built:** everything in the Roles tables above, with the same wording and server API. The viewer is this
+app's page (`HoloRepository/Resources/Viewer`), copied into the Android app at build time and shown in a WebView,
+so there is still one copy. The organ split and textures are ports of the iOS code, checked against it on a real
+scan.
+
+| Branch | Content |
+| --- | --- |
+| `android/1-setup-scans` | Theme, CI, roles and tabs, server address, Scans list |
+| `android/2-qr-links` | Scan QR (camera and paste), `holorepository://` links, Show QR, patient My scans |
+| `android/3-viewer` | The viewer page in a WebView, file cache, organ split, 4 views, measure, pins |
+| `android/4-organs-patient` | Textured organs, Structures sheet, Find an organ, patient guided view |
+
+**Differences from iOS:** pins and measurements are stored per server and record (iOS: per record); Find closes the
+Structures sheet; rows use buttons and menus instead of swipes; patient screens use the default font; Settings has
+Clear cache.
+
+**What's left:** testing on real phones (older and Samsung) for WebGL speed and memory with large scans; TalkBack
+testing; a launcher icon. Video Meeting and Reports stay "Coming soon", as on iOS.
+
+---
+
 ## Known limitations
 - The role picker is not authentication: anyone can choose either role.
 - The server has no authentication: anyone with a QR code or record id can open that scan.
@@ -92,7 +118,6 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 ## Next (not committed)
 - "Join consultation" button that opens a Webex meeting link (no SDK).
 - Easy-read notes for patients, once the server (or the AI reporting work) can provide them. Mock notes, if added for a demo, must be clearly labelled as mock.
-- Android client using the same shared viewer.
 
 ## Open questions
 - Is a QR code that carries the server address and record id acceptable, given that the server has no authentication? Should links expire, or need a code?
