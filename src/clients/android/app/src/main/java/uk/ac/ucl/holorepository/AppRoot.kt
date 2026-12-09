@@ -15,6 +15,7 @@ import uk.ac.ucl.holorepository.features.role.RoleChoiceScreen
 import uk.ac.ucl.holorepository.features.qr.LinkDialogs
 import uk.ac.ucl.holorepository.features.qr.LinksViewModel
 import uk.ac.ucl.holorepository.features.settings.ServerSettingsSection
+import uk.ac.ucl.holorepository.features.settings.StorageSettingsSection
 import uk.ac.ucl.holorepository.features.settings.SettingsScreen
 import uk.ac.ucl.holorepository.ui.theme.HoloRepositoryTheme
 import uk.ac.ucl.holorepository.ui.theme.HoloTheme
@@ -48,5 +49,6 @@ private fun Settings(role: AppRole, appViewModel: AppViewModel) {
         appVersion = BuildConfig.VERSION_NAME,
         onSwitchView = { appViewModel.setRole(null) },
         serverSection = { ServerSettingsSection() },
+        storageSection = { StorageSettingsSection() },
     )
 }

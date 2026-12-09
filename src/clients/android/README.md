@@ -4,8 +4,9 @@ An Android phone client for the HoloRepository server's CT scans. It follows the
 (`src/clients/ios`), which is the reference design: same roles, tabs, wording and server API.
 
 - **Doctor:** browse the server's scans and show a patient the QR code for one. Scan a QR code or paste a link to
-  open a scan. The 2D/3D viewer comes in a later branch; until then an opened scan shows its details.
-- **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone.
+  open a scan in the viewer: organs in 3D, CT slices (Axial, Coronal, Sagittal) with organ colours, measure, and
+  pins with notes saved on the phone.
+- **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone and opens in 3D.
 
 The role is picked on the first screen. It is a demo choice, not a sign-in: the server has no accounts.
 
@@ -78,16 +79,40 @@ it restarts the app and the link is lost.
   **Open Settings**; turn on **Camera** there and come back. Without a camera only pasting works.
 - On the emulator the camera shows a virtual room. To scan a code there, open the emulator's **Extended controls ›
   Camera**, set a wall image to a QR code, then look around with Option + mouse (or test on a phone).
-- **Show QR to patient** (doctor): the QR button on each Scans row, or the button on an opened scan. The code is
+- **Show QR to patient** (doctor): the QR button on each Scans row, or the QR button in the viewer. The code is
   always black on white. If the server address is 10.0.2.2, localhost or 127.0.0.1 it warns that a patient's phone
   can't reach it: set the Mac's Wi-Fi address in Settings first.
+
+## Viewer
+The viewer is the iOS app's web page (NiiVue), shown in a WebView. There is only one copy of it:
+`src/clients/ios/HoloRepository/Resources/Viewer/`. The build copies that folder (and
+`Resources/Server/server_labels.json`) into the app's generated assets, so edit the page there, never in the Android
+project. The WebView needs WebGL 2 (Android System WebView on any current phone; the emulator draws it in software,
+so it is slow there).
+
+- **Opening a scan:** the app downloads the record's coloured mesh (`.mz3`) and label map
+  (`nifti_segmented`), then splits the mesh into organs on the phone, the same way as the iOS app
+  (`core/mesh/ServerMeshSplitter.kt`, a port of iOS `ServerMeshSplitter.swift`). If the split isn't possible the
+  whole mesh is shown instead. The mesh code must stay in step with iOS (and the Windows client).
+- **Files:** downloads are kept in the app's cache folder (`ServerFiles/`), named
+  `<server>-<file id>.<ext>` as on iOS, so the same file isn't downloaded twice and two servers never mix.
+  **Settings › Storage › Clear cache** deletes them.
+- **Doctor:** Axial / Coronal / Sagittal / 3D. The CT downloads the first time a slice view is chosen (a progress
+  bar shows). **Measure** draws a distance on a slice; **Add pin** puts a numbered pin at the crosshair with a note
+  (up to 280 characters) and the organ there; **Pins and measurements** lists them (tap to go there, edit, delete).
+- **Patient:** 3D only, main organs, Reset view.
+- **Pins and measurements** are saved on this phone only (`files/ScanAnnotations/`, one file per server and
+  scan). They are never sent to the server or shown to the patient.
 
 ## Tests and CI
 - Unit tests: `./gradlew testDebugUnitTest`. They decode `app/src/test/resources/records.json`, a real
   `GET /records` response saved from the server, and check the address rules, the list's search and text, scan
-  links (every form iOS accepts, and build then parse), My scans storage and how links open for each role.
+  links (every form iOS accepts, and build then parse), My scans storage, how links open for each role, the viewer
+  bridge messages, the file cache (against a local test server), MZ3 and NIfTI reading, the organ split, organ
+  names, and pin/measurement storage.
 - CI (`.github/workflows/android-client.yml`) runs `./gradlew assembleDebug testDebugUnitTest` with JDK 17 on
-  pull requests and pushes to main that change `src/clients/android/**`. Test reports are uploaded if it fails.
+  pull requests and pushes to main that change `src/clients/android/**`, the iOS `Resources/Viewer/` folder or
+  `server_labels.json`. Test reports are uploaded if it fails.
 
 ## Feature status
 | Feature | Status |
@@ -98,15 +123,18 @@ it restarts the app and the link is lost.
 | Doctor Scans list: search, pull to refresh, error and empty states | Done (branch 1) |
 | Light and dark mode, doctor blue / patient teal | Done (branch 1) |
 | Scan QR (camera, paste a link), `holorepository://` links, Show QR, patient My scans | Done (branch 2) |
-| Scan viewer: Axial, Coronal, Sagittal and 3D, file downloads and cache | Branch 3 |
-| Organs split from the mesh, structures, patient guided 3D view | Branch 4 |
+| Viewer: organs split from the mesh, Axial/Coronal/Sagittal/3D, file cache, measure, pins (doctor); 3D (patient) | Done (branch 3) |
+| Textures, structures list, patient guided view | Branch 4 |
 | Video Meeting and Reports | Coming soon (as iOS) |
 
 ## Known limitations
 - The role picker is not authentication: anyone can choose either role.
 - The server has no authentication: anyone who can reach it can list its scans.
 - Cleartext http is allowed only for local addresses in release builds.
-- An opened scan shows its details until the viewer arrives; the launcher icon is still Android Studio's default.
+- The launcher icon is still Android Studio's default.
+- Pins and measurements are only on the phone that made them.
+- Large CT downloads can be slow on mobile data, and splitting a large mesh can be slow on older phones.
+- No textures yet: organs are flat-coloured (branch 4).
 - Anyone with a QR code or link can open that scan (no sign-in).
 - My scans and the camera permission are on this phone only; removing a scan doesn't touch the server.
 - Phone only (no tablet layouts).

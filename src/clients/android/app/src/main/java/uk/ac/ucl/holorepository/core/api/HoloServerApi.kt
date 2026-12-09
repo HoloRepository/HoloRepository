@@ -30,6 +30,7 @@ sealed class HoloServerError(message: String) : Exception(message) {
     class InvalidAddress : HoloServerError("The server address isn't valid. It should look like http://192.168.1.20:8000.")
     class Unreachable : HoloServerError("Can't reach the HoloRepository server. Check it's running and that this phone is on the same network.")
     class NotAHoloRepositoryServer : HoloServerError("That address answered, but it isn't a HoloRepository server.")
+    class FileNotFound : HoloServerError("The server no longer has this file. Refresh the list and try again.")
     class UnexpectedStatus(code: Int) : HoloServerError("The server couldn't answer (error $code). Try again in a moment.")
 }
 

@@ -38,13 +38,18 @@ class TabSpec(
  * state when another is selected, and reselecting a tab returns to its first screen.
  */
 @Composable
-fun RoleTabs(tabs: List<TabSpec>, navController: NavHostController = rememberNavController()) {
+fun RoleTabs(
+    tabs: List<TabSpec>,
+    navController: NavHostController = rememberNavController(),
+    /** False while a full-screen view (the viewer) shows, as iOS hides its tab bar there. */
+    showBottomBar: Boolean = true,
+) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val destination = backStackEntry?.destination
     Scaffold(
         containerColor = HoloTheme.colors.background,
         bottomBar = {
-            NavigationBar(containerColor = HoloTheme.colors.card) {
+            if (showBottomBar) NavigationBar(containerColor = HoloTheme.colors.card) {
                 tabs.forEach { tab ->
                     val selected = destination?.hasRoute(tab.route::class) == true
                     NavigationBarItem(

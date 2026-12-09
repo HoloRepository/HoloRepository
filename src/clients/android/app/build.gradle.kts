@@ -1,3 +1,5 @@
+import javax.inject.Inject
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -38,6 +40,49 @@ android {
     }
 }
 
+// The viewer page (NiiVue) and the server's label names have one copy, in the iOS app. They are copied into each
+// variant's generated assets at build time (assets/viewer/ and assets/server_labels.json), so nothing is committed
+// twice. Change them in the iOS folder only.
+abstract class CopyViewerAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val viewerDir: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val serverLabels: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            from(viewerDir)
+            into(outputDir.dir("viewer"))
+        }
+        files.copy {
+            from(serverLabels)
+            into(outputDir)
+        }
+    }
+}
+
+val iosResources = rootProject.layout.projectDirectory.dir("../ios/HoloRepository/Resources")
+
+androidComponents {
+    onVariants { variant ->
+        val copyViewer = tasks.register<CopyViewerAssets>("copy${variant.name.replaceFirstChar { it.uppercase() }}ViewerAssets") {
+            viewerDir.set(iosResources.dir("Viewer"))
+            serverLabels.set(iosResources.file("Server/server_labels.json"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(copyViewer, CopyViewerAssets::outputDir)
+    }
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
@@ -62,6 +107,7 @@ dependencies {
     implementation(libs.androidx.camera.mlkit.vision)
     implementation(libs.mlkit.barcode.scanning)
     implementation(libs.zxing.core)
+    implementation(libs.androidx.webkit)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

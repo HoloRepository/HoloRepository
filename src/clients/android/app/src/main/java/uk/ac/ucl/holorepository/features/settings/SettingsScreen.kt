@@ -36,6 +36,8 @@ fun SettingsScreen(
     appVersion: String,
     onSwitchView: () -> Unit,
     serverSection: (@Composable () -> Unit)? = null,
+    /** Downloaded files and "Clear cache", shown after the view section when given. */
+    storageSection: (@Composable () -> Unit)? = null,
 ) {
     HoloScreen(title = "Settings") { padding ->
         Column(
@@ -59,6 +61,8 @@ fun SettingsScreen(
                 ) { Text("Switch view") }
             }
             SectionFooter("Doctor and Patient are demo views, not accounts.")
+
+            storageSection?.invoke()
 
             SectionHeader("About")
             HoloCard { LabeledRow("App version", appVersion) }

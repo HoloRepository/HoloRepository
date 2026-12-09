@@ -11,8 +11,9 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import uk.ac.ucl.holorepository.core.model.AppRole
 import uk.ac.ucl.holorepository.features.qr.LinksViewModel
-import uk.ac.ucl.holorepository.features.qr.RecordDetailsScreen
 import uk.ac.ucl.holorepository.features.qr.ScanQrScreen
+import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerScreen
+import uk.ac.ucl.holorepository.features.viewer.ViewerTarget
 import kotlinx.serialization.Serializable
 import uk.ac.ucl.holorepository.ui.components.ComingSoonScreen
 import uk.ac.ucl.holorepository.ui.components.RoleTabs
@@ -34,10 +35,16 @@ fun PatientTabs(links: LinksViewModel, settings: @Composable () -> Unit) {
     LaunchedEffect(state.shown?.token) { if (state.shown != null) navController.selectTab(MyScansTab) }
     RoleTabs(
         navController = navController,
+        // The viewer uses the whole screen; Back returns to My scans.
+        showBottomBar = state.shown == null,
         tabs = listOf(
             TabSpec(MyScansTab, "My scans", Icons.Outlined.ViewInAr) {
                 val shown = state.shown
-                if (shown != null) RecordDetailsScreen(shown, AppRole.Patient, onBack = links::closeShown)
+                if (shown != null) ServerScanViewerScreen(
+                    ViewerTarget(shown.recordId, shown.title, shown.serverAddress, shown.record, AppRole.Patient),
+                    token = shown.token,
+                    onBack = links::closeShown,
+                )
                 else MyScansScreen(onOpen = links::show, onScanQr = { navController.selectTab(ScanQrTab) })
             },
             TabSpec(ScanQrTab, "Scan QR", Icons.Outlined.QrCodeScanner) {
