@@ -12,7 +12,8 @@ import uk.ac.ucl.holorepository.core.model.AppRole
 import uk.ac.ucl.holorepository.features.doctor.DoctorTabs
 import uk.ac.ucl.holorepository.features.patient.PatientTabs
 import uk.ac.ucl.holorepository.features.role.RoleChoiceScreen
-import uk.ac.ucl.holorepository.features.scans.ServerScansScreen
+import uk.ac.ucl.holorepository.features.qr.LinkDialogs
+import uk.ac.ucl.holorepository.features.qr.LinksViewModel
 import uk.ac.ucl.holorepository.features.settings.ServerSettingsSection
 import uk.ac.ucl.holorepository.features.settings.SettingsScreen
 import uk.ac.ucl.holorepository.ui.theme.HoloRepositoryTheme
@@ -20,21 +21,23 @@ import uk.ac.ucl.holorepository.ui.theme.HoloTheme
 
 /** Shows the role picker until a role is chosen, then that role's tabs, in its accent (as iOS `RootView`). */
 @Composable
-fun AppRoot(appViewModel: AppViewModel = viewModel(factory = AppViewModel.Factory)) {
+fun AppRoot(
+    appViewModel: AppViewModel = viewModel(factory = AppViewModel.Factory),
+    links: LinksViewModel = viewModel(factory = LinksViewModel.Factory),
+) {
     val state by appViewModel.role.collectAsStateWithLifecycle()
+    val linkState by links.state.collectAsStateWithLifecycle()
     val role = (state as? RoleState.Ready)?.role
     HoloRepositoryTheme(role = role) {
         when (state) {
             RoleState.Loading -> Box(Modifier.fillMaxSize().background(HoloTheme.colors.background))
             is RoleState.Ready -> when (role) {
                 null -> RoleChoiceScreen(onChoose = appViewModel::setRole)
-                AppRole.Doctor -> DoctorTabs(
-                    scans = { ServerScansScreen() },
-                    settings = { Settings(role, appViewModel) },
-                )
-                AppRole.Patient -> PatientTabs(settings = { Settings(role, appViewModel) })
+                AppRole.Doctor -> DoctorTabs(links, settings = { Settings(role, appViewModel) })
+                AppRole.Patient -> PatientTabs(links, settings = { Settings(role, appViewModel) })
             }
         }
+        LinkDialogs(linkState, onDismissError = links::dismissError)
     }
 }
 

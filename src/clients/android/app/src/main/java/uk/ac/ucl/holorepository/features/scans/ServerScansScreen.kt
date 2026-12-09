@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.WifiOff
@@ -42,7 +43,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,10 +54,11 @@ import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.launch
 import uk.ac.ucl.holorepository.core.api.ApiRecord
 import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.Content
 import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.UiState
+import uk.ac.ucl.holorepository.features.qr.QrTarget
+import uk.ac.ucl.holorepository.features.qr.ShowQrDialog
 import uk.ac.ucl.holorepository.features.settings.ServerAddressDialog
 import uk.ac.ucl.holorepository.features.settings.ServerSettingsViewModel
 import uk.ac.ucl.holorepository.ui.components.HoloScreen
@@ -71,13 +72,16 @@ import uk.ac.ucl.holorepository.ui.theme.Spacing
 /** The doctor's Scans tab: the server's scans, newest first (as iOS `ServerScansView`). */
 @Composable
 fun ServerScansScreen(
+    /** Opens a scan, with the address of the server it's on. */
+    onOpen: (ApiRecord, String) -> Unit,
     viewModel: ServerScansViewModel = viewModel(factory = ServerScansViewModel.Factory),
     serverSettings: ServerSettingsViewModel = viewModel(factory = ServerSettingsViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
     var editingAddress by rememberSaveable { mutableStateOf(false) }
+    var qrFor by remember { mutableStateOf<QrTarget?>(null) }
+    qrFor?.let { ShowQrDialog(it, onDismiss = { qrFor = null }) }
     if (editingAddress) {
         ServerAddressDialog(current = state.address, onSave = serverSettings::save, onDismiss = { editingAddress = false })
     }
@@ -87,8 +91,8 @@ fun ServerScansScreen(
         onQuery = viewModel::setQuery,
         onRefresh = viewModel::refresh,
         onChangeAddress = { editingAddress = true },
-        // The viewer arrives in android/3-viewer.
-        onOpen = { scope.launch { snackbar.showSnackbar("The viewer comes in a later update.") } },
+        onOpen = { onOpen(it, state.address) },
+        onShowQr = { qrFor = QrTarget(it.id, it.title, state.address) },
     )
 }
 
@@ -101,6 +105,7 @@ private fun ServerScansContent(
     onRefresh: () -> Unit,
     onChangeAddress: () -> Unit,
     onOpen: (ApiRecord) -> Unit,
+    onShowQr: (ApiRecord) -> Unit,
 ) {
     HoloScreen(title = "Scans", snackbarHostState = snackbar) { padding ->
         val modifier = Modifier.fillMaxSize().padding(padding)
@@ -133,7 +138,7 @@ private fun ServerScansContent(
                         actionLabel = "Refresh", onAction = onRefresh,
                     )
                 } else {
-                    ScanList(state, content.records, onQuery, onOpen)
+                    ScanList(state, content.records, onQuery, onOpen, onShowQr)
                 }
             }
         }
@@ -141,7 +146,13 @@ private fun ServerScansContent(
 }
 
 @Composable
-private fun ScanList(state: UiState, records: List<ApiRecord>, onQuery: (String) -> Unit, onOpen: (ApiRecord) -> Unit) {
+private fun ScanList(
+    state: UiState,
+    records: List<ApiRecord>,
+    onQuery: (String) -> Unit,
+    onOpen: (ApiRecord) -> Unit,
+    onShowQr: (ApiRecord) -> Unit,
+) {
     val shown = state.shown.orEmpty()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -167,7 +178,7 @@ private fun ScanList(state: UiState, records: List<ApiRecord>, onQuery: (String)
                 ) {
                     shown.forEachIndexed { index, record ->
                         if (index > 0) HorizontalDivider(color = HoloTheme.colors.cardBorder)
-                        ScanRow(record, isNewest = record.id == records.first().id, onOpen = onOpen)
+                        ScanRow(record, isNewest = record.id == records.first().id, onOpen = onOpen, onShowQr = onShowQr)
                     }
                 }
             }
@@ -208,7 +219,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
 
 /** One scan: its name (or "Scan 1a2b3c4d") and "Newest · Ready to view". Opens only with a 3D model. */
 @Composable
-private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) -> Unit) {
+private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) -> Unit, onShowQr: (ApiRecord) -> Unit) {
     val canOpen = record.colouredMesh != null
     val detail = ServerScansViewModel.detail(record, isNewest)
     Row(
@@ -224,6 +235,10 @@ private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) ->
             Text(record.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        IconButton(onClick = { onShowQr(record) }) {
+            Icon(Icons.Outlined.QrCode, contentDescription = "Show QR to patient for ${record.title}",
+                 tint = MaterialTheme.colorScheme.primary)
+        }
         if (canOpen) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
                  tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -238,7 +253,7 @@ private fun ServerScansErrorPreview() {
         ServerScansContent(
             state = UiState(address = "http://10.0.2.2:8000",
                             content = Content.Failed("Can't reach the HoloRepository server. Check it's running and that this phone is on the same network.")),
-            snackbar = remember { SnackbarHostState() }, onQuery = {}, onRefresh = {}, onChangeAddress = {}, onOpen = {},
+            snackbar = remember { SnackbarHostState() }, onQuery = {}, onRefresh = {}, onChangeAddress = {}, onOpen = {}, onShowQr = {},
         )
     }
 }

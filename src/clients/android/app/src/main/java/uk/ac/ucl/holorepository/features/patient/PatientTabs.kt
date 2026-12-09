@@ -6,10 +6,19 @@ import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import uk.ac.ucl.holorepository.core.model.AppRole
+import uk.ac.ucl.holorepository.features.qr.LinksViewModel
+import uk.ac.ucl.holorepository.features.qr.RecordDetailsScreen
+import uk.ac.ucl.holorepository.features.qr.ScanQrScreen
 import kotlinx.serialization.Serializable
 import uk.ac.ucl.holorepository.ui.components.ComingSoonScreen
 import uk.ac.ucl.holorepository.ui.components.RoleTabs
 import uk.ac.ucl.holorepository.ui.components.TabSpec
+import uk.ac.ucl.holorepository.ui.components.selectTab
+import androidx.navigation.compose.rememberNavController
 
 @Serializable private data object MyScansTab
 @Serializable private data object ScanQrTab
@@ -18,17 +27,21 @@ import uk.ac.ucl.holorepository.ui.components.TabSpec
 
 /** The patient's tabs: My scans · Scan QR · Reports · Settings (as iOS `PatientTabView`). */
 @Composable
-fun PatientTabs(settings: @Composable () -> Unit) {
+fun PatientTabs(links: LinksViewModel, settings: @Composable () -> Unit) {
+    val navController = rememberNavController()
+    val state by links.state.collectAsStateWithLifecycle()
+    // A scan opened from Scan QR or a link is saved in My scans, then shown there.
+    LaunchedEffect(state.shown?.token) { if (state.shown != null) navController.selectTab(MyScansTab) }
     RoleTabs(
-        listOf(
+        navController = navController,
+        tabs = listOf(
             TabSpec(MyScansTab, "My scans", Icons.Outlined.ViewInAr) {
-                // Arrives in android/2-qr-links.
-                ComingSoonScreen("My scans", Icons.Outlined.ViewInAr,
-                                 "Scans you open with your doctor's QR code will be kept here. This isn't ready yet.")
+                val shown = state.shown
+                if (shown != null) RecordDetailsScreen(shown, AppRole.Patient, onBack = links::closeShown)
+                else MyScansScreen(onOpen = links::show, onScanQr = { navController.selectTab(ScanQrTab) })
             },
             TabSpec(ScanQrTab, "Scan QR", Icons.Outlined.QrCodeScanner) {
-                ComingSoonScreen("Scan QR", Icons.Outlined.QrCodeScanner,
-                                 "Scanning the QR code your doctor shows you will be available here. This isn't ready yet.")
+                ScanQrScreen(AppRole.Patient, opening = state.opening != null, onLink = links::openFromScanQr)
             },
             TabSpec(ReportsTab, "Reports", Icons.Outlined.Description) {
                 ComingSoonScreen("Reports", Icons.Outlined.Description,

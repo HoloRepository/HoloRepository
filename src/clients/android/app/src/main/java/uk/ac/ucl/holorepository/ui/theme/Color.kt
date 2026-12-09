@@ -56,3 +56,7 @@ val DarkHoloColors = HoloColors(
 )
 
 internal val LocalHoloColors = staticCompositionLocalOf { LightHoloColors }
+
+/** A QR code is always dark on white so cameras can read it, in light and dark mode (as iOS `ShowQRSheet`). */
+val QrDark = Color(0xFF000000)
+val QrLight = Color(0xFFFFFFFF)

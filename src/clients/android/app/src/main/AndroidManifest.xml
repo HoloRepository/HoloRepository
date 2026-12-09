@@ -4,6 +4,10 @@
 
     <!-- Reads scans from the HoloRepository server. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Scan QR reads QR codes with the camera. Not required: without one, links can still be pasted. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <application
         android:name=".HoloRepositoryApplication"
@@ -20,12 +24,22 @@
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.HoloRepository"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Scan links, holorepository://record/<id>?server=<address> (the iOS app's URL type). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data android:scheme="holorepository" />
             </intent-filter>
         </activity>
     </application>

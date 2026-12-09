@@ -68,14 +68,19 @@ fun SettingsScreen(
 
 /** A label on the left and its value on the right (as iOS `LabeledContent`). */
 @Composable
-fun LabeledRow(label: String, value: String, modifier: Modifier = Modifier) {
+fun LabeledRow(label: String, value: String, modifier: Modifier = Modifier, monospace: Boolean = false) {
     Row(
         modifier = modifier.fillMaxWidth().heightIn(min = MinTouchTarget),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(label, style = MaterialTheme.typography.bodyLarge)
-        Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontFamily = if (monospace) androidx.compose.ui.text.font.FontFamily.Monospace else null,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.weight(1f, fill = false).padding(start = Spacing.m),
+        )
     }
 }
 
