@@ -17,7 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
+import androidx.compose.material.icons.outlined.FormatListNumbered
 import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.QrCode
@@ -177,6 +178,10 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                 val canAnnotate = state.view.isSlice && page.slicesLoaded && page.slicesError == null
                 DoctorToolbar {
                     ToolButton(
+                        Icons.AutoMirrored.Outlined.FormatListBulleted, "Structures", enabled = state.organs != null && showingModel,
+                        onClick = { viewModel.showStructures(true) },
+                    )
+                    ToolButton(
                         Icons.Outlined.Straighten, "Measure", enabled = canAnnotate, selected = state.measuring,
                         hint = if (state.measuring) "On. Drag across the slice to measure; tap again to stop."
                                else "Off. On a slice, drag to measure a distance in millimetres.",
@@ -187,7 +192,7 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                         onClick = viewModel::addPin,
                     )
                     ToolButton(
-                        Icons.AutoMirrored.Outlined.List, "Pins and measurements", enabled = showingModel,
+                        Icons.Outlined.FormatListNumbered, "Pins", spokenLabel = "Pins and measurements", enabled = showingModel,
                         onClick = { viewModel.showAnnotations(true) },
                     )
                     ToolButton(Icons.Outlined.Restore, "Reset view", enabled = showingModel, onClick = viewModel::resetView)
@@ -204,7 +209,11 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
         }
     }
 
-    if (!isPatient) Annotations(viewModel, state)
+    if (!isPatient) {
+        Annotations(viewModel, state)
+        val organs = state.organs
+        if (state.showingStructures && organs != null) StructuresSheet(organs, onDismiss = { viewModel.showStructures(false) })
+    }
 }
 
 /** The pin sheet and the pins and measurements list (doctor). */
@@ -242,19 +251,24 @@ private fun Annotations(viewModel: ServerScanViewerViewModel, state: ServerScanV
 @Composable
 private fun DoctorToolbar(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
     Surface(color = HoloTheme.colors.viewerBackground, modifier = Modifier.fillMaxWidth().padding(top = Spacing.s)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.s), horizontalArrangement = Arrangement.SpaceEvenly, content = content)
+        Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.xs), verticalAlignment = Alignment.Top, content = content)
     }
 }
 
-/** An icon with its label under it; `selected` marks a tool that is on, and `hint` (TalkBack's state) says so. */
+/**
+ * An icon with its label under it, sharing the toolbar's width equally (labels wrap to two lines); `selected` marks a
+ * tool that is on, and `hint` (TalkBack's state) says so.
+ */
 @Composable
-private fun ToolButton(
+private fun androidx.compose.foundation.layout.RowScope.ToolButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
     selected: Boolean? = null,
     hint: String? = null,
+    /** What TalkBack reads, when the label under the icon is shortened to fit. */
+    spokenLabel: String = label,
 ) {
     val colour = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -263,19 +277,22 @@ private fun ToolButton(
     }
     Column(
         Modifier
+            .weight(1f)
             .heightIn(min = MinTouchTarget)
-            .widthIn(min = MinTouchTarget)
             .clip(RoundedCornerShape(Radius.button))
             .then(
                 if (selected != null) Modifier.toggleable(selected, enabled = enabled, role = Role.Switch) { onClick() }
                 else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             )
             .semantics { if (hint != null) stateDescription = hint }
-            .padding(horizontal = Spacing.s, vertical = Spacing.xs),
+            .padding(horizontal = Spacing.xs, vertical = Spacing.xs),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Icon(icon, contentDescription = null, tint = colour)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 1)
+        Text(
+            label, style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 2, textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { contentDescription = spokenLabel },
+        )
     }
 }
 
