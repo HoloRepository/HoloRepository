@@ -20,7 +20,11 @@ import uk.ac.ucl.holorepository.application
 import uk.ac.ucl.holorepository.core.api.ApiRecord
 import uk.ac.ucl.holorepository.core.api.HoloServerError
 import uk.ac.ucl.holorepository.core.api.ServerAddress
+import uk.ac.ucl.holorepository.core.data.ScanAnnotationsStore
+import uk.ac.ucl.holorepository.core.data.ScanMeasurement
+import uk.ac.ucl.holorepository.core.data.ScanPin
 import uk.ac.ucl.holorepository.core.data.ServerFileCache
+import uk.ac.ucl.holorepository.core.data.ServerLabelCatalogue
 import uk.ac.ucl.holorepository.core.data.ServerScanContent
 import uk.ac.ucl.holorepository.core.data.ServerScanLoader
 import uk.ac.ucl.holorepository.core.model.AppRole
@@ -28,6 +32,7 @@ import uk.ac.ucl.holorepository.core.model.Structure
 import uk.ac.ucl.holorepository.core.model.StudyModel
 import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
 import uk.ac.ucl.holorepository.core.viewer.ViewerMeasurement
+import uk.ac.ucl.holorepository.core.viewer.ViewerPin
 import uk.ac.ucl.holorepository.core.viewer.ViewerTool
 import uk.ac.ucl.holorepository.core.viewer.ViewerView
 
@@ -49,7 +54,15 @@ class ServerScanViewerViewModel(
     private val loader: ServerScanLoader,
     private val records: suspend (String) -> List<ApiRecord>,
     private val files: ServerFileCache,
+    /** Where pins and measurements are saved (`files/ScanAnnotations`). */
+    annotationsDir: File,
 ) : ViewModel() {
+    /** The pin sheet: a new pin at the crosshair, or an existing one (as iOS `PinEditor`). */
+    sealed interface PinEditor {
+        data class New(val mm: List<Double>, val view: ViewerView, val structureId: String?) : PinEditor
+        data class Edit(val pin: ScanPin) : PinEditor
+    }
+
     /** The server file cache, served to the page as `server/<name>`. */
     val serverFilesDir: File get() = files.directory
 
@@ -84,6 +97,8 @@ class ServerScanViewerViewModel(
         val studyModel: StudyModel? = null,
         /** Structures shown in 3D: all for the doctor, the main organs for the patient (as iOS). */
         val visibleIds: List<String> = emptyList(),
+        val pinEditor: PinEditor? = null,
+        val showingAnnotations: Boolean = false,
         /** Bumped to make a new WebView after the page's renderer stopped. */
         val webViewKey: Int = 0,
     ) {
@@ -91,6 +106,10 @@ class ServerScanViewerViewModel(
     }
 
     val bridge = ViewerBridge()
+    /** Pins and measurements for this scan, saved on this phone only. */
+    val annotations = ScanAnnotationsStore(ScanAnnotationsStore.file(annotationsDir, target.serverAddress, target.recordId))
+    /** A point to show once the CT is loaded (from the list), with its exact slice when known. */
+    private var pendingGoTo: Pair<List<Double>, Double?>? = null
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -114,7 +133,24 @@ class ServerScanViewerViewModel(
     init {
         bridge.onMeasured = { measurement ->
             _state.update { it.copy(lastMeasured = measurement) }
+            viewModelScope.launch { annotations.addMeasurement(measurement, state.value.view) }
             onMeasured?.invoke(measurement)
+        }
+        bridge.onPinTapped = { id -> annotations.pin(id)?.let { pin -> _state.update { it.copy(pinEditor = PinEditor.Edit(pin)) } } }
+        viewModelScope.launch {
+            annotations.load()
+            // The page shows the pins in 3D and on the slices through them.
+            annotations.annotations.map { it.pins }.distinctUntilChanged().collect { bridge.setPins(viewerPins()) }
+        }
+        viewModelScope.launch {
+            // NiiVue places measurements once the CT is loaded; they're sent again whenever they change.
+            combine(annotations.annotations.map { it.measurements }.distinctUntilChanged(),
+                    bridge.state.map { it.slicesLoaded }.distinctUntilChanged()) { list, loaded -> list to loaded }
+                .collect { (list, loaded) ->
+                    if (!loaded) return@collect
+                    bridge.setMeasurements(list.map { it.line })
+                    applyPendingGoTo()
+                }
         }
         start()
     }
@@ -149,6 +185,82 @@ class ServerScanViewerViewModel(
     }
 
     fun setSlicePosition(value: Double) = bridge.setSlicePosition(value)
+
+    /** Opens the pin sheet for a new pin at the crosshair (on a slice). */
+    fun addPin() {
+        val mm = bridge.state.value.crosshairMm ?: return
+        if (!state.value.view.isSlice) return
+        setMeasuring(false)
+        _state.update { it.copy(pinEditor = PinEditor.New(mm, it.view, bridge.state.value.crosshairStructureId)) }
+    }
+
+    fun editPin(pin: ScanPin) = _state.update { it.copy(pinEditor = PinEditor.Edit(pin), showingAnnotations = false) }
+
+    fun dismissPinEditor() = _state.update { it.copy(pinEditor = null) }
+
+    /** Saves the open pin sheet's note: a new pin, or the edited one. Returns the new pin's number to announce. */
+    fun savePin(note: String) {
+        val editor = state.value.pinEditor ?: return
+        dismissPinEditor()
+        viewModelScope.launch {
+            when (editor) {
+                is PinEditor.New -> {
+                    val pin = annotations.addPin(editor.mm, editor.view, note, editor.structureId)
+                    onAnnounce?.invoke("Pin ${pin.number} added")
+                }
+                is PinEditor.Edit -> annotations.updateNote(editor.pin, note)
+            }
+        }
+    }
+
+    fun deletePin(pin: ScanPin) {
+        if ((state.value.pinEditor as? PinEditor.Edit)?.pin?.id == pin.id) dismissPinEditor()
+        viewModelScope.launch { annotations.remove(pin) }
+    }
+
+    fun deleteMeasurement(measurement: ScanMeasurement) = viewModelScope.launch { annotations.remove(measurement) }
+
+    fun clearMeasurements() = viewModelScope.launch { annotations.removeAllMeasurements() }
+
+    fun showAnnotations(show: Boolean) = _state.update { it.copy(showingAnnotations = show) }
+
+    /** Shows a pin: on the slice view it was placed on if 3D is showing, else on the current view's slice. */
+    fun show(pin: ScanPin) {
+        val pinView = ViewerView.entries.firstOrNull { it.value == pin.view }
+        if (!state.value.view.isSlice && pinView != null && pinView.isSlice) setView(pinView)
+        goTo(pin.mm, null)
+    }
+
+    /** Shows a measurement on the view and slice it was made on (NiiVue draws it only there). */
+    fun show(measurement: ScanMeasurement) {
+        ViewerView.entries.firstOrNull { it.value == measurement.view }?.takeIf { it.isSlice }?.let(::setView)
+        val start = measurement.line.startMM
+        val end = measurement.line.endMM
+        goTo(List(3) { (start[it] + end[it]) / 2 }, measurement.line.slicePosition)
+    }
+
+    /** Display name for a structure id, e.g. "right kidney" → "Right kidney". */
+    fun structureName(id: String): String =
+        state.value.studyModel?.structures?.firstOrNull { it.id == id }?.name ?: ServerLabelCatalogue.displayName(id)
+
+    /** Called with text for TalkBack to read (e.g. "Pin 2 added"). */
+    var onAnnounce: ((String) -> Unit)? = null
+
+    private fun goTo(mm: List<Double>, slicePosition: Double?) {
+        pendingGoTo = mm to slicePosition
+        if (bridge.state.value.slicesLoaded) applyPendingGoTo()
+    }
+
+    private fun applyPendingGoTo() {
+        val (mm, position) = pendingGoTo ?: return
+        pendingGoTo = null
+        bridge.goTo(mm)
+        position?.let(bridge::setSlicePosition)
+    }
+
+    /** The doctor's pins; the patient's view has none (as iOS's guided view). */
+    private fun viewerPins() =
+        if (isPatient) emptyList() else annotations.annotations.value.pins.map { ViewerPin(it.id, it.number, it.mm) }
 
     /** Turns Measure on or off. The page captures the drag and NiiVue draws the line with its length. */
     fun setMeasuring(on: Boolean) {
@@ -236,6 +348,8 @@ class ServerScanViewerViewModel(
             )
             is ServerScanContent.WholeModel -> bridge.loadServerMesh(target.recordId, content.meshName)
         }
+        // Pins saved on this phone for this scan (the page clears them when a case loads).
+        bridge.setPins(viewerPins())
         bridge.setView(state.value.view)
         if (state.value.measuring) bridge.setTool(ViewerTool.Measure)
         slicesSent?.let { (ct, labels, values) -> bridge.loadSlices(ct, labels, values) }
@@ -314,7 +428,7 @@ class ServerScanViewerViewModel(
         fun factory(target: ViewerTarget): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val container = application().container
-                ServerScanViewerViewModel(target, container.scanLoader, container.server::records, container.files)
+                ServerScanViewerViewModel(target, container.scanLoader, container.server::records, container.files, container.annotationsDir)
             }
         }
     }

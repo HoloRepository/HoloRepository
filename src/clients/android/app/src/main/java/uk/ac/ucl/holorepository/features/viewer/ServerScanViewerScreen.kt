@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.AddLocationAlt
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Restore
@@ -60,6 +62,7 @@ import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
 import uk.ac.ucl.holorepository.core.viewer.ViewerView
 import uk.ac.ucl.holorepository.core.viewer.ViewerWebView
 import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerViewModel.Phase
+import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerViewModel.PinEditor
 import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerViewModel.SliceState
 import uk.ac.ucl.holorepository.ui.components.HoloScreen
 import uk.ac.ucl.holorepository.ui.components.MessageState
@@ -113,7 +116,8 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
     val view = LocalView.current
     DisposableEffect(viewModel) {
         viewModel.onMeasured = { view.announceForAccessibility("Measured ${"%.1f".format(it.distance)} millimetres") }
-        onDispose { viewModel.onMeasured = null }
+        viewModel.onAnnounce = { view.announceForAccessibility(it) }
+        onDispose { viewModel.onMeasured = null; viewModel.onAnnounce = null }
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val page by viewModel.bridge.state.collectAsStateWithLifecycle()
@@ -178,6 +182,14 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                                else "Off. On a slice, drag to measure a distance in millimetres.",
                         onClick = { viewModel.setMeasuring(!state.measuring) },
                     )
+                    ToolButton(
+                        Icons.Outlined.AddLocationAlt, "Add pin", enabled = canAnnotate && page.crosshairMm != null,
+                        onClick = viewModel::addPin,
+                    )
+                    ToolButton(
+                        Icons.AutoMirrored.Outlined.List, "Pins and measurements", enabled = showingModel,
+                        onClick = { viewModel.showAnnotations(true) },
+                    )
                     ToolButton(Icons.Outlined.Restore, "Reset view", enabled = showingModel, onClick = viewModel::resetView)
                 }
             } else if (showingModel) {
@@ -190,6 +202,39 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                 }
             }
         }
+    }
+
+    if (!isPatient) Annotations(viewModel, state)
+}
+
+/** The pin sheet and the pins and measurements list (doctor). */
+@Composable
+private fun Annotations(viewModel: ServerScanViewerViewModel, state: ServerScanViewerViewModel.UiState) {
+    val annotations by viewModel.annotations.annotations.collectAsStateWithLifecycle()
+    when (val editor = state.pinEditor) {
+        is PinEditor.New -> PinNoteSheet(
+            pin = null, structureName = editor.structureId?.let(viewModel::structureName),
+            onSave = viewModel::savePin, onDelete = {}, onDismiss = viewModel::dismissPinEditor,
+        )
+        is PinEditor.Edit -> PinNoteSheet(
+            pin = editor.pin, structureName = editor.pin.structureId?.let(viewModel::structureName),
+            onSave = viewModel::savePin, onDelete = { viewModel.deletePin(editor.pin) },
+            onDismiss = viewModel::dismissPinEditor,
+        )
+        null -> Unit
+    }
+    if (state.showingAnnotations) {
+        AnnotationsSheet(
+            annotations = annotations,
+            structureName = viewModel::structureName,
+            onShowPin = viewModel::show,
+            onEditPin = viewModel::editPin,
+            onDeletePin = viewModel::deletePin,
+            onShowMeasurement = viewModel::show,
+            onDeleteMeasurement = { viewModel.deleteMeasurement(it) },
+            onClearMeasurements = { viewModel.clearMeasurements() },
+            onDismiss = { viewModel.showAnnotations(false) },
+        )
     }
 }
 

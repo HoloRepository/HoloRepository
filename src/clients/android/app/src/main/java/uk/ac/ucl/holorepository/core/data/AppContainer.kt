@@ -17,4 +17,6 @@ class AppContainer(context: Context) {
     }
     val organs = ServerOrgansCache(files, bundledLabels = { bundledLabels })
     val scanLoader = ServerScanLoader(files, organs)
+    /** Pins and measurements, one JSON file per scan, on this phone only. */
+    val annotationsDir = File(context.applicationContext.filesDir, ScanAnnotationsStore.FOLDER)
 }
