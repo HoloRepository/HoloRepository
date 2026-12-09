@@ -75,9 +75,10 @@ import uk.ac.ucl.holorepository.ui.theme.Radius
 import uk.ac.ucl.holorepository.ui.theme.Spacing
 
 /**
- * A server scan in the web viewer, always dark. Doctor (iOS `ServerScanViewerView`): the organs in 3D with a
- * subtitle, tap to name, Show QR to patient. Patient (iOS `GuidedViewerView` as it opens): the main organs in 3D, tap
- * to name, no clinician tools. Loading, failure (Try again) and server-unreachable states cover the page.
+ * The doctor's viewer for a server scan (iOS `ServerScanViewerView`), always dark: Axial / Coronal / Sagittal / 3D,
+ * organs in 3D (Structures, Find), tap to name, Measure, pins, Show QR to patient. Loading, failure (Try again) and
+ * server-unreachable states cover the page. The patient's view is `features/patient/GuidedViewerScreen`, on the same
+ * ViewModel.
  */
 @Composable
 fun ServerScanViewerScreen(
@@ -142,7 +143,7 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
         if (state.view.isSlice && state.hasModel) {
             SliceStatus(state.slices, page, onRetry = viewModel::retrySlices, modifier = Modifier.fillMaxSize())
         } else {
-            Status(state, page, isPatient, onRetry = viewModel::retry, modifier = Modifier.fillMaxSize())
+            ViewerStatus(state, page, isPatient, onRetry = viewModel::retry, modifier = Modifier.fillMaxSize())
         }
 
         Column(
@@ -203,14 +204,6 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                         onClick = { viewModel.showAnnotations(true) },
                     )
                     ToolButton(Icons.Outlined.Restore, "Reset view", enabled = showingModel, onClick = viewModel::resetView)
-                }
-            } else if (showingModel) {
-                TextButton(
-                    onClick = viewModel::resetView,
-                    modifier = Modifier.padding(Spacing.s).heightIn(min = MinTouchTarget),
-                ) {
-                    Icon(Icons.Outlined.Restore, contentDescription = null)
-                    Text("Reset view", modifier = Modifier.padding(start = Spacing.s))
                 }
             }
         }
@@ -375,9 +368,9 @@ private fun subtitle(state: ServerScanViewerViewModel.UiState): String = when (s
     else -> "From the HoloRepository server"
 }
 
-/** Loading and failure over the page; nothing once the model shows. */
+/** Loading and failure over the page, in each role's wording; nothing once the model shows. */
 @Composable
-private fun Status(
+internal fun ViewerStatus(
     state: ServerScanViewerViewModel.UiState,
     page: ViewerBridge.State,
     isPatient: Boolean,
