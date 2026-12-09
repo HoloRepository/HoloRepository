@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -48,6 +49,9 @@ fun ViewerWebView(
             WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
             val loader = assetLoader(context, serverFilesDir)
             WebView(context).apply {
+                // With the default WRAP_CONTENT height, the WebView sizes the page to its content and the page's
+                // `height: 100%` comes out as 0, so nothing would be drawn.
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 configure()
                 contentDescription = "$accessibilityText. $HINT"
                 webViewClient = ViewerClient(loader, onRenderProcessGone)

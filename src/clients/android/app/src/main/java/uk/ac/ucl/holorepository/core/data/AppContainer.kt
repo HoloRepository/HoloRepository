@@ -16,4 +16,5 @@ class AppContainer(context: Context) {
             .let(ServerLabelCatalogue::table).orEmpty()
     }
     val organs = ServerOrgansCache(files, bundledLabels = { bundledLabels })
+    val scanLoader = ServerScanLoader(files, organs)
 }

@@ -28,6 +28,8 @@ class ViewerBridge(
     /** What the page has reported. */
     data class State(
         val isReady: Boolean = false,
+        /** Counts the pages attached; a new page (e.g. after rotation) has to be sent the scan again. */
+        val page: Int = 0,
         /** The structure last tapped, or null after tapping empty space. */
         val tappedStructureId: String? = null,
         /** The id of the case the page last finished loading. */
@@ -139,7 +141,8 @@ class ViewerBridge(
     /** A new page is loading: calls wait for its "ready". [runner] evaluates a script in the page. */
     fun attach(runner: (String) -> Unit) {
         this.runner = runner
-        _state.update { it.copy(isReady = false) }
+        pending.clear()
+        _state.update { it.copy(isReady = false, page = it.page + 1) }
     }
 
     /** The WebView is gone: calls are queued until another attaches. */
