@@ -62,10 +62,12 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - `core/model`: the app's own models (`AppRole`, `ScanLink`, `OpenedScan`, `Structure`, `StudyModel`).
 - `features/role`: `RoleChoiceScreen`, the first screen.
 - `features/doctor`, `features/patient`: each role's bottom tabs; `patient` also has My scans
-  (`MyScansScreen`, `MyScansViewModel`).
+  (`MyScansScreen`, `MyScansViewModel`) and `GuidedViewerScreen` (the patient's 3D view).
 - `features/qr`: `LinksViewModel` (the one place links open), `ScanQrScreen`, `QrCamera.kt`, `ShowQrDialog`,
   `LinkDialogs` (progress and errors).
-- `features/viewer`: `ServerScanViewerScreen` + ViewModel (both roles), `PinNoteSheet`, `AnnotationsSheet`.
+- `features/viewer`: `ServerScanViewerViewModel` (both roles: load, bridge, pins, slices), `ServerScanViewerScreen`
+  (doctor), `StudyViewerModel` (shown / opacity / highlighted organs), `StructuresSheet`, `PinNoteSheet`,
+  `AnnotationsSheet`.
 - `features/scans`: the doctor's Scans tab (`ServerScansScreen`, `ServerScansViewModel`).
 - `features/settings`: `SettingsScreen`, the server section (`ServerSettings.kt`), Storage (`StorageSettings.kt`,
   Clear cache) and their ViewModels.
@@ -80,6 +82,8 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - Deep link: `adb shell am start -a android.intent.action.VIEW -d "'holorepository://record/<id>?server=http://10.0.2.2:8000'"`
   (keep both quotes). Right after `adb install` the emulator's "Updating…" screen relaunches the app and drops the
   link: wait until it has finished.
+- Emulator GPU: start it with `-gpu host` (e.g. `emulator -avd <name> -no-window -gpu host`); the default software
+  GPU is very slow for the textured viewer and can hang.
 - Camera on the emulator: the back camera is a virtual room. `adb emu virtualscene-image wall <png>` puts an image on
   its wall, but it can only be brought into view from the emulator window (Option + mouse/WASD).
 - Server: `uv run fastapi run src/holo/main.py` in `src/server` (port 8000).
@@ -115,7 +119,7 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   sentence, no sample content.
 - Settings (both roles): HoloRepository server (address, Test connection), View, About (app version).
 - Scans: search (name or id), pull to refresh, loading / empty / error (address, Try again, Change server address).
-  Each row has "Show QR to patient"; tapping a row shows `RecordDetailsScreen` until the viewer arrives.
+  Each row has "Show QR to patient"; tapping a row opens the viewer.
 - My scans (patient): opened scans with name, "Added <date>" and server, newest first; menu › "Remove from this
   phone"; empty state "No scans yet" with "Scan a QR code".
 
@@ -125,8 +129,8 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   (':' and '/' unencoded, as iOS). Keep it in step with iOS `ScanLink.swift`.
 - Every entry point (deep link, paste, camera) goes through `LinksViewModel` (activity-scoped, shared by
   `MainActivity` and `AppRoot`). It finds the record on the link's server, else the saved one, and never changes
-  the saved address. A link waits while the role picker shows. Doctor: the scan shows in Scans. Patient: saved to
-  My scans (`OpenedScansStore`), then shown there.
+  the saved address. A link waits while the role picker shows. Doctor: the scan opens in the viewer (Scans tab).
+  Patient: saved to My scans (`OpenedScansStore`), then opened in the guided view.
 - Errors use the iOS alerts: "Can't open this link" (deep links), "Can't open this scan" (Scan QR). A pasted or
   scanned text that isn't a link shows "That isn't a HoloRepository scan link." under the field.
 - Deep links: an intent filter for scheme `holorepository` on `MainActivity` (`singleTop`), handled in `onCreate`
@@ -138,30 +142,47 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   127.0.0.1, Share link. Opened from a Scans row or the viewer's QR button (doctor).
 
 ## Viewer
-- The page is iOS `src/clients/ios/HoloRepository/Resources/Viewer/` (the only copy; don't restore `shared/viewer`
-  or commit a second copy). `copy<Variant>ViewerAssets` in `app/build.gradle.kts` copies it to generated assets
-  `viewer/`, plus `Resources/Server/server_labels.json`. Don't change the page for Android.
+- **One page, from iOS.** The page is `src/clients/ios/HoloRepository/Resources/Viewer/` (`holo_viewer.html`,
+  `holo_viewer.js`, `holo_tissue.js`, NiiVue 0.69.0, `textures/`): the only copy. Don't restore `shared/viewer` or
+  commit a second copy, and don't change the page for Android. `copy<Variant>ViewerAssets` in `app/build.gradle.kts`
+  copies it into generated assets `viewer/` at build time, plus `Resources/Server/server_labels.json`.
 - Served by `WebViewAssetLoader` at `https://appassets.androidplatform.net/assets/viewer/holo_viewer.html`; server
   files at `/assets/viewer/server/<name>` from the cache folder (same origin, as the page's CSP needs). No file
-  access, no navigation away; the WebView must be MATCH_PARENT (WRAP_CONTENT gives the page 0 height).
-- Bridge: a document-start shim defines `window.webkit.messageHandlers.holoViewer.postMessage` and forwards JSON to
-  the `holoViewerAndroid` interface; messages count only when the WebView's URL is the asset origin.
-  `ViewerMessage.parse` reads them (unknown → ignored). `ViewerBridge` queues calls until "ready", and a new page
-  ("ready" again, e.g. after the renderer dies) gets the scan sent again.
-- Cache (`ServerFileCache`): iOS flat layout `ServerFiles/<cacheKey>-<file id>.<ext>`, `cacheKey` = host with
-  non-alphanumerics → `_` + `-port`. Downloads go to a `.part` file, then are renamed; cancellable; progress Flow.
-- Organ split: `ServerMeshSplitter` is a port of iOS `ServerMeshSplitter.swift` (blocks, 3×3×3 vote via the inverse
-  affine, in-order assignment, quarter rule for unsure labels). Results are cached as
-  `<server>-<record>-organs.json` + `-organ-<label>.mz3` (`ServerOrgans.VERSION` invalidates them). Any failure
-  (or out of memory) falls back to the whole mesh. Keep it in step with iOS and the Windows client; checked against
-  a real scan (42/42 labels, same as iOS and the server's mesh-parts.json).
-- Names/colours/groups: the record's label table, else bundled `server_labels.json`; lesions always `#FF2D95`.
-- Doctor: Axial / Coronal / Sagittal / 3D switcher, CT downloaded on the first slice view, organ colours on slices,
-  Measure (WebView gets the drag), Add pin at the crosshair (note ≤ 280, organ name), Pins and measurements sheet,
-  Reset view, Show QR. Patient: 3D, relevant organs only, Reset view; no pins shown.
+  access, no navigation away; the WebView must be MATCH_PARENT (WRAP_CONTENT gives the page 0 height). Needs WebGL 2.
+- **Bridge.** A document-start shim defines `window.webkit.messageHandlers.holoViewer.postMessage` (what the page
+  calls on iOS) and forwards JSON to the `holoViewerAndroid` interface; messages count only when the WebView's URL
+  is the asset origin. `ViewerBridge` queues calls until "ready", and a new page ("ready" again, e.g. after rotation
+  or the renderer dying) gets the scan, opacity, highlight, pins and slices again. The full list is at the top of
+  `holo_viewer.js`:
+  - App → page: `loadCase` (structures with `mesh` and `textured`), `setVisible`, `setOpacity`, `highlight`,
+    `resetView`, `loadSlices`, `setView`, `setSlicePosition`, `setTool`, `setMeasurements`, `setPins`, `goTo`.
+  - Page → app (`ViewerMessage.parse`; unknown types ignored): `ready`, `tap`, `loaded`, `error`, `slicesLoaded`,
+    `slicesError`, `slice`, `measured`, `pinTapped`, `log`.
+- **Cache** (`ServerFileCache`): the iOS flat layout `ServerFiles/<cacheKey>-<file id>.<ext>`, `cacheKey` = host
+  with non-alphanumerics → `_` + `-port`. Downloads go to a `.part` file, then are renamed; cancellable; progress
+  Flow. Settings › Storage › Clear cache empties it.
+- **Mesh code** (`core/mesh`, `core/data/ServerOrgans.kt`, `ServerScanLoader.kt`): ports of iOS `MZ3`, `LabelMap`,
+  `ServerMeshSplitter`, `ServerOrgans`, `ServerTissue` and `ServerScanLoader`. **Keep them in step with iOS (and
+  the Windows client, which iOS ported from).** Checked on a real scan: same 42 pieces as iOS and the server's
+  mesh-parts.json, and the textured organ files are byte-identical to iOS's.
+  - The textured mesh (`mesh_style` textured) is used when the record has one, else the coloured one. Pieces keep
+    their vertex colours (ambient light in red, tissue index in green) via `MZ3.write(colours = true)` and are
+    listed in `ServerOrgans.texturedIDs`; the page draws them with the tissue shader. Each organ's colour (list and
+    slices) is its tissue's average texture colour (`ServerTissue.averageHex`). Lesions are never textured.
+  - Results are cached as `<server>-<record>-organs[-textured].json` + `-organ-<label>[-textured].mz3`; bump
+    `ServerOrgans.VERSION` (now 3, as iOS) when the split or its output changes. Any failure (or out of memory)
+    falls back to the whole coloured mesh.
+  - Names/groups: the record's label table, else bundled `server_labels.json`; lesions always `#FF2D95`.
+- **Doctor** (`ServerScanViewerScreen`): Axial / Coronal / Sagittal / 3D; the CT downloads on the first slice view;
+  organ colours on slices. Toolbar: Structures (search "Find an organ", Show all / Show relevant, tap a name to show
+  only it, Find to highlight and move the slices to it, show/hide, opacity per group), Measure (the WebView gets the
+  drag), Add pin (at the crosshair, note ≤ 280, organ name), Pins (and measurements), Reset view. Show QR in the top
+  bar. Visibility and highlight are kept while the viewer is open; the page keeps slices and 3D in step.
+- **Patient** (`features/patient/GuidedViewerScreen`, iOS `GuidedViewerView`): 3D only, textured; main organs first
+  (bones and muscles hidden until "Show more"), the plain-language card, the name of the part tapped, Reset view.
+  No slices, volumes, lists, measure, pins or Show QR.
 - Pins and measurements: `ScanAnnotationsStore`, `files/ScanAnnotations/<cacheKey>-<record>.json`, keyed by server
   + record id (iOS uses the record id only). Never sent to the server.
-- Not yet: textures (`mesh_style` textured, `holo_tissue.js`), structures list, patient guided view (branch 4).
 
 ## Theme
 - Tokens only (`HoloTheme.colors`, `MaterialTheme.colorScheme`), copied from iOS `Theme.swift` with light and dark
@@ -175,7 +196,8 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - `android/1-setup-scans` (from main): theme, CI, roles and tabs, server address, Scans list. **Done.**
 - `android/2-qr-links`: Scan QR (camera and paste), `holorepository://` links, Show QR, patient My scans. **Done.**
 - `android/3-viewer`: the iOS viewer page in a WebView, file cache, organ split, 4 views, measure, pins. **Done.**
-- `android/4-organs-patient`: textures, structures list, patient guided view. To do.
+- `android/4-organs-patient`: textured organs (includes a merge of `ios/6-textures`), Structures sheet, Find an
+  organ, patient guided view, final docs. **Done.**
 - Each branch starts from the previous one. Links must never change the saved server (as iOS on main), and
   downloaded files are cached per server.
 
@@ -186,7 +208,9 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - Patient screens use the default font (iOS uses rounded; Android has no system rounded font).
 - Pins and measurements are only on that phone.
 - Large CT downloads may be slow on mobile data; splitting large meshes may be slow on older phones.
-- No textures yet (branch 4). The emulator draws WebGL in software: 3D loads take about a minute there.
+- The emulator's default GPU is software (SwiftShader): textured 3D takes about a minute and can hang the GPU
+  (the app stops responding when a sheet opens). Start it with `-gpu host` (the Mac's GPU): under 20 s.
+- The 57 texture images add about 4.5 MiB to the APK.
 - Annotations sheet rows use Edit/Delete buttons (iOS swipes).
 - Patient: remove from My scans with the row's menu (iOS swipes; there is no swipe here).
 - 8 GB Mac: the emulator can stall ("System UI isn't responding"); stop Gradle daemons or reboot the emulator.

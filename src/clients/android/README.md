@@ -3,10 +3,11 @@
 An Android phone client for the HoloRepository server's CT scans. It follows the iOS app
 (`src/clients/ios`), which is the reference design: same roles, tabs, wording and server API.
 
-- **Doctor:** browse the server's scans and show a patient the QR code for one. Scan a QR code or paste a link to
-  open a scan in the viewer: organs in 3D, CT slices (Axial, Coronal, Sagittal) with organ colours, measure, and
-  pins with notes saved on the phone.
-- **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone and opens in 3D.
+- **Doctor:** browse the server's scans and open one in the viewer: textured organs in 3D, CT slices (Axial,
+  Coronal, Sagittal) with organ colours, the Structures sheet (show/hide, opacity, Find an organ), measure, and pins
+  with notes saved on the phone. Show the patient a QR code for the scan.
+- **Patient:** scan the doctor's QR code. The scan is saved in My scans on the phone and opens in a simple guided
+  3D view: main organs first, "Show more", a plain-language card and the name of the part tapped.
 
 The role is picked on the first screen. It is a demo choice, not a sign-in: the server has no accounts.
 
@@ -29,6 +30,10 @@ The role is picked on the first screen. It is a demo choice, not a sign-in: the 
 ### Emulator
 Create one emulator in **Device Manager** (any phone image, API 26 or later). The default server address,
 `http://10.0.2.2:8000`, is the Mac the emulator runs on, so nothing needs changing.
+
+Use the Mac's GPU for the emulator (**Device Manager › Edit › Graphics: Hardware**, or
+`emulator -avd <name> -gpu host`). With the default software GPU the textured 3D view takes about a minute to draw
+and can freeze the app.
 
 ### Samsung (or other) phone over USB
 1. On the phone, **Settings › About phone › Software information**, tap **Build number** seven times to turn on
@@ -87,54 +92,92 @@ it restarts the app and the link is lost.
 The viewer is the iOS app's web page (NiiVue), shown in a WebView. There is only one copy of it:
 `src/clients/ios/HoloRepository/Resources/Viewer/`. The build copies that folder (and
 `Resources/Server/server_labels.json`) into the app's generated assets, so edit the page there, never in the Android
-project. The WebView needs WebGL 2 (Android System WebView on any current phone; the emulator draws it in software,
-so it is slow there).
+project. The WebView needs WebGL 2 (Android System WebView on any current phone).
 
-- **Opening a scan:** the app downloads the record's coloured mesh (`.mz3`) and label map
-  (`nifti_segmented`), then splits the mesh into organs on the phone, the same way as the iOS app
-  (`core/mesh/ServerMeshSplitter.kt`, a port of iOS `ServerMeshSplitter.swift`). If the split isn't possible the
-  whole mesh is shown instead. The mesh code must stay in step with iOS (and the Windows client).
-- **Files:** downloads are kept in the app's cache folder (`ServerFiles/`), named
-  `<server>-<file id>.<ext>` as on iOS, so the same file isn't downloaded twice and two servers never mix.
-  **Settings › Storage › Clear cache** deletes them.
-- **Doctor:** Axial / Coronal / Sagittal / 3D. The CT downloads the first time a slice view is chosen (a progress
-  bar shows). **Measure** draws a distance on a slice; **Add pin** puts a numbered pin at the crosshair with a note
-  (up to 280 characters) and the organ there; **Pins and measurements** lists them (tap to go there, edit, delete).
-- **Patient:** 3D only, main organs, Reset view.
-- **Pins and measurements** are saved on this phone only (`files/ScanAnnotations/`, one file per server and
-  scan). They are never sent to the server or shown to the patient.
+- **Opening a scan:** the app downloads the record's textured mesh (or the coloured one on older servers) and label
+  map, then splits the mesh into organs on the phone, the same way as the iOS app (`core/mesh`, ports of the iOS
+  code). Organs are drawn with the server's tissue textures; lesions are always flat pink. If the split isn't
+  possible the whole coloured mesh is shown. The mesh code must stay in step with iOS and the Windows client.
+- **Files:** downloads are kept in the app's cache folder (`ServerFiles/`), named `<server>-<file id>.<ext>` as on
+  iOS, so the same file isn't downloaded twice and two servers never mix. **Settings › Storage › Clear cache**
+  deletes them.
+- **Pins and measurements** are saved on this phone only (`files/ScanAnnotations/`, one file per server and scan).
+  They are never sent to the server or shown to the patient.
+
+## How to test each flow
+Start the server (`uv run fastapi run src/holo/main.py` in `src/server`) with at least one finished record, then
+install the app.
+
+1. **Roles:** first launch shows Doctor / Patient. **Settings › Switch view** goes back to it.
+2. **Doctor, Scans:** the server's records, newest first. Search by name or id; pull to refresh. Stop the server
+   and pull: the error screen shows the address with **Try again** and **Change server address**.
+3. **Doctor, viewer:** tap a scan. The organs load in 3D (progress while downloading and separating). Drag to turn,
+   pinch to zoom, tap an organ to see its name. Choose **Axial**: the CT downloads with a progress bar, then the
+   slice shows with organ colours; move the slider or tap the slice to move the crosshair.
+4. **Structures:** in the viewer, tap **Structures**. Search "Find an organ", **Show all** / **Show relevant**, tap
+   a name to show only it, the eye to hide it, and an opacity slider per group. A hidden organ disappears in 3D and
+   its colour goes from the slices.
+5. **Find an organ:** in Structures, tap the find button on a row. The sheet closes, the organ stays bright while
+   the rest dims, its name shows at the top (× stops), and the slices move to it.
+6. **Measure:** on a slice, turn on **Measure** and drag across the slice: the length in mm is drawn and read out.
+7. **Pins:** on a slice, tap **Add pin**, write a note (up to 280 characters; it shows the organ at the crosshair)
+   and **Save**. **Pins** lists pins and measurements: tap to go there, edit, delete. Close and reopen the scan:
+   they come back.
+8. **Show QR:** the QR button on a Scans row or in the viewer's top bar. With the address 10.0.2.2 it warns that a
+   patient's phone can't reach it.
+9. **Patient, Scan QR:** in the patient view, scan the doctor's QR code (or **Paste** the link and **Open**). The
+   scan is saved in **My scans** and opens in the guided view: main organs, the card, **Show more** (bones and
+   muscles), tap a part for its name, **Reset view**. Remove it from My scans with the row's menu.
+10. **Deep links:** see Scan links above; try with the app closed, open, and before a role is chosen.
 
 ## Tests and CI
 - Unit tests: `./gradlew testDebugUnitTest`. They decode `app/src/test/resources/records.json`, a real
   `GET /records` response saved from the server, and check the address rules, the list's search and text, scan
   links (every form iOS accepts, and build then parse), My scans storage, how links open for each role, the viewer
-  bridge messages, the file cache (against a local test server), MZ3 and NIfTI reading, the organ split, organ
-  names, and pin/measurement storage.
+  bridge messages, the file cache (against a local test server), MZ3 and NIfTI reading, the organ split (coloured
+  and textured), organ names and tissues, the Structures and Find logic, and pin/measurement storage.
 - CI (`.github/workflows/android-client.yml`) runs `./gradlew assembleDebug testDebugUnitTest` with JDK 17 on
   pull requests and pushes to main that change `src/clients/android/**`, the iOS `Resources/Viewer/` folder or
   `server_labels.json`. Test reports are uploaded if it fails.
 
-## Feature status
-| Feature | Status |
+## Features
+| Feature | Branch |
 | --- | --- |
-| Role picker (Doctor / Patient), saved on the phone | Done (branch 1) |
-| Doctor and patient tabs | Done (branch 1) |
-| Settings: server address, Test connection, switch view, app version | Done (branch 1) |
-| Doctor Scans list: search, pull to refresh, error and empty states | Done (branch 1) |
-| Light and dark mode, doctor blue / patient teal | Done (branch 1) |
-| Scan QR (camera, paste a link), `holorepository://` links, Show QR, patient My scans | Done (branch 2) |
-| Viewer: organs split from the mesh, Axial/Coronal/Sagittal/3D, file cache, measure, pins (doctor); 3D (patient) | Done (branch 3) |
-| Textures, structures list, patient guided view | Branch 4 |
+| Role picker (Doctor / Patient), saved on the phone; Settings: server address, Test connection, Switch view, Storage, version | 1, 3 |
+| Doctor Scans list: search, pull to refresh, error and empty states | 1 |
+| Light and dark mode, doctor blue / patient teal; the viewer always dark | 1 |
+| Scan QR (camera, paste a link), `holorepository://` links, Show QR, patient My scans | 2 |
+| Viewer: the iOS page in a WebView, file cache, organs split from the mesh | 3 |
+| Doctor: Axial / Coronal / Sagittal / 3D, organ colours on slices, Measure, pins with notes | 3 |
+| Textured organs (the server's tissue textures) | 4 |
+| Structures sheet and Find an organ | 4 |
+| Patient guided view (Show more, plain-language card, tap to name) | 4 |
 | Video Meeting and Reports | Coming soon (as iOS) |
 
+## iOS and Android
+| | iOS | Android |
+| --- | --- | --- |
+| Roles, tabs, wording, server API (`GET /records`, `GET /files/{id}`) | ✓ | ✓ same |
+| Scan list, search, pull to refresh | ✓ | ✓ |
+| Scan QR, paste a link, `holorepository://` links | ✓ | ✓ |
+| Show QR to patient, local-address warning, share link | ✓ | ✓ |
+| Viewer page (NiiVue) | WKWebView | WebView, the same files copied at build time |
+| Organ split, textured organs | ✓ | ✓ port; same output on a real scan |
+| Axial / Coronal / Sagittal / 3D, organ colours on slices | ✓ | ✓ |
+| Structures sheet, Find an organ | ✓ (sheet stays half open) | ✓ (Find closes the sheet to show the result) |
+| Measure, pins with notes | ✓ | ✓ |
+| Pins and measurements stored per | record id | server + record id |
+| Remove a pin / a My scans entry | swipe | Delete button / row menu |
+| Patient guided view | ✓ | ✓ |
+| Patient font | SF Pro Rounded | default (no system rounded font) |
+| Clear downloaded files | — | Settings › Storage › Clear cache |
+| Video Meeting, Reports | Coming soon | Coming soon |
+
 ## Known limitations
-- The role picker is not authentication: anyone can choose either role.
-- The server has no authentication: anyone who can reach it can list its scans.
-- Cleartext http is allowed only for local addresses in release builds.
-- The launcher icon is still Android Studio's default.
-- Pins and measurements are only on the phone that made them.
-- Large CT downloads can be slow on mobile data, and splitting a large mesh can be slow on older phones.
-- No textures yet: organs are flat-coloured (branch 4).
-- Anyone with a QR code or link can open that scan (no sign-in).
-- My scans and the camera permission are on this phone only; removing a scan doesn't touch the server.
-- Phone only (no tablet layouts).
+- The role picker is not authentication; anyone can choose either role.
+- The server has no authentication: anyone with a QR code or record id can open that scan.
+- Measurements and pins are saved only on that phone.
+- Large CT downloads may be slow on mobile data; splitting large meshes may be slow on older phones.
+- Cleartext http is allowed only for local addresses (debug: all).
+- The 57 texture images add about 4.5 MiB to the app.
+- Phone only (no tablet layouts). The launcher icon is still Android Studio's default.
