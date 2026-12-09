@@ -59,6 +59,36 @@ class StudyViewerModelTest {
         assertEquals(listOf("""HoloViewer.setOpacity("bones", 0.4)"""), sent)
     }
 
+    @Test fun findHighlightsShowingAHiddenStructureFirst() {
+        val model = StudyViewerModel(study, bridge, showingRelevantOnly = true)
+        sent.clear()
+        model.highlight(rib) // hidden for the patient's start
+        assertTrue(model.isVisible(rib))
+        assertEquals(rib, model.highlighted)
+        assertEquals(
+            listOf("""HoloViewer.setVisible(["liver","kidney cyst","left rib 1"])""", """HoloViewer.highlight("left rib 1")"""),
+            sent,
+        )
+        model.highlight(null)
+        assertEquals(null, model.selection.value.highlightedId)
+        assertEquals("HoloViewer.highlight(null)", sent.last())
+    }
+
+    @Test fun hidingTheHighlightedStructureEndsTheHighlight() {
+        val model = StudyViewerModel(study, bridge)
+        model.highlight(liver)
+        sent.clear()
+        model.toggleVisibility(liver)
+        assertEquals(null, model.selection.value.highlightedId)
+        assertEquals(listOf("HoloViewer.highlight(null)", """HoloViewer.setVisible(["kidney cyst","left rib 1"])"""), sent)
+
+        // A new page gets the highlight again.
+        model.highlight(rib)
+        sent.clear()
+        model.sendAfterLoad()
+        assertEquals(listOf("""HoloViewer.highlight("left rib 1")"""), sent)
+    }
+
     @Test fun searchMatchesEveryWordIgnoringCase() {
         val kidney = structure("right kidney", StructureGroup.Organs)
         assertTrue(StudyViewerModel.matches(kidney, ""))

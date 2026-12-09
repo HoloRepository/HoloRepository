@@ -1,5 +1,7 @@
 package uk.ac.ucl.holorepository.features.viewer
 
+import androidx.compose.material.icons.outlined.CenterFocusWeak
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,8 +63,9 @@ import uk.ac.ucl.holorepository.ui.theme.Spacing
 
 /**
  * The scan's structures by group (iOS `StructuresSheet`): search ("Find an organ"), Show all / Show relevant, tap a
- * name to show only it, show/hide each, and opacity per group. Changes go to the page straight away, so the slices
- * and 3D stay in step.
+ * name to show only it, Find (highlight it and move the slices to it), show/hide each, and opacity per group. Changes
+ * go to the page straight away, so the slices and 3D stay in step. Find closes the sheet so the result shows (on iOS
+ * the sheet stays half open over the viewer).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,7 +122,16 @@ fun StructuresSheet(model: StudyViewerModel, onDismiss: () -> Unit) {
                             StructureRow(
                                 structure = structure,
                                 isVisible = structure.id in selection.visibleIds,
+                                isHighlighted = structure.id == selection.highlightedId,
                                 isolate = { model.isolate(structure) },
+                                highlight = {
+                                    if (structure.id == selection.highlightedId) {
+                                        model.highlight(null)
+                                    } else {
+                                        model.highlight(structure)
+                                        onDismiss()
+                                    }
+                                },
                                 toggle = { model.toggleVisibility(structure) },
                             )
                         }
@@ -135,12 +147,14 @@ fun StructuresSheet(model: StudyViewerModel, onDismiss: () -> Unit) {
     }
 }
 
-/** Colour dot, name and volume (tap to show only this one), and an eye button to show or hide it. */
+/** Colour dot, name and volume (tap to show only this one), a Find button to highlight it, and an eye button to show or hide it. */
 @Composable
 private fun StructureRow(
     structure: Structure,
     isVisible: Boolean,
+    isHighlighted: Boolean,
     isolate: () -> Unit,
+    highlight: () -> Unit,
     toggle: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -172,6 +186,13 @@ private fun StructureRow(
                 volumeText(structure.volumeML),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = highlight) {
+            Icon(
+                if (isHighlighted) Icons.Filled.CenterFocusStrong else Icons.Outlined.CenterFocusWeak,
+                contentDescription = if (isHighlighted) "Stop highlighting ${structure.name}" else "Find ${structure.name}",
+                tint = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         IconButton(onClick = toggle) {

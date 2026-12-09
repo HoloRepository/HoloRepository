@@ -1,5 +1,6 @@
 package uk.ac.ucl.holorepository.features.viewer
 
+import androidx.compose.material.icons.filled.Cancel
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -157,10 +158,16 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                 ViewSwitcher(state.view, enabled = showingModel, onSelect = viewModel::setView)
             }
             val tapped = viewModel.tapped(page.tappedStructureId)
+            val highlighted = state.organs?.let { organs ->
+                val selection by organs.selection.collectAsStateWithLifecycle()
+                organs.structure(selection.highlightedId)
+            }
             if (state.measuring) {
                 val text = state.lastMeasured?.let { "Last: ${"%.1f".format(it.distance)} mm · drag to measure again" }
                     ?: "Drag across the slice to measure"
                 Capsule(text)
+            } else if (highlighted != null && showingModel && !isPatient) {
+                HighlightCapsule(highlighted.name, onStop = { state.organs?.highlight(null) })
             } else if (tapped != null && showingModel && !state.view.isSlice) {
                 val name = if (isPatient) tapped.patientName else tapped.name
                 Capsule(name, Modifier.semantics {
@@ -420,6 +427,19 @@ private fun Progress(text: String, fraction: Double?, modifier: Modifier, note: 
 private fun Failure(title: String, message: String, onRetry: () -> Unit, modifier: Modifier) {
     Box(modifier.background(HoloTheme.colors.viewerBackground), contentAlignment = Alignment.Center) {
         MessageState(Icons.Outlined.WarningAmber, title, message, actionLabel = "Try again", onAction = onRetry)
+    }
+}
+
+/** The structure found with Find, with a button to stop highlighting it (as iOS). */
+@Composable
+private fun HighlightCapsule(name: String, onStop: () -> Unit) {
+    Surface(shape = RoundedCornerShape(Radius.button * 2), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = Spacing.m)) {
+            Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = onStop) {
+                Icon(Icons.Filled.Cancel, contentDescription = "Stop highlighting $name", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
 
