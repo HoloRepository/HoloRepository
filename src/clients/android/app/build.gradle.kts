@@ -1,3 +1,5 @@
+import javax.inject.Inject
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -35,6 +37,39 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+// The viewer page (NiiVue) has one copy, in the iOS app. It is copied into each variant's generated assets at build
+// time (served from assets/viewer/), so nothing is committed twice. Change the page in the iOS folder only.
+abstract class CopyViewerAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val viewerDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            from(viewerDir)
+            into(outputDir.dir("viewer"))
+        }
+    }
+}
+
+val iosViewerDir = rootProject.layout.projectDirectory.dir("../ios/HoloRepository/Resources/Viewer")
+
+androidComponents {
+    onVariants { variant ->
+        val copyViewer = tasks.register<CopyViewerAssets>("copy${variant.name.replaceFirstChar { it.uppercase() }}ViewerAssets") {
+            viewerDir.set(iosViewerDir)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(copyViewer, CopyViewerAssets::outputDir)
     }
 }
 
