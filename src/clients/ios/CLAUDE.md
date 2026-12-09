@@ -16,7 +16,8 @@ Native iOS client for HoloRepository (UCL IXN). It shows the HoloRepository serv
 - The HoloRepository server is in `src/server`; its API is `src/server/API contract.md` (generated from the code; don't edit it). The app only reads: `GET /records` and `GET /files/{id}`. No uploads, no authentication.
 - A record's files: `nifti` (the CT), `nifti_segmented` (label map), `label_table` (labels.json: `{"<value>": {"name", "parent", "ml"}}`), and `mz3` meshes in a `coloured` or `textured` style. A record may have a `name` (newer servers); otherwise it's shown as "Scan <first 8 of id>".
 - `Core/Services/HoloServerAPI.swift`: `API…` types copy the contract exactly and stay separate from the app's models; unknown file types decode as `.unknown`. `HoloServerClient` reads; `HoloServerSettings` keeps the address (default `http://127.0.0.1:8000` for the Simulator; a phone needs the Mac's network address and the server listening on the network); `ServerFileCache` downloads each file once into Caches/ServerFiles.
-- The server sends every organ in one mesh. `ServerMeshSplitter` (a port of the Windows client's; keep the two in step) splits it with the label map; `ServerOrgans` names the pieces from the record's `label_table`, falling back to the bundled `Resources/Server/server_labels.json` (refresh it when the server's `labels.json` changes). If nothing can be split, the whole mesh is shown. Drop the splitter if the server ever sends one mesh per organ.
+- The server sends every organ in one mesh. `ServerMeshSplitter` (a port of the Windows client's; keep the two in step) splits it with the label map; `ServerOrgans` names the pieces from the record's `label_table`, falling back to the bundled `Resources/Server/server_labels.json` (refresh it when the server's `labels.json` changes). If nothing can be split, the whole coloured mesh is shown. Drop the splitter if the server ever sends one mesh per organ.
+- `ServerScanLoader` uses the `textured` mesh when the record has one, else the `coloured` one. Textured pieces keep their vertex colours (ambient light in red, the tissue in green: `ServerTissue`) and are listed in `ServerOrgans.texturedIDs`; each organ's colour (list and slices) is its tissue's average texture colour, as in the macOS app. Lesions are never textured: they stay `Theme.lesion`. Bump `ServerOrgans.version` when the split or its output changes.
 - `ServerScanLoader` gets a record ready for either viewer.
 
 ## QR codes and links
@@ -27,6 +28,7 @@ Native iOS client for HoloRepository (UCL IXN). It shows the HoloRepository serv
 
 ## Viewer
 - The viewer is a web page (`Resources/Viewer/holo_viewer.html`, `holo_viewer.js`, NiiVue 0.69.0) in a `WKWebView`. Never rebuild it natively. It is the only copy: edit it there.
+- Textured organs are drawn with the server viewer's tissue shader (`holo_tissue.js`, copied unchanged from the macOS app's `tissueShader.js`) and its textures (`Resources/Viewer/textures`, from `src/server/src/holo/viewer_textures`). When the server's look changes, copy both again. Until the textures load, or if they can't, the shader draws each tissue in its flat colour.
 - Talk to it only through `ViewerBridge`. The full message list is at the top of `holo_viewer.js`. Swift → JS: `loadCase`, `setVisible`, `resetView`, `setOpacity`, `loadSlices`, `setView`, `setSlicePosition`, `highlight`, `setTool`, `setMeasurements`, `setPins`, `goTo`. JS → Swift: `ready`, `tap`, `loaded`, `error`, `slicesLoaded`, `slicesError`, `slice`, `measured`, `pinTapped`.
 - `ViewerSchemeHandler` serves the page and NiiVue from the bundle and downloaded files as `server/<name>` (`holo-viewer://app/…`). The page never uses the network.
 - **Doctor (`ServerScanViewerView`):** one large view with Axial / Coronal / Sagittal / 3D. 3D shows the organs (Structures sheet: show/hide, isolate, opacity, "Find an organ" to highlight). The CT is downloaded the first time a 2D view is chosen, with progress; the label map is coloured over it (marked `intent_code = 1002`, or the background is tinted). Measure: drag on a slice. Pin: a numbered pin with a short note at the crosshair. Pins and measurements are saved per record on this phone (`ScanAnnotationsStore`, Application Support/ScanAnnotations) and never sent to the server.
@@ -59,7 +61,7 @@ HoloRepository/
 │   ├── QR/         scanner, Scan QR tab, Show QR sheet, link opening
 │   └── Settings/   SettingsView (server address, switch view)
 ├── Components/     shared UI: ComingSoonView (unused leftovers: ScanThumbnail, ListCountHeader, ListSearchField)
-└── Resources/      Assets.xcassets, Server/server_labels.json, Viewer/ (holo_viewer.html, .js, NiiVue)
+└── Resources/      Assets.xcassets, Server/server_labels.json, Viewer/ (holo_viewer.html, .js, holo_tissue.js, NiiVue, textures/)
 ```
 One view per file, named after the screen.
 
