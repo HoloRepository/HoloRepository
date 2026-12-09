@@ -79,6 +79,16 @@ class StudyViewerModel(
         bridge.setOpacity(group, value)
     }
 
+    /**
+     * Find: highlights a structure (showing it if hidden) so the page keeps it bright, dims the rest and moves the
+     * slices to it; `null` ends the highlight.
+     */
+    fun highlight(structure: Structure?) {
+        if (structure != null && !isVisible(structure)) setVisible(selection.value.visibleIds + structure.id)
+        _selection.update { it.copy(highlightedId = structure?.id) }
+        bridge.highlight(structure?.id)
+    }
+
     private fun setVisible(ids: Set<String>) {
         val highlighted = selection.value.highlightedId
         _selection.update { it.copy(visibleIds = ids, highlightedId = it.highlightedId?.takeIf { id -> id in ids }) }
