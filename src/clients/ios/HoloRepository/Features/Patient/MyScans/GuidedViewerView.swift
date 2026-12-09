@@ -195,7 +195,8 @@ struct GuidedViewerView: View {
             case .organs(let organs):
                 let model = StudyViewerModel(studyModel: organs.studyModel, region: "", bridge: bridge,
                                              showingRelevantOnly: true, meshNames: organs.meshNames,
-                                             labelValues: organs.labelValues)
+                                             labelValues: organs.labelValues,
+                                             texturedIDs: Set(organs.texturedIDs))
                 viewerModel = model
                 phase = .organs
                 model.loadInViewer()

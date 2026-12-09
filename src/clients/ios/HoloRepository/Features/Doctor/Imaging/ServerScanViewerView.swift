@@ -423,7 +423,8 @@ struct ServerScanViewerView: View {
         switch content {
         case .organs(let organs):
             let model = StudyViewerModel(studyModel: organs.studyModel, region: "", bridge: bridge,
-                                         meshNames: organs.meshNames, labelValues: organs.labelValues)
+                                         meshNames: organs.meshNames, labelValues: organs.labelValues,
+                                         texturedIDs: Set(organs.texturedIDs))
             viewerModel = model
             phase = .organs
             model.loadInViewer()
