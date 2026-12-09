@@ -42,15 +42,22 @@ class LabelMap private constructor(
             )
         }
 
-    /** Voxel count per label value 0...255 (higher values are ignored: the server's labels go up to 132). */
-    fun labelCounts(): LongArray {
+    /**
+     * Voxel count per label value 0...255 (higher values are ignored: the server's labels go up to 132).
+     * [onSlice] gets 0...1 after each z slice (and may throw to stop).
+     */
+    fun labelCounts(onSlice: (Double) -> Unit = {}): LongArray {
         val counts = LongArray(256)
-        val n = nx.toLong() * ny * nz
+        val perSlice = nx.toLong() * ny
         var i = 0L
-        while (i < n) {
-            val v = value(i)
-            if (v in 0..255) counts[v]++
-            i++
+        for (z in 0 until nz) {
+            val end = i + perSlice
+            if (datatype == 2) {
+                while (i < end) { counts[data.get((voxelOffset + i).toInt()).toInt() and 0xFF]++; i++ }
+            } else {
+                while (i < end) { val v = value(i); if (v in 0..255) counts[v]++; i++ }
+            }
+            onSlice((z + 1).toDouble() / nz)
         }
         return counts
     }
