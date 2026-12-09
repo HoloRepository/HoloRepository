@@ -13,6 +13,8 @@ object ViewerFiles {
     const val ORIGIN = "https://appassets.androidplatform.net"
     const val ASSETS_PATH = "/assets/"
     const val PAGE_URL = "$ORIGIN/assets/viewer/holo_viewer.html"
+    /** Path prefix, relative to the page, for files in the server file cache (as iOS `ViewerSchemeHandler.serverPrefix`). */
+    const val SERVER_PREFIX = "server/"
     /** Path, under the origin, of files in the server file cache. */
     const val SERVER_PATH = "/assets/viewer/server/"
 

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Log
 import android.view.View
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -16,6 +17,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import uk.ac.ucl.holorepository.BuildConfig
 import uk.ac.ucl.holorepository.ui.theme.HoloTheme
 import java.io.File
@@ -28,17 +31,15 @@ import java.io.FileInputStream
  *
  * @param serverFilesDir the server file cache, served to the page as `server/<name>`.
  * @param accessibilityText read by TalkBack, e.g. "3D model of Scan 1a2b3c4d".
- * @param onCreated called once with the new WebView, before the page loads (the bridge attaches here).
- * @param onReleased called when the WebView is destroyed.
+ * @param bridge talks to the page; attached to the new WebView before the page loads, detached when it's destroyed.
  * @param onRenderProcessGone the page's renderer stopped (e.g. out of memory); the WebView can't be used again.
  */
 @Composable
 fun ViewerWebView(
     serverFilesDir: File,
     accessibilityText: String,
+    bridge: ViewerBridge,
     modifier: Modifier = Modifier,
-    onCreated: (WebView) -> Unit = {},
-    onReleased: (WebView) -> Unit = {},
     onRenderProcessGone: () -> Unit = {},
 ) {
     AndroidView(
@@ -50,13 +51,14 @@ fun ViewerWebView(
                 configure()
                 contentDescription = "$accessibilityText. $HINT"
                 webViewClient = ViewerClient(loader, onRenderProcessGone)
-                onCreated(this)
+                installBridge(bridge)
                 loadUrl(ViewerFiles.PAGE_URL)
             }
         },
         update = { it.contentDescription = "$accessibilityText. $HINT" },
         onRelease = { webView ->
-            onReleased(webView)
+            bridge.detach()
+            webView.removeJavascriptInterface(NATIVE_NAME)
             webView.stopLoading()
             webView.destroy()
         },
@@ -65,6 +67,51 @@ fun ViewerWebView(
 
 private const val HINT = "Drag to rotate, pinch to zoom, tap a structure to name it."
 private const val TAG = "ViewerWebView"
+/** The JavaScript interface the shim forwards to. */
+private const val NATIVE_NAME = "holoViewerAndroid"
+
+/**
+ * The page posts to `window.webkit.messageHandlers.holoViewer` (WKWebView's API) and stays unchanged: this shim,
+ * run before the page's own scripts and only on the asset loader's origin, defines that object and forwards each
+ * message as JSON to the [NATIVE_NAME] interface.
+ */
+private val SHIM = """
+    (function () {
+      var native = window.$NATIVE_NAME;
+      if (!native) return;
+      window.webkit = window.webkit || {};
+      window.webkit.messageHandlers = window.webkit.messageHandlers || {};
+      window.webkit.messageHandlers.holoViewer = {
+        postMessage: function (message) { native.postMessage(JSON.stringify(message)); }
+      };
+    })();
+""".trimIndent()
+
+/**
+ * Connects [bridge] to this WebView: page messages arrive on a WebView thread and are handed to the bridge on the
+ * main thread, only while the WebView shows the viewer page; scripts run with `evaluateJavascript`.
+ */
+private fun WebView.installBridge(bridge: ViewerBridge) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+        Log.w(TAG, "DOCUMENT_START_SCRIPT not supported")
+        bridge.fail("This phone's Android System WebView is too old to show the viewer. Update it from Google Play.")
+        return
+    }
+    val webView = this
+    addJavascriptInterface(object {
+        @JavascriptInterface
+        fun postMessage(json: String) {
+            webView.post {
+                // The interface object is on every page; only the viewer page's messages are taken.
+                if (webView.url?.startsWith(ViewerFiles.ORIGIN + "/") == true) bridge.receive(json)
+            }
+        }
+    }, NATIVE_NAME)
+    WebViewCompat.addDocumentStartJavaScript(this, SHIM, setOf(ViewerFiles.ORIGIN))
+    bridge.attach { script ->
+        evaluateJavascript(script) { }
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun WebView.configure() {
