@@ -134,6 +134,13 @@ private fun WebView.configure() {
     isVerticalScrollBarEnabled = false
     isHorizontalScrollBarEnabled = false
     overScrollMode = View.OVER_SCROLL_NEVER
+    // The page takes every gesture (rotate, zoom, and the one-finger drag that measures): no parent may take a
+    // drag from it once it has started.
+    @Suppress("ClickableViewAccessibility")
+    setOnTouchListener { view, event ->
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) view.parent?.requestDisallowInterceptTouchEvent(true)
+        false
+    }
 }
 
 private fun assetLoader(context: android.content.Context, serverFilesDir: File): WebViewAssetLoader =

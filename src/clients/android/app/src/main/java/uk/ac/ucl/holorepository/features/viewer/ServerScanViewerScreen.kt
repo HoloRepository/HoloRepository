@@ -3,6 +3,8 @@ package uk.ac.ucl.holorepository.features.viewer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -37,6 +40,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -104,6 +110,11 @@ fun ServerScanViewerScreen(
 
 @Composable
 private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
+    val view = LocalView.current
+    DisposableEffect(viewModel) {
+        viewModel.onMeasured = { view.announceForAccessibility("Measured ${"%.1f".format(it.distance)} millimetres") }
+        onDispose { viewModel.onMeasured = null }
+    }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val page by viewModel.bridge.state.collectAsStateWithLifecycle()
     val target = viewModel.target
@@ -141,7 +152,11 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                 ViewSwitcher(state.view, enabled = showingModel, onSelect = viewModel::setView)
             }
             val tapped = viewModel.tapped(page.tappedStructureId)
-            if (tapped != null && showingModel && !state.view.isSlice) {
+            if (state.measuring) {
+                val text = state.lastMeasured?.let { "Last: ${"%.1f".format(it.distance)} mm · drag to measure again" }
+                    ?: "Drag across the slice to measure"
+                Capsule(text)
+            } else if (tapped != null && showingModel && !state.view.isSlice) {
                 val name = if (isPatient) tapped.patientName else tapped.name
                 Capsule(name, Modifier.semantics {
                     contentDescription = if (isPatient) "You tapped: $name" else "Selected structure: $name"
@@ -154,7 +169,18 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
             if (state.view.isSlice && page.slicesLoaded && page.slicesError == null) {
                 SliceSlider(state.view, page.slicePosition, onChange = viewModel::setSlicePosition)
             }
-            if (showingModel) {
+            if (!isPatient) {
+                val canAnnotate = state.view.isSlice && page.slicesLoaded && page.slicesError == null
+                DoctorToolbar {
+                    ToolButton(
+                        Icons.Outlined.Straighten, "Measure", enabled = canAnnotate, selected = state.measuring,
+                        hint = if (state.measuring) "On. Drag across the slice to measure; tap again to stop."
+                               else "Off. On a slice, drag to measure a distance in millimetres.",
+                        onClick = { viewModel.setMeasuring(!state.measuring) },
+                    )
+                    ToolButton(Icons.Outlined.Restore, "Reset view", enabled = showingModel, onClick = viewModel::resetView)
+                }
+            } else if (showingModel) {
                 TextButton(
                     onClick = viewModel::resetView,
                     modifier = Modifier.padding(Spacing.s).heightIn(min = MinTouchTarget),
@@ -164,6 +190,47 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                 }
             }
         }
+    }
+}
+
+/** The doctor's tools under the view (as iOS's bottom toolbar). */
+@Composable
+private fun DoctorToolbar(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Surface(color = HoloTheme.colors.viewerBackground, modifier = Modifier.fillMaxWidth().padding(top = Spacing.s)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.s), horizontalArrangement = Arrangement.SpaceEvenly, content = content)
+    }
+}
+
+/** An icon with its label under it; `selected` marks a tool that is on, and `hint` (TalkBack's state) says so. */
+@Composable
+private fun ToolButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    selected: Boolean? = null,
+    hint: String? = null,
+) {
+    val colour = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        selected == true -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Column(
+        Modifier
+            .heightIn(min = MinTouchTarget)
+            .widthIn(min = MinTouchTarget)
+            .clip(RoundedCornerShape(Radius.button))
+            .then(
+                if (selected != null) Modifier.toggleable(selected, enabled = enabled, role = Role.Switch) { onClick() }
+                else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            )
+            .semantics { if (hint != null) stateDescription = hint }
+            .padding(horizontal = Spacing.s, vertical = Spacing.xs),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = colour)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = colour, maxLines = 1)
     }
 }
 

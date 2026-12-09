@@ -27,6 +27,8 @@ import uk.ac.ucl.holorepository.core.model.AppRole
 import uk.ac.ucl.holorepository.core.model.Structure
 import uk.ac.ucl.holorepository.core.model.StudyModel
 import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
+import uk.ac.ucl.holorepository.core.viewer.ViewerMeasurement
+import uk.ac.ucl.holorepository.core.viewer.ViewerTool
 import uk.ac.ucl.holorepository.core.viewer.ViewerView
 
 /** The scan a viewer shows. `record` is null for a patient's saved scan: it is looked up on its server. */
@@ -74,6 +76,10 @@ class ServerScanViewerViewModel(
         val phase: Phase = Phase.Loading(null),
         val view: ViewerView = ViewerView.ThreeD,
         val slices: SliceState = SliceState.NotStarted,
+        /** Measure is on: one finger draws a line on the slice (doctor, 2D views). */
+        val measuring: Boolean = false,
+        /** The last distance measured on this visit, shown while measuring. */
+        val lastMeasured: ViewerMeasurement? = null,
         /** The organs, once split (null for the whole model). */
         val studyModel: StudyModel? = null,
         /** Structures shown in 3D: all for the doctor, the main organs for the patient (as iOS). */
@@ -99,10 +105,17 @@ class ServerScanViewerViewModel(
     private var loadJob: Job? = null
     private var replayJob: Job? = null
 
+    /** Called with each new measurement (the screen announces it). */
+    var onMeasured: ((ViewerMeasurement) -> Unit)? = null
+
     /** True after [close], until the screen shows again. */
     private var closed = true
 
     init {
+        bridge.onMeasured = { measurement ->
+            _state.update { it.copy(lastMeasured = measurement) }
+            onMeasured?.invoke(measurement)
+        }
         start()
     }
 
@@ -131,10 +144,18 @@ class ServerScanViewerViewModel(
         if (view == state.value.view) return
         _state.update { it.copy(view = view) }
         bridge.setView(view)
+        if (!view.isSlice) setMeasuring(false)
         if (view.isSlice && state.value.slices == SliceState.NotStarted) loadSlices()
     }
 
     fun setSlicePosition(value: Double) = bridge.setSlicePosition(value)
+
+    /** Turns Measure on or off. The page captures the drag and NiiVue draws the line with its length. */
+    fun setMeasuring(on: Boolean) {
+        if (on == state.value.measuring) return
+        _state.update { it.copy(measuring = on) }
+        bridge.setTool(if (on) ViewerTool.Measure else ViewerTool.None)
+    }
 
     /** Try again after the CT couldn't be downloaded or shown. */
     fun retrySlices() {
@@ -162,7 +183,7 @@ class ServerScanViewerViewModel(
         _state.update {
             // After the renderer stopped, a new WebView (and page) is needed.
             val newPage = it.phase == Phase.Failed(stoppedMessage)
-            UiState(phase = Phase.Loading(null), view = it.view, webViewKey = it.webViewKey + if (newPage) 1 else 0)
+            UiState(phase = Phase.Loading(null), view = it.view, lastMeasured = it.lastMeasured, webViewKey = it.webViewKey + if (newPage) 1 else 0)
         }
         loadJob = viewModelScope.launch {
             try {
@@ -216,6 +237,7 @@ class ServerScanViewerViewModel(
             is ServerScanContent.WholeModel -> bridge.loadServerMesh(target.recordId, content.meshName)
         }
         bridge.setView(state.value.view)
+        if (state.value.measuring) bridge.setTool(ViewerTool.Measure)
         slicesSent?.let { (ct, labels, values) -> bridge.loadSlices(ct, labels, values) }
     }
 
