@@ -64,6 +64,8 @@ class ViewerBridge(
     /**
      * Loads structures, each with its own mesh where [meshNames] has one (structure id → name in the server file
      * cache), or one whole mesh ([wholeMeshName]) when the split failed. `region` is passed to the page, unused there.
+     * [texturedIds] are the structures whose mesh holds the textured style's tissue data: the page draws them with
+     * the server's tissue textures (as iOS).
      */
     fun loadCase(
         caseId: String,
@@ -72,11 +74,12 @@ class ViewerBridge(
         meshNames: Map<String, String> = emptyMap(),
         wholeMeshName: String? = null,
         region: String = "",
+        texturedIds: Set<String> = emptySet(),
     ) {
         val payload = CasePayload(
             id = caseId,
             region = region,
-            structures = structures.map { StructurePayload.of(it, meshNames[it.id]?.let(::serverPath)) },
+            structures = structures.map { StructurePayload.of(it, meshNames[it.id]?.let(::serverPath), it.id in texturedIds) },
             visible = visibleIds,
             mesh = wholeMeshName?.let(::serverPath),
         )
@@ -252,7 +255,10 @@ private data class CasePayload(
     val mesh: String?,
 )
 
-/** A structure as the page reads it: the [Structure] fields plus its mesh path when it has one. */
+/**
+ * A structure as the page reads it: the [Structure] fields plus its mesh path when it has one, and `textured` when
+ * that mesh is drawn with the tissue shader (left out otherwise, as iOS).
+ */
 @Serializable
 private data class StructurePayload(
     val id: String,
@@ -263,9 +269,13 @@ private data class StructurePayload(
     val colorHex: String,
     val volumeML: Double,
     val mesh: String?,
+    val textured: Boolean? = null,
 ) {
     companion object {
-        fun of(s: Structure, mesh: String?) =
-            StructurePayload(s.id, s.name, s.patientFriendlyName, s.patientDescription, s.group, s.colorHex, s.volumeML, mesh)
+        fun of(s: Structure, mesh: String?, textured: Boolean = false) =
+            StructurePayload(
+                s.id, s.name, s.patientFriendlyName, s.patientDescription, s.group, s.colorHex, s.volumeML, mesh,
+                textured.takeIf { it },
+            )
     }
 }

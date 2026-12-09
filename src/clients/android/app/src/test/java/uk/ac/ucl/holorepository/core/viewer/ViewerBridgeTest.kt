@@ -82,6 +82,14 @@ class ViewerBridgeTest {
                 """"colorHex":"#C8A28C","volumeML":1500.0,"mesh":"server/rec-organ-5.mz3"}],"visible":["liver"]})""",
             sent.last(),
         )
+        // Textured structures say so (as iOS); others leave it out.
+        val cyst = Structure("cyst", "Cyst", group = StructureGroup.Lesions, colorHex = "#FF2D95", volumeML = 1.0)
+        bridge.loadCase(
+            "rec", listOf(liver, cyst), listOf("liver", "cyst"),
+            meshNames = mapOf("liver" to "a.mz3", "cyst" to "b.mz3"), texturedIds = setOf("liver"),
+        )
+        assertTrue(sent.last().contains(""""mesh":"server/a.mz3","textured":true}"""))
+        assertTrue(sent.last().contains(""""mesh":"server/b.mz3"}"""))
         bridge.loadServerMesh("rec", "srv-file.mz3")
         assertEquals(
             """HoloViewer.loadCase({"id":"rec","region":"","structures":[],"visible":[],"mesh":"server/srv-file.mz3"})""",

@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import uk.ac.ucl.holorepository.core.api.ApiMeshStyle
 import uk.ac.ucl.holorepository.core.api.ApiRecord
 import uk.ac.ucl.holorepository.core.api.ServerAddress
 import uk.ac.ucl.holorepository.core.mesh.MZ3
@@ -26,10 +27,43 @@ data class ServerOrgans(
     val meshNames: Map<String, String>,
     /** Structure id → its value in the label map, to colour it on the 2D views. */
     val labelValues: Map<String, Int>,
+    /**
+     * Structures whose mesh keeps the textured style's tissue data, for the viewer's tissue shader. Empty when the
+     * coloured mesh was split. Lesions are never in it: they stay flat [ServerOrgansCache.LESION_HEX].
+     */
+    val texturedIDs: List<String> = emptyList(),
 ) {
     companion object {
         /** Bumped when the split or the structure details change, so older cached results are rebuilt (as iOS). */
-        const val VERSION = 2
+        const val VERSION = 3
+    }
+}
+
+/**
+ * The server's tissues (`Tissue` in `src/server/src/holo/processing/texturing.py`), in its order: the textured mesh
+ * stores a vertex's tissue as this index in its green channel (iOS `ServerTissue`; keep them in step).
+ */
+object ServerTissue {
+    val names = listOf(
+        "liver", "spleen", "kidney", "pancreas", "adrenal", "thyroid", "prostate", "gallbladder", "heart", "muscle",
+        "bone", "lung", "gut", "bladder", "artery", "vein", "nerve", "brain", "other",
+    )
+
+    /**
+     * The average colour of each tissue's texture (`Resources/Viewer/textures/<tissue>.jpg`), as the macOS app uses
+     * for the slices, so an organ looks the same on the slices and in 3D.
+     */
+    val averageHex = listOf(
+        "#823226", "#672334", "#833427", "#B28F6A", "#CC9039", "#8A392D", "#B88473", "#405E3B", "#792125", "#752223",
+        "#DFD4B6", "#D48B8D", "#C68E80", "#D5ABA2", "#B4413C", "#4E437A", "#DFD1AC", "#D5B2A8", "#BD9486",
+    )
+
+    /** The tissue a textured mesh's vertex belongs to (its first vertex), or null if it holds no tissue data. */
+    fun index(mesh: SurfaceMesh): Int? {
+        val c = mesh.colours ?: return null
+        if (c.size < 4) return null
+        val index = c[1].toInt() and 0xFF
+        return index.takeIf { it < names.size }
     }
 }
 
@@ -76,9 +110,9 @@ object ServerLabelCatalogue {
 }
 
 /**
- * Splits a record's coloured mesh into organs with its label map, once, and keeps the result in the server file
- * cache: one MZ3 per organ (`<server>-<record>-organ-<label>.mz3`) and a manifest (`<server>-<record>-organs.json`),
- * as iOS `ServerFileCache.organs`.
+ * Splits a record's mesh into organs with its label map, once, and keeps the result in the server file cache: one MZ3
+ * per organ (`<server>-<record>-organ-<label>[-textured].mz3`) and a manifest
+ * (`<server>-<record>-organs[-textured].json`), as iOS `ServerFileCache.organs`.
  *
  * @param bundledLabels the bundled server_labels.json, read when first needed.
  */
@@ -100,7 +134,7 @@ class ServerOrgansCache(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     /**
-     * The record's organs, split from its coloured mesh [meshName] (already in the cache). Null when the record has
+     * The record's organs, split from its mesh [meshName] (already in the cache) in [style]. Null when the record has
      * no label map, or nothing could be matched: show the whole mesh instead. Throws when a file can't be downloaded
      * or read; the caller falls back to the whole mesh then too.
      */
@@ -108,12 +142,15 @@ class ServerOrgansCache(
         record: ApiRecord,
         address: ServerAddress,
         meshName: String,
+        style: ApiMeshStyle = ApiMeshStyle.Coloured,
         onProgress: (Progress) -> Unit = {},
     ): ServerOrgans? {
+        val textured = style == ApiMeshStyle.Textured
         val server = ServerFileCache.cacheKey(address)
         val labelsFile = record.labelMap ?: return null
         val labelsName = ServerFileCache.fileName(labelsFile.id, "nii", server) ?: return null
-        val manifestName = ServerFileCache.fileName("${record.id}-organs", "json", server) ?: return null
+        val manifestName = ServerFileCache.fileName("${record.id}-organs${if (textured) "-textured" else ""}", "json", server)
+            ?: return null
 
         cached(manifestName)?.let { return it }
 
@@ -124,7 +161,7 @@ class ServerOrgansCache(
 
         onProgress(Progress.Separating(0.0))
         val result = ServerMeshSplitter.split(meshFile, labels, onProgress = { onProgress(Progress.Separating(it)) }, dispatcher = compute)
-        val organs = withContext(io) { save(record.id, server, result, names) } ?: return null
+        val organs = withContext(io) { save(record.id, server, result, names, textured) } ?: return null
         // If the record's own table couldn't be read this time, don't keep the bundled names: try again next time.
         if (!(isFallback && record.labelTable != null)) {
             withContext(io) { write(File(files.directory, manifestName), json.encodeToString(ServerOrgans.serializer(), organs).toByteArray()) }
@@ -166,23 +203,33 @@ class ServerOrgansCache(
         server: String,
         result: ServerMeshSplitter.Result,
         names: Map<Int, ServerLabelCatalogue.Entry>,
+        textured: Boolean,
     ): ServerOrgans? {
         if (result.pieces.isEmpty()) return null
         val structures = mutableListOf<Structure>()
         val meshNames = mutableMapOf<String, String>()
         val labelValues = mutableMapOf<String, Int>()
+        val texturedIDs = mutableListOf<String>()
         for (label in result.pieces.keys.sorted()) {
             val piece = result.pieces.getValue(label)
             val entry = names[label] ?: continue
             if (entry.name in meshNames) continue
-            val file = ServerFileCache.fileName("$recordId-organ-$label", "mz3", server) ?: continue
-            write(File(files.directory, file), MZ3.write(piece))
+            val file = ServerFileCache.fileName("$recordId-organ-$label${if (textured) "-textured" else ""}", "mz3", server)
+                ?: continue
             val group = ServerLabelCatalogue.group(entry.name)
+            val tissue = if (textured && group != StructureGroup.Lesions) ServerTissue.index(piece) else null
+            write(File(files.directory, file), MZ3.write(piece, colours = tissue != null))
+            if (tissue != null) texturedIDs += entry.name
             structures += Structure(
                 id = entry.name,
                 name = ServerLabelCatalogue.displayName(entry.name),
                 group = group,
-                colorHex = if (group == StructureGroup.Lesions) LESION_HEX else hex(piece),
+                colorHex = when {
+                    group == StructureGroup.Lesions -> LESION_HEX
+                    tissue != null -> ServerTissue.averageHex[tissue]
+                    textured -> FALLBACK_HEX
+                    else -> hex(piece)
+                },
                 // The server's volume when its table gives one, else counted from the label map.
                 volumeML = entry.ml ?: (result.labelCounts[label] * result.voxelVolume / 1000),
             )
@@ -194,7 +241,7 @@ class ServerOrgansCache(
         // "Show relevant" hides bones and muscles, which cover the organs; everything if that leaves nothing.
         val relevant = structures.filter { it.group != StructureGroup.Bones && it.group != StructureGroup.Muscles }.map { it.id }
         val model = StudyModel(recordId, "Server scan", structures, relevant.ifEmpty { structures.map { it.id } })
-        return ServerOrgans(ServerOrgans.VERSION, model, meshNames, labelValues)
+        return ServerOrgans(ServerOrgans.VERSION, model, meshNames, labelValues, texturedIDs)
     }
 
     /** Writes through a temporary file, so a half-written file is never taken as finished. */

@@ -64,6 +64,26 @@ class ServerLabelCatalogueTest {
     }
 }
 
+class ServerTissueTest {
+    private fun mesh(vararg rgba: Int) = SurfaceMesh(FloatArray(3), IntArray(0), rgba.map { it.toByte() }.toByteArray())
+
+    @Test fun tablesMatchTheServerTissues() {
+        assertEquals(19, ServerTissue.names.size)
+        assertEquals(ServerTissue.names.size, ServerTissue.averageHex.size)
+        assertEquals("kidney", ServerTissue.names[2])
+        assertEquals("#833427", ServerTissue.averageHex[2])
+    }
+
+    @Test fun tissueIsTheFirstVertexGreen() {
+        assertEquals(2, ServerTissue.index(mesh(180, 2, 0, 255)))
+        assertEquals(18, ServerTissue.index(mesh(0, 18, 0, 255)))
+        assertNull(ServerTissue.index(mesh(0, 19, 0, 255))) // not a tissue
+        assertNull(ServerTissue.index(mesh(0, 200, 0, 255)))
+        assertNull(ServerTissue.index(mesh(0, 2, 0))) // too short
+        assertNull(ServerTissue.index(SurfaceMesh(FloatArray(3), IntArray(0))))
+    }
+}
+
 class ServerOrgansCacheTest {
     @get:Rule val folder = TemporaryFolder()
 
@@ -72,6 +92,7 @@ class ServerOrgansCacheTest {
     private lateinit var files: ServerFileCache
     private val bundled = mapOf(3 to ServerLabelCatalogue.Entry("right kidney"), 9 to ServerLabelCatalogue.Entry("kidney cyst"))
     private val logs = mutableListOf<String>()
+    private lateinit var texturedKidney: ByteArray
 
     private fun cache() = ServerOrgansCache(files, { bundled }, Dispatchers.Unconfined, Dispatchers.Unconfined, log = { logs += it })
 
@@ -79,6 +100,7 @@ class ServerOrgansCacheTest {
         id = "rec1",
         files = listOfNotNull(
             ApiFileRecord("mesh1", ApiFileType.Mz3, ApiMeshStyle.Coloured),
+            ApiFileRecord("mesh2", ApiFileType.Mz3, ApiMeshStyle.Textured),
             ApiFileRecord("labels1", ApiFileType.NiftiSegmented).takeIf { withLabels },
             ApiFileRecord("table1", ApiFileType.LabelTable).takeIf { withTable },
         ),
@@ -88,7 +110,10 @@ class ServerOrgansCacheTest {
      * A kidney (label 3) and a cyst (label 9) beside it, 1 mm voxels; the mesh is each box's 8 corners, in the server's
      * order. (A cyst inside the kidney needs a denser mesh than 8 corners; ServerMeshSplitterTest covers that.)
      */
-    private fun setUp(table: String? = """{"3": {"name": "right kidney", "ml": 120.0}, "9": {"name": "kidney cyst"}}""") {
+    private fun setUp(
+        table: String? = """{"3": {"name": "right kidney", "ml": 120.0}, "9": {"name": "kidney cyst"}}""",
+        kidneyTissue: Int = 2,
+    ) {
         files = ServerFileCache(folder.newFolder("ServerFiles"))
         val n = 20
         val values = IntArray(n * n * n)
@@ -110,6 +135,10 @@ class ServerOrgansCacheTest {
             ByteArray(32) { if (it % 4 == 0) 200.toByte() else 40 } + ByteArray(32) { if (it % 4 == 1) 120 else 10 },
         )
         File(files.directory, "$server-mesh1.mz3").writeBytes(MZ3.write(mesh, colours = true))
+        // The textured style: ambient light in red, the tissue index in green.
+        texturedKidney = ByteArray(32) { byteArrayOf(180.toByte(), kidneyTissue.toByte(), 0, 255.toByte())[it % 4] }
+        val textured = SurfaceMesh(mesh.vertices, mesh.indices, texturedKidney + ByteArray(32) { byteArrayOf(90, 2, 0, 255.toByte())[it % 4] })
+        File(files.directory, "$server-mesh2.mz3").writeBytes(MZ3.write(textured, colours = true))
         if (table != null) File(files.directory, "$server-table1.json").writeText(table)
     }
 
@@ -174,5 +203,37 @@ class ServerOrgansCacheTest {
         setUp(table = """{"3": {"name": "right kidney"}}""")
         val organs = cache().organs(record(), address, "$server-mesh1.mz3")!!
         assertEquals(listOf("right kidney"), organs.studyModel.structures.map { it.id })
+    }
+
+    @Test fun colouredSplitHasNoTexturedOrgans() = runBlocking {
+        setUp()
+        val organs = cache().organs(record(), address, "$server-mesh1.mz3")!!
+        assertTrue(organs.texturedIDs.isEmpty())
+        assertNull(MZ3.read(files.file("$server-rec1-organ-3.mz3")!!.readBytes()).colours)
+    }
+
+    @Test fun texturedSplitKeepsTissueDataExceptForLesions() = runBlocking {
+        setUp()
+        val organs = cache().organs(record(), address, "$server-mesh2.mz3", ApiMeshStyle.Textured)!!
+        assertEquals(listOf("right kidney"), organs.texturedIDs) // the cyst is a lesion: flat
+        val (kidney, cyst) = organs.studyModel.structures
+        assertEquals("#833427", kidney.colorHex) // the kidney texture's average, as on the slices
+        assertEquals("#FF2D95", cyst.colorHex)
+        assertEquals("$server-rec1-organ-3-textured.mz3", organs.meshNames["right kidney"])
+        val kidneyPiece = MZ3.read(files.file("$server-rec1-organ-3-textured.mz3")!!.readBytes())
+        assertTrue(kidneyPiece.colours!!.contentEquals(texturedKidney)) // as iOS MZ3.write(colours: true)
+        assertNull(MZ3.read(files.file("$server-rec1-organ-9-textured.mz3")!!.readBytes()).colours)
+        // Kept apart from the coloured split's files.
+        assertNotNull(files.file("$server-rec1-organs-textured.json"))
+        assertNull(files.file("$server-rec1-organs.json"))
+        assertEquals(organs, cache().organs(record(), address, "$server-mesh2.mz3", ApiMeshStyle.Textured))
+    }
+
+    @Test fun texturedPieceWithoutATissueIsFlatAndNotTextured() = runBlocking {
+        setUp(kidneyTissue = 99)
+        val organs = cache().organs(record(), address, "$server-mesh2.mz3", ApiMeshStyle.Textured)!!
+        assertTrue(organs.texturedIDs.isEmpty())
+        assertEquals("#C8A28C", organs.studyModel.structures[0].colorHex)
+        assertNull(MZ3.read(files.file("$server-rec1-organ-3-textured.mz3")!!.readBytes()).colours)
     }
 }
