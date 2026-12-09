@@ -345,6 +345,7 @@ class ServerScanViewerViewModel(
                 structures = content.organs.studyModel.structures,
                 visibleIds = state.value.visibleIds,
                 meshNames = content.organs.meshNames,
+                texturedIds = content.organs.texturedIDs.toSet(),
             )
             is ServerScanContent.WholeModel -> bridge.loadServerMesh(target.recordId, content.meshName)
         }
