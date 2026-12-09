@@ -93,16 +93,20 @@ class ServerScanViewerViewModel(
         val measuring: Boolean = false,
         /** The last distance measured on this visit, shown while measuring. */
         val lastMeasured: ViewerMeasurement? = null,
-        /** The organs, once split (null for the whole model). */
-        val studyModel: StudyModel? = null,
-        /** Structures shown in 3D: all for the doctor, the main organs for the patient (as iOS). */
-        val visibleIds: List<String> = emptyList(),
+        /**
+         * The organs, once split (null for the whole model): which are shown (all for the doctor, the main organs for
+         * the patient, as iOS), their opacity and the highlighted one.
+         */
+        val organs: StudyViewerModel? = null,
         val pinEditor: PinEditor? = null,
         val showingAnnotations: Boolean = false,
+        /** The doctor's Structures sheet is open. */
+        val showingStructures: Boolean = false,
         /** Bumped to make a new WebView after the page's renderer stopped. */
         val webViewKey: Int = 0,
     ) {
         val hasModel: Boolean get() = phase == Phase.Organs || phase == Phase.WholeModel
+        val studyModel: StudyModel? get() = organs?.studyModel
     }
 
     val bridge = ViewerBridge()
@@ -224,6 +228,8 @@ class ServerScanViewerViewModel(
 
     fun showAnnotations(show: Boolean) = _state.update { it.copy(showingAnnotations = show) }
 
+    fun showStructures(show: Boolean) = _state.update { it.copy(showingStructures = show && it.organs != null) }
+
     /** Shows a pin: on the slice view it was placed on if 3D is showing, else on the current view's slice. */
     fun show(pin: ScanPin) {
         val pinView = ViewerView.entries.firstOrNull { it.value == pin.view }
@@ -283,8 +289,10 @@ class ServerScanViewerViewModel(
     }
 
     /** The structure last tapped in 3D, if it's showing. */
-    fun tapped(id: String?): Structure? =
-        id?.takeIf { it in state.value.visibleIds }?.let { tapped -> state.value.studyModel?.structures?.firstOrNull { it.id == tapped } }
+    fun tapped(id: String?): Structure? {
+        val organs = state.value.organs ?: return null
+        return organs.structure(id)?.takeIf(organs::isVisible)
+    }
 
     private fun load() {
         loadJob?.cancel()
@@ -306,10 +314,8 @@ class ServerScanViewerViewModel(
                 val loaded = loader.load(record, address) { stage -> _state.update { it.copy(phase = Phase.Loading(stage)) } }
                 when (loaded) {
                     is ServerScanContent.Organs -> {
-                        val model = loaded.organs.studyModel
-                        val visible = if (target.role == AppRole.Patient) model.relevantStructureIds
-                                      else model.structures.map { it.id }
-                        _state.update { it.copy(phase = Phase.Organs, studyModel = model, visibleIds = visible) }
+                        val organs = StudyViewerModel(loaded.organs.studyModel, bridge, showingRelevantOnly = isPatient)
+                        _state.update { it.copy(phase = Phase.Organs, organs = organs) }
                     }
                     is ServerScanContent.WholeModel -> _state.update { it.copy(phase = Phase.WholeModel) }
                 }
@@ -340,13 +346,17 @@ class ServerScanViewerViewModel(
 
     private fun send(content: ServerScanContent) {
         when (content) {
-            is ServerScanContent.Organs -> bridge.loadCase(
-                caseId = target.recordId,
-                structures = content.organs.studyModel.structures,
-                visibleIds = state.value.visibleIds,
-                meshNames = content.organs.meshNames,
-                texturedIds = content.organs.texturedIDs.toSet(),
-            )
+            is ServerScanContent.Organs -> {
+                val organs = state.value.organs
+                bridge.loadCase(
+                    caseId = target.recordId,
+                    structures = content.organs.studyModel.structures,
+                    visibleIds = organs?.orderedVisibleIds.orEmpty(),
+                    meshNames = content.organs.meshNames,
+                    texturedIds = content.organs.texturedIDs.toSet(),
+                )
+                organs?.sendAfterLoad()
+            }
             is ServerScanContent.WholeModel -> bridge.loadServerMesh(target.recordId, content.meshName)
         }
         // Pins saved on this phone for this scan (the page clears them when a case loads).
