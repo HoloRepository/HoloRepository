@@ -10,4 +10,10 @@ class AppContainer(context: Context) {
     val linkOpener = LinkOpener(server::records)
     val openedScans = OpenedScansStore(File(context.applicationContext.filesDir, OpenedScansStore.FILE_NAME))
     val files = ServerFileCache(File(context.applicationContext.cacheDir, ServerFileCache.FOLDER))
+    /** assets/server_labels.json, copied from the iOS app at build time; read once, when first needed. */
+    private val bundledLabels by lazy {
+        context.applicationContext.assets.open("server_labels.json").bufferedReader().use { it.readText() }
+            .let(ServerLabelCatalogue::table).orEmpty()
+    }
+    val organs = ServerOrgansCache(files, bundledLabels = { bundledLabels })
 }

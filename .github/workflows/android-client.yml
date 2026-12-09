@@ -5,14 +5,16 @@ on:
     branches: [main]
     paths:
       - "src/clients/android/**"
-      # The viewer page is copied from the iOS app at build time.
+      # The viewer page and the server's label names are copied from the iOS app at build time.
       - "src/clients/ios/HoloRepository/Resources/Viewer/**"
+      - "src/clients/ios/HoloRepository/Resources/Server/server_labels.json"
       - ".github/workflows/android-client.yml"
   pull_request:
     paths:
       - "src/clients/android/**"
-      # The viewer page is copied from the iOS app at build time.
+      # The viewer page and the server's label names are copied from the iOS app at build time.
       - "src/clients/ios/HoloRepository/Resources/Viewer/**"
+      - "src/clients/ios/HoloRepository/Resources/Server/server_labels.json"
       - ".github/workflows/android-client.yml"
   workflow_dispatch:
 

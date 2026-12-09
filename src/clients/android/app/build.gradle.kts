@@ -40,12 +40,17 @@ android {
     }
 }
 
-// The viewer page (NiiVue) has one copy, in the iOS app. It is copied into each variant's generated assets at build
-// time (served from assets/viewer/), so nothing is committed twice. Change the page in the iOS folder only.
+// The viewer page (NiiVue) and the server's label names have one copy, in the iOS app. They are copied into each
+// variant's generated assets at build time (assets/viewer/ and assets/server_labels.json), so nothing is committed
+// twice. Change them in the iOS folder only.
 abstract class CopyViewerAssets : DefaultTask() {
     @get:InputDirectory
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val viewerDir: DirectoryProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val serverLabels: RegularFileProperty
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -59,15 +64,20 @@ abstract class CopyViewerAssets : DefaultTask() {
             from(viewerDir)
             into(outputDir.dir("viewer"))
         }
+        files.copy {
+            from(serverLabels)
+            into(outputDir)
+        }
     }
 }
 
-val iosViewerDir = rootProject.layout.projectDirectory.dir("../ios/HoloRepository/Resources/Viewer")
+val iosResources = rootProject.layout.projectDirectory.dir("../ios/HoloRepository/Resources")
 
 androidComponents {
     onVariants { variant ->
         val copyViewer = tasks.register<CopyViewerAssets>("copy${variant.name.replaceFirstChar { it.uppercase() }}ViewerAssets") {
-            viewerDir.set(iosViewerDir)
+            viewerDir.set(iosResources.dir("Viewer"))
+            serverLabels.set(iosResources.file("Server/server_labels.json"))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(copyViewer, CopyViewerAssets::outputDir)
     }
