@@ -20,12 +20,14 @@ import uk.ac.ucl.holorepository.application
 import uk.ac.ucl.holorepository.core.api.ApiRecord
 import uk.ac.ucl.holorepository.core.api.HoloServerError
 import uk.ac.ucl.holorepository.core.api.ServerAddress
+import uk.ac.ucl.holorepository.core.data.ServerFileCache
 import uk.ac.ucl.holorepository.core.data.ServerScanContent
 import uk.ac.ucl.holorepository.core.data.ServerScanLoader
 import uk.ac.ucl.holorepository.core.model.AppRole
 import uk.ac.ucl.holorepository.core.model.Structure
 import uk.ac.ucl.holorepository.core.model.StudyModel
 import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
+import uk.ac.ucl.holorepository.core.viewer.ViewerView
 
 /** The scan a viewer shows. `record` is null for a patient's saved scan: it is looked up on its server. */
 data class ViewerTarget(
@@ -44,9 +46,11 @@ class ServerScanViewerViewModel(
     val target: ViewerTarget,
     private val loader: ServerScanLoader,
     private val records: suspend (String) -> List<ApiRecord>,
-    /** The server file cache, served to the page as `server/<name>`. */
-    val serverFilesDir: File,
+    private val files: ServerFileCache,
 ) : ViewModel() {
+    /** The server file cache, served to the page as `server/<name>`. */
+    val serverFilesDir: File get() = files.directory
+
     sealed interface Phase {
         /** Getting the record (patient's saved scan), downloading the model or separating organs. */
         data class Loading(val stage: ServerScanLoader.Stage?) : Phase
@@ -55,8 +59,21 @@ class ServerScanViewerViewModel(
         data class Failed(val message: String) : Phase
     }
 
+    /** The CT for the 2D views (doctor), downloaded the first time a slice view is chosen (as iOS). */
+    sealed interface SliceState {
+        data object NotStarted : SliceState
+        /** The server has no CT for this record. */
+        data object Unavailable : SliceState
+        data class Downloading(val fraction: Double?) : SliceState
+        /** Handed to the page, which is reading it. */
+        data object Opening : SliceState
+        data class Failed(val message: String) : SliceState
+    }
+
     data class UiState(
         val phase: Phase = Phase.Loading(null),
+        val view: ViewerView = ViewerView.ThreeD,
+        val slices: SliceState = SliceState.NotStarted,
         /** The organs, once split (null for the whole model). */
         val studyModel: StudyModel? = null,
         /** Structures shown in 3D: all for the doctor, the main organs for the patient (as iOS). */
@@ -73,19 +90,27 @@ class ServerScanViewerViewModel(
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val content = MutableStateFlow<ServerScanContent?>(null)
+    private var record: ApiRecord? = null
+    /** What was last passed to `loadSlices`, to pass again to a new page. */
+    private var slicesSent: Triple<String, String?, Map<String, Int>>? = null
+    private var slicesJob: Job? = null
     /** The page that was last sent the scan. */
     private var shownOnPage = -1
     private var loadJob: Job? = null
     private var replayJob: Job? = null
 
+    /** True after [close], until the screen shows again. */
+    private var closed = true
+
     init {
         start()
     }
 
-    /** Loads the scan; again after [close] when the screen comes back. */
+    /** Loads the scan when the screen shows: the first time, and again after [close]. Turning the phone keeps it. */
     fun start() {
-        if (loadJob?.isActive == true) return
-        if (replayJob?.isActive != true) replayJob = viewModelScope.launch { replayOnNewPages() }
+        if (!closed) return
+        closed = false
+        replayJob = viewModelScope.launch { replayOnNewPages() }
         load()
     }
 
@@ -93,8 +118,28 @@ class ServerScanViewerViewModel(
 
     /** The screen closed: stop downloading and splitting. */
     fun close() {
+        closed = true
         loadJob?.cancel()
         replayJob?.cancel()
+        slicesJob?.cancel()
+        // A stopped CT download starts again when the view is chosen next time.
+        if (state.value.slices is SliceState.Downloading) _state.update { it.copy(slices = SliceState.NotStarted) }
+    }
+
+    /** Shows the meshes in 3D, or one CT slice (downloading the CT the first time). */
+    fun setView(view: ViewerView) {
+        if (view == state.value.view) return
+        _state.update { it.copy(view = view) }
+        bridge.setView(view)
+        if (view.isSlice && state.value.slices == SliceState.NotStarted) loadSlices()
+    }
+
+    fun setSlicePosition(value: Double) = bridge.setSlicePosition(value)
+
+    /** Try again after the CT couldn't be downloaded or shown. */
+    fun retrySlices() {
+        _state.update { it.copy(slices = SliceState.NotStarted) }
+        loadSlices()
     }
 
     fun resetView() = bridge.resetView()
@@ -110,18 +155,21 @@ class ServerScanViewerViewModel(
 
     private fun load() {
         loadJob?.cancel()
+        slicesJob?.cancel()
         content.value = null
+        slicesSent = null
         shownOnPage = -1
         _state.update {
             // After the renderer stopped, a new WebView (and page) is needed.
             val newPage = it.phase == Phase.Failed(stoppedMessage)
-            UiState(phase = Phase.Loading(null), webViewKey = it.webViewKey + if (newPage) 1 else 0)
+            UiState(phase = Phase.Loading(null), view = it.view, webViewKey = it.webViewKey + if (newPage) 1 else 0)
         }
         loadJob = viewModelScope.launch {
             try {
                 val address = ServerAddress.parse(target.serverAddress) ?: return@launch fail(invalidAddress)
                 val record = target.record ?: records(target.serverAddress).firstOrNull { it.id == target.recordId }
                     ?: return@launch fail(notFound)
+                this@ServerScanViewerViewModel.record = record
                 val loaded = loader.load(record, address) { stage -> _state.update { it.copy(phase = Phase.Loading(stage)) } }
                 when (loaded) {
                     is ServerScanContent.Organs -> {
@@ -133,6 +181,8 @@ class ServerScanViewerViewModel(
                     is ServerScanContent.WholeModel -> _state.update { it.copy(phase = Phase.WholeModel) }
                 }
                 content.value = loaded
+                // A new scan starts in the page's current view; load the CT if a slice view is showing.
+                if (state.value.view.isSlice) loadSlices()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HoloServerError) {
@@ -165,6 +215,52 @@ class ServerScanViewerViewModel(
             )
             is ServerScanContent.WholeModel -> bridge.loadServerMesh(target.recordId, content.meshName)
         }
+        bridge.setView(state.value.view)
+        slicesSent?.let { (ct, labels, values) -> bridge.loadSlices(ct, labels, values) }
+    }
+
+    /**
+     * Downloads the CT (and, if the organs were separated, uses the label map already downloaded) and hands both to
+     * the page, as iOS `loadSlices`.
+     */
+    private fun loadSlices() {
+        val record = record ?: return // after the scan loads
+        val ct = record.ct ?: return _state.update { it.copy(slices = SliceState.Unavailable) }
+        val address = ServerAddress.parse(target.serverAddress)
+            ?: return _state.update { it.copy(slices = SliceState.Failed(HoloServerError.InvalidAddress().message!!)) }
+        slicesJob?.cancel()
+        _state.update { it.copy(slices = SliceState.Downloading(0.0)) }
+        slicesJob = viewModelScope.launch {
+            try {
+                val ctName = download(address, ct.id) { fraction -> _state.update { it.copy(slices = SliceState.Downloading(fraction)) } }
+                val organs = (content.value as? ServerScanContent.Organs)?.organs
+                val labels = record.labelMap
+                val sent = if (organs != null && labels != null) {
+                    Triple(ctName, download(address, labels.id), organs.labelValues)
+                } else {
+                    Triple(ctName, null, emptyMap())
+                }
+                _state.update { it.copy(slices = SliceState.Opening) }
+                slicesSent = sent
+                bridge.loadSlices(sent.first, sent.second, sent.third)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HoloServerError) {
+                _state.update { it.copy(slices = SliceState.Failed(e.message!!)) }
+            }
+        }
+    }
+
+    /** Downloads a server file once and returns its name in the cache. */
+    private suspend fun download(address: ServerAddress, id: String, onProgress: (Double?) -> Unit = {}): String {
+        var name: String? = null
+        files.download(address, id, "nii").collect {
+            when (it) {
+                is ServerFileCache.Download.Progress -> onProgress(it.fraction)
+                is ServerFileCache.Download.Done -> name = it.name
+            }
+        }
+        return name ?: throw HoloServerError.FileNotFound()
     }
 
     private fun fail(message: String) = _state.update { it.copy(phase = Phase.Failed(message)) }
@@ -196,7 +292,7 @@ class ServerScanViewerViewModel(
         fun factory(target: ViewerTarget): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val container = application().container
-                ServerScanViewerViewModel(target, container.scanLoader, container.server::records, container.files.directory)
+                ServerScanViewerViewModel(target, container.scanLoader, container.server::records, container.files)
             }
         }
     }

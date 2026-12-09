@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -23,6 +24,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,6 +41,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,9 +49,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import uk.ac.ucl.holorepository.core.data.ServerScanLoader.Stage
 import uk.ac.ucl.holorepository.core.model.AppRole
+import kotlin.math.roundToInt
 import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
+import uk.ac.ucl.holorepository.core.viewer.ViewerView
 import uk.ac.ucl.holorepository.core.viewer.ViewerWebView
 import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerViewModel.Phase
+import uk.ac.ucl.holorepository.features.viewer.ServerScanViewerViewModel.SliceState
 import uk.ac.ucl.holorepository.ui.components.HoloScreen
 import uk.ac.ucl.holorepository.ui.components.MessageState
 import uk.ac.ucl.holorepository.ui.theme.HoloRepositoryTheme
@@ -112,6 +121,13 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
             )
         }
 
+        // Under the header, so the view switcher stays usable (e.g. back to 3D when the CT can't be shown).
+        if (state.view.isSlice && state.hasModel) {
+            SliceStatus(state.slices, page, onRetry = viewModel::retrySlices, modifier = Modifier.fillMaxSize())
+        } else {
+            Status(state, page, isPatient, onRetry = viewModel::retry, modifier = Modifier.fillMaxSize())
+        }
+
         Column(
             Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(Spacing.s),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -122,9 +138,10 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                     subtitle(state), style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
                 )
+                ViewSwitcher(state.view, enabled = showingModel, onSelect = viewModel::setView)
             }
             val tapped = viewModel.tapped(page.tappedStructureId)
-            if (tapped != null && showingModel) {
+            if (tapped != null && showingModel && !state.view.isSlice) {
                 val name = if (isPatient) tapped.patientName else tapped.name
                 Capsule(name, Modifier.semantics {
                     contentDescription = if (isPatient) "You tapped: $name" else "Selected structure: $name"
@@ -133,16 +150,82 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
             }
         }
 
-        Status(state, page, isPatient, onRetry = viewModel::retry, modifier = Modifier.fillMaxSize())
-
-        if (showingModel) {
-            TextButton(
-                onClick = viewModel::resetView,
-                modifier = Modifier.align(Alignment.BottomStart).padding(Spacing.s).heightIn(min = MinTouchTarget),
-            ) {
-                Icon(Icons.Outlined.Restore, contentDescription = null)
-                Text("Reset view", modifier = Modifier.padding(start = Spacing.s))
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            if (state.view.isSlice && page.slicesLoaded && page.slicesError == null) {
+                SliceSlider(state.view, page.slicePosition, onChange = viewModel::setSlicePosition)
             }
+            if (showingModel) {
+                TextButton(
+                    onClick = viewModel::resetView,
+                    modifier = Modifier.padding(Spacing.s).heightIn(min = MinTouchTarget),
+                ) {
+                    Icon(Icons.Outlined.Restore, contentDescription = null)
+                    Text("Reset view", modifier = Modifier.padding(start = Spacing.s))
+                }
+            }
+        }
+    }
+}
+
+/** Axial · Coronal · Sagittal · 3D: one large view at a time (as iOS's segmented picker). */
+@Composable
+private fun ViewSwitcher(view: ViewerView, enabled: Boolean, onSelect: (ViewerView) -> Unit) {
+    val options = ViewerView.entries
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = Spacing.s)) {
+        options.forEachIndexed { index, option ->
+            SegmentedButton(
+                selected = option == view,
+                onClick = { onSelect(option) },
+                enabled = enabled,
+                shape = SegmentedButtonDefaults.itemShape(index, options.size),
+                icon = {},
+                modifier = Modifier.heightIn(min = MinTouchTarget),
+            ) { Text(option.displayName, maxLines = 1) }
+        }
+    }
+}
+
+/** The CT's download and opening over a slice view; nothing once it shows. */
+@Composable
+private fun SliceStatus(slices: SliceState, page: ViewerBridge.State, onRetry: () -> Unit, modifier: Modifier) {
+    when {
+        page.slicesError != null -> Failure("Can't show the CT", page.slicesError, onRetry, modifier)
+        page.slicesLoaded -> Unit
+        else -> when (slices) {
+            SliceState.NotStarted, SliceState.Opening -> Progress("Opening the CT…", null, modifier)
+            is SliceState.Downloading -> Progress(
+                "Downloading the CT…", slices.fraction, modifier.background(HoloTheme.colors.viewerBackground),
+                note = "CT scans can be hundreds of MB. Use Wi-Fi if you can. The 3D view works meanwhile.",
+            )
+            SliceState.Unavailable -> Box(modifier.background(HoloTheme.colors.viewerBackground), contentAlignment = Alignment.Center) {
+                MessageState(
+                    Icons.Outlined.Layers, "No CT for this scan",
+                    "The server has no CT file for this record, so only the 3D view is available.",
+                )
+            }
+            is SliceState.Failed -> Failure("Can't download the CT", slices.message, onRetry, modifier)
+        }
+    }
+}
+
+/** Moves through the slices, 0...1 (as iOS's slider under the view). */
+@Composable
+private fun SliceSlider(view: ViewerView, position: Double, onChange: (Double) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(Radius.button),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.m),
+    ) {
+        Row(Modifier.padding(horizontal = Spacing.m), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Layers, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Slider(
+                value = position.toFloat(),
+                onValueChange = { onChange(it.toDouble()) },
+                modifier = Modifier.weight(1f).padding(start = Spacing.s).semantics {
+                    contentDescription = "${view.displayName} slice"
+                    stateDescription = "${(position * 100).roundToInt()}%"
+                },
+            )
         }
     }
 }
@@ -184,7 +267,7 @@ private fun loadingText(stage: Stage?, isPatient: Boolean): String = when {
 }
 
 @Composable
-private fun Progress(text: String, fraction: Double?, modifier: Modifier) {
+private fun Progress(text: String, fraction: Double?, modifier: Modifier, note: String? = null) {
     Column(
         modifier.padding(Spacing.l).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -196,6 +279,10 @@ private fun Progress(text: String, fraction: Double?, modifier: Modifier) {
         } else {
             CircularProgressIndicator()
             Text(text, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+        }
+        if (note != null) {
+            Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                 textAlign = TextAlign.Center)
         }
     }
 }
