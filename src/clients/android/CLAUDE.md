@@ -40,8 +40,10 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - State: ViewModel + `StateFlow`, collected with `collectAsStateWithLifecycle`. No DI framework: `AppContainer`
   (held by `HoloRepositoryApplication`) creates the repositories; ViewModel factories read it via
   `CreationExtras.application()`.
-- Networking: Retrofit 3 + OkHttp 5 + kotlinx.serialization. Storage: DataStore Preferences (role, address) and
-  JSON files in the app's files folder (`opened_scans.json`).
+- Networking: Retrofit 3 + OkHttp 5 + kotlinx.serialization. Storage: DataStore Preferences (role, address),
+  JSON files in the app's files folder (`opened_scans.json`, `ScanAnnotations/`) and downloads in the cache folder
+  (`ServerFiles/`).
+- Viewer: androidx.webkit (`WebViewAssetLoader`, `addDocumentStartJavaScript`) showing the iOS viewer page.
 - QR: CameraX 1.7 (`LifecycleCameraController`, `PreviewView`) + ML Kit barcode scanning (bundled model, QR only)
   through `camera-mlkit-vision`; ZXing core draws QR codes.
 - Navigation Compose with type-safe `@Serializable` routes.
@@ -52,19 +54,24 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   `HoloRepositoryApplication`, `ViewModels.kt`.
 - `core/api`: server API types (`ApiModels.kt`), Retrofit interface and client (`HoloServerApi.kt`), `ServerAddress`.
 - `core/data`: `AppContainer`, `SettingsRepository` (DataStore), `ServerRepository` (address + cached client),
-  `OpenedScansStore` (the patient's scans, JSON file), `LinkOpener` (finds a link's record on its server).
-- `core/model`: the app's own models (`AppRole`, `ScanLink`, `OpenedScan`).
+  `OpenedScansStore` (the patient's scans, JSON file), `LinkOpener` (finds a link's record on its server),
+  `ServerFileCache` (downloads), `ServerOrgans` (organ names/colours/groups, split cache), `ServerScanLoader`
+  (download + split, falls back to the whole mesh), `ScanAnnotationsStore` (pins and measurements).
+- `core/mesh`: `MZ3` (read/write, gzip), `LabelMap` (NIfTI label map, memory-mapped), `ServerMeshSplitter`.
+- `core/viewer`: `ViewerFiles` (asset origin and paths), `ViewerWebView`, `ViewerBridge`, `ViewerMessage`.
+- `core/model`: the app's own models (`AppRole`, `ScanLink`, `OpenedScan`, `Structure`, `StudyModel`).
 - `features/role`: `RoleChoiceScreen`, the first screen.
 - `features/doctor`, `features/patient`: each role's bottom tabs; `patient` also has My scans
   (`MyScansScreen`, `MyScansViewModel`).
 - `features/qr`: `LinksViewModel` (the one place links open), `ScanQrScreen`, `QrCamera.kt`, `ShowQrDialog`,
-  `RecordDetailsScreen` (an opened scan until the viewer arrives), `LinkDialogs` (progress and errors).
+  `LinkDialogs` (progress and errors).
+- `features/viewer`: `ServerScanViewerScreen` + ViewModel (both roles), `PinNoteSheet`, `AnnotationsSheet`.
 - `features/scans`: the doctor's Scans tab (`ServerScansScreen`, `ServerScansViewModel`).
-- `features/settings`: `SettingsScreen`, the server section (`ServerSettings.kt`) and its ViewModel.
+- `features/settings`: `SettingsScreen`, the server section (`ServerSettings.kt`), Storage (`StorageSettings.kt`,
+  Clear cache) and their ViewModels.
 - `ui/theme`: `Color.kt` (HoloColors tokens), `Theme.kt`, `Type.kt`, `Dimens.kt` (Spacing, Radius, MinTouchTarget).
 - `ui/components`: `HoloScreen`, `HoloCard`, `SectionHeader`, `StatusBadge`, `MessageState`, `ComingSoonScreen`,
   `RoleTabs`, `PreviewSurface`.
-- Still to come (empty folders aren't committed): `core/viewer`, `features/viewer`.
 
 ## Build, test, run
 - From `src/clients/android`: `./gradlew assembleDebug testDebugUnitTest`. Install: `./gradlew installDebug` or
@@ -82,12 +89,13 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   release builds allow it only for 10.0.2.2, localhost and 127.0.0.1; the `debug` source set allows it everywhere
   so a phone can reach the Mac's Wi-Fi address.
 - CI: `.github/workflows/android-client.yml` runs `assembleDebug testDebugUnitTest` (JDK 17) on pull requests and
-  pushes to main that touch `src/clients/android/**`.
+  pushes to main that touch `src/clients/android/**`, the iOS `Resources/Viewer/**` or `server_labels.json`.
+- Debug the page: `chrome://inspect` (WebView debugging is on in debug builds only).
 
 ## Server API
 - Contract: `src/server/API contract.md` (generated; don't edit). Read only, no authentication.
-- Used so far: `GET /records` (finished records, newest first; also how a link's record is found, as the API has no
-  `GET /records/{id}`). Later branches add `GET /files/{id}`.
+- Used: `GET /records` (finished records, newest first; also how a link's record is found, as the API has no
+  `GET /records/{id}`) and `GET /files/{id}` (mesh, label map, label table, CT; 404 → "file not found").
 - `core/api/ApiModels.kt` copies iOS `API…` types field for field: `ApiRecord(id, files, name?)`,
   `ApiFileRecord(id, file_type, mesh_style?)`, `ApiFileType` (nifti, nifti_segmented, label_table, mz3),
   `ApiMeshStyle` (coloured, textured). Unknown enum values decode as `Unknown`; `HoloJson` ignores unknown keys.
@@ -127,7 +135,33 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   "Camera access is off" + Open Settings, checked again on resume; no camera → paste only. A code in view opens once
   and again after 3 s out of view. The camera is bound to the tab's lifecycle and released when it isn't showing.
 - Show QR to patient: always light (dark on white, `QrDark`/`QrLight`), the iOS warning for 10.0.2.2, localhost and
-  127.0.0.1, Share link. Branch 3 moves it into the viewer.
+  127.0.0.1, Share link. Opened from a Scans row or the viewer's QR button (doctor).
+
+## Viewer
+- The page is iOS `src/clients/ios/HoloRepository/Resources/Viewer/` (the only copy; don't restore `shared/viewer`
+  or commit a second copy). `copy<Variant>ViewerAssets` in `app/build.gradle.kts` copies it to generated assets
+  `viewer/`, plus `Resources/Server/server_labels.json`. Don't change the page for Android.
+- Served by `WebViewAssetLoader` at `https://appassets.androidplatform.net/assets/viewer/holo_viewer.html`; server
+  files at `/assets/viewer/server/<name>` from the cache folder (same origin, as the page's CSP needs). No file
+  access, no navigation away; the WebView must be MATCH_PARENT (WRAP_CONTENT gives the page 0 height).
+- Bridge: a document-start shim defines `window.webkit.messageHandlers.holoViewer.postMessage` and forwards JSON to
+  the `holoViewerAndroid` interface; messages count only when the WebView's URL is the asset origin.
+  `ViewerMessage.parse` reads them (unknown → ignored). `ViewerBridge` queues calls until "ready", and a new page
+  ("ready" again, e.g. after the renderer dies) gets the scan sent again.
+- Cache (`ServerFileCache`): iOS flat layout `ServerFiles/<cacheKey>-<file id>.<ext>`, `cacheKey` = host with
+  non-alphanumerics → `_` + `-port`. Downloads go to a `.part` file, then are renamed; cancellable; progress Flow.
+- Organ split: `ServerMeshSplitter` is a port of iOS `ServerMeshSplitter.swift` (blocks, 3×3×3 vote via the inverse
+  affine, in-order assignment, quarter rule for unsure labels). Results are cached as
+  `<server>-<record>-organs.json` + `-organ-<label>.mz3` (`ServerOrgans.VERSION` invalidates them). Any failure
+  (or out of memory) falls back to the whole mesh. Keep it in step with iOS and the Windows client; checked against
+  a real scan (42/42 labels, same as iOS and the server's mesh-parts.json).
+- Names/colours/groups: the record's label table, else bundled `server_labels.json`; lesions always `#FF2D95`.
+- Doctor: Axial / Coronal / Sagittal / 3D switcher, CT downloaded on the first slice view, organ colours on slices,
+  Measure (WebView gets the drag), Add pin at the crosshair (note ≤ 280, organ name), Pins and measurements sheet,
+  Reset view, Show QR. Patient: 3D, relevant organs only, Reset view; no pins shown.
+- Pins and measurements: `ScanAnnotationsStore`, `files/ScanAnnotations/<cacheKey>-<record>.json`, keyed by server
+  + record id (iOS uses the record id only). Never sent to the server.
+- Not yet: textures (`mesh_style` textured, `holo_tissue.js`), structures list, patient guided view (branch 4).
 
 ## Theme
 - Tokens only (`HoloTheme.colors`, `MaterialTheme.colorScheme`), copied from iOS `Theme.swift` with light and dark
@@ -140,8 +174,8 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 ## Branch plan
 - `android/1-setup-scans` (from main): theme, CI, roles and tabs, server address, Scans list. **Done.**
 - `android/2-qr-links`: Scan QR (camera and paste), `holorepository://` links, Show QR, patient My scans. **Done.**
-- `android/3-viewer`: the iOS web viewer (NiiVue) in a WebView, file downloads and cache, doctor viewer. To do.
-- `android/4-organs-patient`: split the mesh into organs, structures, patient guided view. To do.
+- `android/3-viewer`: the iOS viewer page in a WebView, file cache, organ split, 4 views, measure, pins. **Done.**
+- `android/4-organs-patient`: textures, structures list, patient guided view. To do.
 - Each branch starts from the previous one. Links must never change the saved server (as iOS on main), and
   downloaded files are cached per server.
 
@@ -150,6 +184,9 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - Cleartext http only for local addresses in release builds.
 - The launcher and splash icon are still the template's default.
 - Patient screens use the default font (iOS uses rounded; Android has no system rounded font).
-- Opened scans show their details, not the viewer (branch 3).
+- Pins and measurements are only on that phone.
+- Large CT downloads may be slow on mobile data; splitting large meshes may be slow on older phones.
+- No textures yet (branch 4). The emulator draws WebGL in software: 3D loads take about a minute there.
+- Annotations sheet rows use Edit/Delete buttons (iOS swipes).
 - Patient: remove from My scans with the row's menu (iOS swipes; there is no swipe here).
 - 8 GB Mac: the emulator can stall ("System UI isn't responding"); stop Gradle daemons or reboot the emulator.
