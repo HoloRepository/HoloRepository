@@ -160,7 +160,7 @@ private struct StatusBar: View {
     var body: some View {
         HStack(spacing: 16) {
             if let c = viewer.windowCenter, let w = viewer.windowWidth {
-                Label("Level \(Int(c.rounded()))  Width \(Int(w.rounded()))", systemImage: "circle.lefthalf.filled")
+                Label("Level \(viewer.windowNumber(c))  Width \(viewer.windowNumber(w))", systemImage: "circle.lefthalf.filled")
                     .help("Current brightness (level) and contrast (width)")
             }
             if !viewer.sliceText.isEmpty {

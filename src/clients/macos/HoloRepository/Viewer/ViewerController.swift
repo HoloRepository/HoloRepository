@@ -445,6 +445,14 @@ final class ViewerController {
         }
     }
 
+    /// A window level or width as it is worth showing: whole numbers on a CT, decimals for files
+    /// that store small values (some go from 0 to 1).
+    func windowNumber(_ value: Double) -> String {
+        let span = valueRange.map { $0.upperBound - $0.lowerBound } ?? 1000
+        let digits = span >= 100 ? 0 : span >= 1 ? 2 : 4
+        return value.formatted(.number.precision(.fractionLength(digits)).grouping(.never))
+    }
+
     // MARK: - Measurements
 
     func deleteMeasurement(_ measurement: Measurement) {

@@ -77,18 +77,22 @@ private struct BrightnessContrastSection: View {
 
     var body: some View {
         if let range = viewer.valueRange, let level = viewer.windowCenter, let width = viewer.windowWidth {
+            let span = range.upperBound - range.lowerBound
+            // The narrowest window the slider reaches: 1 HU on a CT, and as fine on files that store small
+            // values (some go from 0 to 1).
+            let narrowest = span / 4000
             Section {
                 // Right is brighter: a lower level shows more of the scan as white.
-                WindowSlider(title: "Brightness", detail: "Level \(Int(level.rounded()))",
+                WindowSlider(title: "Brightness", detail: "Level \(viewer.windowNumber(level))",
                              value: Binding(get: { -level }, set: { viewer.applyWindow(center: -$0, width: width) }),
                              range: -range.upperBound ... -range.lowerBound,
                              lowSymbol: "sun.min", highSymbol: "sun.max")
                     .help("Brightness of the slices (the window level). Right is brighter.")
                 // Right is more contrast: a narrower window. On a log scale, so narrow windows
                 // (Brain is 80 wide, a whole CT is thousands) are as easy to set as wide ones.
-                WindowSlider(title: "Contrast", detail: "Width \(Int(width.rounded()))",
-                             value: Binding(get: { -log(max(width, 1)) }, set: { viewer.applyWindow(center: level, width: exp(-$0)) }),
-                             range: -log(range.upperBound - range.lowerBound) ... 0,
+                WindowSlider(title: "Contrast", detail: "Width \(viewer.windowNumber(width))",
+                             value: Binding(get: { -log(max(width, narrowest)) }, set: { viewer.applyWindow(center: level, width: exp(-$0)) }),
+                             range: -log(span) ... -log(narrowest),
                              lowSymbol: "circle.lefthalf.filled", highSymbol: "circle.lefthalf.striped.horizontal")
                     .help("Contrast of the slices (the window width). Right is more contrast.")
             } header: {
