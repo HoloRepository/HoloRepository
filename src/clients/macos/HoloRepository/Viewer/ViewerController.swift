@@ -200,8 +200,11 @@ final class ViewerController {
     private(set) var organs: [Organ] = []
     /// Organs hidden on the slices, and in the 3D model when `hidesOrgansIn3D`.
     private(set) var hiddenOrgans: Set<Int> = []
-    /// Whether the server said where each organ is in the 3D model, so hidden organs leave it too.
+    /// Whether the server said where each organ is in the 3D model, so hidden organs leave it too
+    /// and each organ can be made see-through on its own.
     private(set) var hidesOrgansIn3D = false
+    /// How solid each organ is in the 3D model, from 0 to 1. Organs not listed are solid.
+    private(set) var organOpacity: [Int: Double] = [:]
     /// The style of the model on screen; nil when the result has no model.
     private(set) var shownMeshStyle: MeshStyle?
     private(set) var labelOpacity = 0.5
@@ -383,6 +386,18 @@ final class ViewerController {
         }
     }
 
+    /// How solid an organ is in the 3D model, from 0 to 1.
+    func opacity(of organ: Organ) -> Double {
+        organOpacity[organ.id] ?? 1
+    }
+
+    /// Makes these organs (one, or every organ in a group) this solid in the 3D model.
+    func setOpacity(_ some: [Organ], _ value: Double) {
+        let value = min(max(value, 0), 1)
+        for organ in some { organOpacity[organ.id] = value < 1 ? value : nil }
+        call("window.holo.setOrganOpacity(ids, value)", ["ids": some.map(\.id), "value": value])
+    }
+
     /// Moves the crosshair into the organ, so the slice views show it.
     func goTo(_ organ: Organ) {
         call("window.holo.goToOrgan(id)", ["id": organ.id])
@@ -392,6 +407,7 @@ final class ViewerController {
         loadedResult = nil
         organs = []
         hiddenOrgans = []
+        organOpacity = [:]
         hidesOrgansIn3D = false
         shownMeshStyle = nil
     }
