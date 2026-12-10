@@ -81,13 +81,26 @@ struct OrganGroup: Identifiable, Hashable {
 }
 
 extension OrganGroup {
-    /// What a search shows of this group: the organs (and parts) whose names contain the text.
-    /// Nil when nothing in it matches.
+    /// What a search shows of this group: all of it when its name matches, else the organs (and parts)
+    /// that match. Nil when nothing in it matches.
     func filtered(by text: String) -> OrganGroup? {
-        if text.isEmpty { return self }
+        if text.isEmpty || Self.wordStarts(in: name, with: text) { return self }
         let parts = subgroups.compactMap { $0.filtered(by: text) }
-        let matching = organs.filter { $0.name.localizedCaseInsensitiveContains(text) }
+        let matching = organs.filter { Self.wordStarts(in: $0.name, with: text) }
         guard !parts.isEmpty || !matching.isEmpty else { return nil }
         return OrganGroup(id: id, name: name, subgroups: parts, organs: matching)
+    }
+
+    /// Whether the text starts one of the name's words ("rib" finds "Left rib 3", not "Fibula";
+    /// "left rib" finds it too).
+    static func wordStarts(in name: String, with text: String) -> Bool {
+        let name = name.lowercased(), text = text.lowercased()
+        if name.hasPrefix(text) { return true }
+        var index = name.startIndex
+        while let space = name[index...].firstIndex(where: { !$0.isLetter && !$0.isNumber }) {
+            index = name.index(after: space)
+            if name[index...].hasPrefix(text) { return true }
+        }
+        return false
     }
 }
