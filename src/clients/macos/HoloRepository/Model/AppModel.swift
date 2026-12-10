@@ -74,10 +74,47 @@ final class AppModel {
         scanToSegment = scan
     }
 
+    /// A job just taken off the list, which Undo can put back for a few seconds.
+    struct RemovedJob: Identifiable {
+        let id = UUID()
+        let job: ServerJob
+        /// Its place in the list.
+        let index: Int
+        /// Whether its results were on screen, so Undo shows them again.
+        let wasShown: Bool
+    }
+
+    /// How long Undo is offered after a job is taken off the list.
+    static let undoSeconds = 8.0
+
+    private(set) var removedJob: RemovedJob?
+
     /// Takes a job off the list (its results stay on the server), and off screen if it's shown.
+    /// For a few seconds, Undo can put it back.
     func removeJob(_ job: ServerJob) {
-        if selectedID == job.id { select(nil) }
+        let index = serverJobs.jobs.firstIndex { $0.id == job.id }
+        let current = index.map { serverJobs.jobs[$0] } ?? job
+        let wasShown = selectedID == job.id
+        if wasShown { select(nil) }
         serverJobs.remove(job)
+        // A stopped upload never reached the server, so there is nothing to bring back.
+        if case .uploading = current.state { return }
+        guard let index else { return }
+        let removed = RemovedJob(job: current, index: index, wasShown: wasShown)
+        removedJob = removed
+        Task {
+            try? await Task.sleep(for: .seconds(Self.undoSeconds))
+            if removedJob?.id == removed.id { removedJob = nil }
+        }
+    }
+
+    /// Puts the job just taken off the list back, as it was.
+    func undoRemoveJob() {
+        guard let removed = removedJob else { return }
+        removedJob = nil
+        serverJobs.restore(removed.job, at: removed.index)
+        // Shown again only if the user hasn't opened something else since.
+        if removed.wasShown && selectedID == nil { select(removed.job.id) }
     }
 
     /// Renames a finished job on the server. A problem is shown to the user.
