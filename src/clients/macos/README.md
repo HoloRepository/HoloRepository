@@ -2,7 +2,7 @@
 
 # HoloRepository for macOS
 
-The macOS app for HoloRepository. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it, and show the results.
+The macOS app for HoloRepository. It opens CT scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a scan to the HoloRepository server, which finds the organs in it, and show the results.
 
 ![The organs the server found in a liver CT: coloured in on the slices, and as a 3D model](docs/screenshots/results.jpg)
 
@@ -15,7 +15,7 @@ The macOS app for HoloRepository. It opens CT and MR scans (DICOM or NIfTI) and 
 - Show the 3D view as Standard, Bone or Skin.
 - Keep a list of recent scans for quick access. The app remembers where each scan is and never copies it.
 - Send a CT scan to the HoloRepository server for segmentation, and follow its progress.
-- See the organs the server found: as a 3D model with tissue textures, and coloured in on the slices in the same colours. Find an organ, jump to it, hide it on the slices and in 3D, or show it on its own.
+- See the organs the server found: as a 3D model with tissue textures, and coloured in on the slices in the same colours. The organs are listed in groups (organs, vessels, bones and so on, with the vertebrae, ribs and lung lobes in their own groups). Find an organ or group, jump to an organ, hide it on the slices and in 3D, show it on its own, or make it see-through in 3D, one organ or a whole group at a time.
 - Rename a finished job, or delete it from the server.
 
 ![The app showing a liver CT](docs/screenshots/viewer.jpg)
@@ -56,12 +56,12 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
 4. The job appears under **Server jobs** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
 5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Click an organ on a slice to see its name in the status bar.
 
-The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. Under **View**, **Model opacity** sets how see-through the 3D model is, and **Slice colours** how strongly the organs are coloured in on the slices.
+The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). They are in the same groups as on the server's own viewer: Internal Organs, Blood Vessels, Bones, Muscles, Nervous System and Other Structures, with Vertebrae (top to bottom), Ribs and Lung Lobes as groups inside them. Click an organ to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. A group's tick box hides or shows everything in it, and shows a dash when only some of it is shown. Each organ and group has a slider for how solid it is in the 3D model; a group's slider sets every organ in it, and says Mixed while they differ. The search finds organs and groups by the start of any word ("rib", "left lung"); **Hide All** and **Show All** then act on what it shows. Right-click an organ or group and choose **Show Only** to see just that. Under **View**, **Model opacity** sets how see-through the 3D model is, and **Slice colours** how strongly the organs are coloured in on the slices.
 
 Right-click a job in the sidebar for more:
 
 - **Rename…** gives a finished job a name on the server, so it has that name wherever it is shown, also on other computers using the same server.
-- **Remove from List** only takes the job off this Mac's list. Its results stay on the server.
+- **Remove from List** (or the Remove button, or the Delete key) only takes the job off this Mac's list. Its results stay on the server. For a few seconds afterwards, **Undo** at the bottom of the sidebar puts it back.
 - **Delete from Server…** deletes the job, the scan it was sent and all its results from the server. This can't be undone. Your own copy of the scan isn't touched.
 
 ![The server's 3D model with tissue textures](docs/screenshots/results-3d.jpg)
@@ -82,7 +82,7 @@ The app uses the server's API (`src/server/API contract.md`):
 2. **Send to Server** uploads the scan with `POST /new-job`: DICOM files as one ZIP, or the NIfTI file as it is, with the model and any add-ons.
 3. The app checks `GET /job-status` every few seconds for the queue place and the time left, until the job is done or has failed.
 4. It then finds the job's files and name with `GET /records`: the scan as the server read it, the label map (one organ number per voxel), the label table (each organ's name, the organ it belongs to and its volume in mL) and the 3D model in two styles. The app shows the textured one; results from older servers only have the coloured one.
-5. Selecting the job downloads those files with `GET /files/{id}`, and the table of where each organ is in the 3D model with `GET /viewer/mesh-parts/{id}`, so single organs can be hidden in 3D. Results without a label table use the copy of the server's names in `WebViewer/labels.json`. The 3D model is drawn with the server viewer's own shader and tissue textures, so it looks the same as on the server. On the slices, each organ gets the colour of its tissue in the model, using the server's own rules for which tissue an organ is.
+5. Selecting the job downloads those files with `GET /files/{id}`, and the table of where each organ is in the 3D model with `GET /viewer/mesh-parts/{id}`, so single organs can be hidden or made see-through in 3D. The model is then drawn organ by organ, as the server's viewer does: solid organs first, then the see-through ones from the back to the front. Results without a label table use the copy of the server's names in `WebViewer/labels.json`. The 3D model is drawn with the server viewer's own shader and tissue textures, so it looks the same as on the server. On the slices, each organ gets the colour of its tissue in the model, using the server's own rules for which tissue an organ is.
 6. **Rename…** sends `PATCH /records/{id}` and **Delete from Server…** sends `DELETE /records/{id}`. When the app starts, it reads `GET /records` once to pick up names given on other computers.
 
 ## Folder layout
