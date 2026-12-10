@@ -169,7 +169,17 @@ function reportMeasurements() {
   })
 }
 
-nv.onMeasurementCompleted = () => reportMeasurements()
+// A click with the Measure tool, without dragging, makes NiiVue keep a line of no length. It is dropped,
+// so the list only has real lines.
+nv.onMeasurementCompleted = (measurement) => {
+  const lines = nv.document.completedMeasurements
+  if (!(measurement?.distance > 0.01) && lines.at(-1) === measurement) {
+    lines.pop()
+    nv.drawScene()
+    return
+  }
+  reportMeasurements()
+}
 
 function clearMeasurements() {
   if (!nv.document.completedMeasurements.length) return
