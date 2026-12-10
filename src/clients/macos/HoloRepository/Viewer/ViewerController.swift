@@ -9,7 +9,7 @@ private let viewerLog = Logger(subsystem: "uk.ac.ucl.holorepository2027", catego
 
 /// A line drawn with the Measure tool.
 struct Measurement: Identifiable, Hashable {
-    /// Its place in the page's list, which is how the page finds it.
+    /// The page's number for it, which is how the page finds it.
     let id: Int
     let millimetres: Double
     /// The view it was drawn in: "Axial", "Coronal" or "Sagittal".
@@ -456,7 +456,7 @@ final class ViewerController {
     // MARK: - Measurements
 
     func deleteMeasurement(_ measurement: Measurement) {
-        call("window.holo.deleteMeasurement(index)", ["index": measurement.id])
+        call("window.holo.deleteMeasurement(id)", ["id": measurement.id])
     }
 
     func deleteAllMeasurements() {
@@ -465,7 +465,7 @@ final class ViewerController {
 
     /// Moves the crosshair to the measurement, so the slice it was drawn on is shown.
     func goTo(_ measurement: Measurement) {
-        call("window.holo.goToMeasurement(index)", ["index": measurement.id])
+        call("window.holo.goToMeasurement(id)", ["id": measurement.id])
     }
 
     // MARK: - View controls
@@ -588,8 +588,9 @@ final class ViewerController {
             renderPreset = RenderPreset(rawValue: body["value"] as? String ?? "") ?? .standard
         case "measurements":
             let items = body["items"] as? [[String: Any]] ?? []
-            measurements = items.enumerated().map { index, item in
-                Measurement(id: index, millimetres: item["distance"] as? Double ?? 0, view: item["view"] as? String ?? "")
+            measurements = items.compactMap { item in
+                guard let id = item["id"] as? Int else { return nil }
+                return Measurement(id: id, millimetres: item["distance"] as? Double ?? 0, view: item["view"] as? String ?? "")
             }
         case "location":
             locationText = body["text"] as? String ?? ""

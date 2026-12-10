@@ -159,10 +159,17 @@ function reportWindow() {
 
 const SLICE_NAMES = ['Axial', 'Coronal', 'Sagittal']
 
+// Each line gets a number of its own, so the app finds the right one even if the list changed since
+// it was last sent (two quick deletes, say).
+let lastMeasurementID = 0
+const measurementID = (m) => (m.holoID ??= ++lastMeasurementID)
+const findMeasurement = (id) => nv.document.completedMeasurements.findIndex((m) => m.holoID === id)
+
 function reportMeasurements() {
   native({
     type: 'measurements',
     items: nv.document.completedMeasurements.map((m) => ({
+      id: measurementID(m),
       distance: m.distance,
       view: SLICE_NAMES[m.sliceType] ?? '',
     })),
@@ -970,11 +977,11 @@ window.holo = {
     applyOrganVisibilitySoon()
   },
 
-  /** Deletes one measurement line: its place in the list the app was last sent. */
-  deleteMeasurement(index) {
-    const lines = nv.document.completedMeasurements
-    if (index < 0 || index >= lines.length) return
-    lines.splice(index, 1)
+  /** Deletes one measurement line, by the id the app was sent. */
+  deleteMeasurement(id) {
+    const index = findMeasurement(id)
+    if (index < 0) return
+    nv.document.completedMeasurements.splice(index, 1)
     nv.drawScene()
     reportMeasurements()
   },
@@ -982,8 +989,8 @@ window.holo = {
   clearMeasurements,
 
   /** Moves the crosshair to the middle of a measurement line, so the slice it is on is shown. */
-  goToMeasurement(index) {
-    const line = nv.document.completedMeasurements[index]
+  goToMeasurement(id) {
+    const line = nv.document.completedMeasurements[findMeasurement(id)]
     if (!line || !nv.volumes.length) return
     const middle = [0, 1, 2].map((i) => (line.startMM[i] + line.endMM[i]) / 2)
     nv.scene.crosshairPos = nv.mm2frac(middle)
