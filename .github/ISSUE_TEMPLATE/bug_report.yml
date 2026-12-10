@@ -1,0 +1,75 @@
+name: Bug report
+description: Something in the server or one of the clients doesn't work as it should.
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting this. **Never attach real patient scans, screenshots of them, or anything that could identify a patient.** Use the sample chest CT, a public dataset, or describe the scan (size, modality, where it came from) instead.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of HoloRepository is affected?
+      multiple: true
+      options:
+        - Server (src/server)
+        - Windows client
+        - macOS client
+        - iOS client
+        - Android client
+        - CI or repository
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including any message shown and its exact wording.
+      placeholder: At 95% opacity, most of the digestive organs disappear in 3D.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      placeholder: The organs stay almost solid at 95%.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest steps that show it, starting from opening the app or starting the server.
+      placeholder: |
+        1. Open a scan from the Server page.
+        2. Expand Digestive organs and set its slider to 95%.
+        3. Look at the 3D view.
+    validations:
+      required: true
+
+  - type: textarea
+    id: scan
+    attributes:
+      label: Scan
+      description: The scan's size and source if it matters (e.g. 512 × 512 × 161 CT, the sample chest CT, KiTS23 case 82). No patient data.
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Commit or version, operating system, and for the server the machine it runs on (CPU, GPU, memory) and the `uv sync` extra used.
+      placeholder: |
+        main at 24881df, Windows 11, server on the same PC with --extra xpu, 32 GB RAM
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant part of the server's `logs/server.log`, or a job's `run.json`. Remove anything that identifies a patient.
+      render: text

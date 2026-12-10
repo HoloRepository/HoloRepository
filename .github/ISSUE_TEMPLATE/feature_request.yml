@@ -1,0 +1,59 @@
+name: Feature request
+description: Something new for the server, the API or a client.
+title: "[FEATURE] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A client can only use what the server's API offers. If a client feature needs something the API doesn't have yet, open the API part as its own issue first and link it here.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which parts would change?
+      multiple: true
+      options:
+        - Server (src/server)
+        - API contract
+        - Windows client
+        - macOS client
+        - iOS client
+        - Android client
+        - CI or repository
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What you want and who it is for (a clinician, a patient, IT staff, developers).
+      placeholder: Clients can list scans but can't name or remove them.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How it could work. For API changes, the routes, fields and status codes.
+      placeholder: |
+        - An optional `name` on each record in `GET /records`.
+        - `PATCH /records/{id}` with `{"name": "..."}`: 204, 404 for an unknown id, 422 for an empty or overlong name.
+
+  - type: textarea
+    id: depends-on
+    attributes:
+      label: Depends on
+      description: Issues or pull requests this needs first, e.g. "the API part, #44".
+
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: How we'll know it's finished.
+      placeholder: The Server page shows, renames and deletes records.
+    validations:
+      required: true
