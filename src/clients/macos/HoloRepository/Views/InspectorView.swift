@@ -369,8 +369,8 @@ private struct OrgansSection: View {
             if !viewer.organs.isEmpty {
                 let volumes = viewer.organs.contains { $0.millilitres != nil } ? " Volumes are as the server measured them." : ""
                 Text((viewer.hidesOrgansIn3D
-                     ? "Click an organ to move the crosshair to it. Untick an organ or group to hide it on the slices and in the 3D model. Right-click to show only one organ or group."
-                     : "Click an organ to move the crosshair to it. Untick an organ or group to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ.") + volumes)
+                     ? "Click an organ to move the crosshair to it. Untick an organ or group to hide it on the slices and in the 3D model. The sliders make organs see-through in the 3D model; a group's slider sets every organ in it. Right-click to show only one organ or group."
+                     : "Click an organ to move the crosshair to it. Untick an organ or group to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ, and only Model opacity fades it.") + volumes)
                     .font(.caption2)
             }
         }
@@ -378,7 +378,7 @@ private struct OrgansSection: View {
     }
 }
 
-/// A group (or part of one) that folds open: its tick box acts on every organ in it.
+/// A group (or part of one) that folds open: its tick box and slider act on every organ in it.
 private struct OrganGroupView: View {
     @Environment(ViewerController.self) private var viewer
     let group: OrganGroup
@@ -406,7 +406,7 @@ private struct OrganGroupView: View {
 
     private var header: some View {
         let organs = group.allOrgans
-        // A search showing only part of the group: its tick box would act on organs not shown.
+        // A search showing only part of the group: its tick box and slider would act on organs not shown.
         let whole = organs.count == sizes[group.id]
         return HStack(spacing: 8) {
             if whole {
@@ -428,12 +428,62 @@ private struct OrganGroupView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
             Spacer(minLength: 4)
+            if whole && viewer.hidesOrgansIn3D {
+                GroupOpacitySlider(group: group)
+                    .disabled(organs.allSatisfy { viewer.hiddenOrgans.contains($0.id) })
+            }
         }
         .contextMenu {
             Button("Show Only \(group.name)") { viewer.showOnly(organs) }
             Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
                 .disabled(viewer.hiddenOrgans.isEmpty)
+            if viewer.hidesOrgansIn3D {
+                Divider()
+                Button("Make \(group.name) Solid") { viewer.setOpacity(organs, 1) }
+                    .disabled(organs.allSatisfy { viewer.opacity(of: $0) >= 1 })
+            }
         }
+    }
+}
+
+/// A group's slider: moving it sets every organ in the group. "Mixed" while they differ.
+private struct GroupOpacitySlider: View {
+    @Environment(ViewerController.self) private var viewer
+    let group: OrganGroup
+
+    var body: some View {
+        let organs = group.allOrgans
+        let values = organs.map { viewer.opacity(of: $0) }
+        let mixed = Set(values).count > 1
+        let average = values.reduce(0, +) / Double(max(values.count, 1))
+        OrganOpacitySlider(name: group.name, value: Binding(get: { average }, set: { viewer.setOpacity(organs, $0) }),
+                           text: mixed ? "Mixed" : nil)
+    }
+}
+
+/// The small slider on each organ and group row: how solid it is in the 3D model, with its percentage
+/// (or `text` instead, such as "Mixed").
+private struct OrganOpacitySlider: View {
+    let name: String
+    let value: Binding<Double>
+    var text: String? = nil
+
+    var body: some View {
+        let percent = value.wrappedValue.formatted(.percent.precision(.fractionLength(0)))
+        HStack(spacing: 4) {
+            Slider(value: value, in: 0...1) {
+                Text("\(name) opacity")
+            }
+            .labelsHidden()
+            .controlSize(.mini)
+            .frame(width: 56)
+            Text(text ?? percent)
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .trailing)
+        }
+        .help("How solid \(name) is in the 3D model: \(text ?? percent)")
     }
 }
 
@@ -467,11 +517,20 @@ private struct OrganRow: View {
             }
             .buttonStyle(.plain)
             .help("Move the crosshair to \(organ.name)")
+            if viewer.hidesOrgansIn3D {
+                OrganOpacitySlider(name: organ.name, value: Binding(get: { viewer.opacity(of: organ) },
+                                                                    set: { viewer.setOpacity([organ], $0) }))
+                    .disabled(hidden)
+            }
         }
         .contextMenu {
             Button("Show Only \(organ.name)") { viewer.showOnly([organ]) }
             Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
                 .disabled(viewer.hiddenOrgans.isEmpty)
+            if viewer.hidesOrgansIn3D {
+                Button("Make \(organ.name) Solid") { viewer.setOpacity([organ], 1) }
+                    .disabled(viewer.opacity(of: organ) >= 1)
+            }
             Divider()
             Button("Go to \(organ.name)") { viewer.goTo(organ) }
         }
