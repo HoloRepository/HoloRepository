@@ -2,7 +2,7 @@
 
 # HoloRepository for macOS
 
-The macOS app for HoloRepository. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it, and show the results.
+The macOS app for HoloRepository. It opens CT scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a scan to the HoloRepository server, which finds the organs in it, and show the results.
 
 ![The organs the server found in a liver CT: coloured in on the slices, and as a 3D model](docs/screenshots/results.jpg)
 
