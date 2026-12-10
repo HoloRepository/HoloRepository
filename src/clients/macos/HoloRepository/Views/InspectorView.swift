@@ -336,6 +336,7 @@ private struct OrgansSection: View {
     var body: some View {
         let groups = OrganGroup.grouping(viewer.organs)
         let shown = groups.compactMap { $0.filtered(by: searchText) }
+        let shownOrgans = shown.flatMap(\.allOrgans)
         // How many organs each group has in all, to tell when a search shows only part of one.
         let sizes = Dictionary(uniqueKeysWithValues: (groups + groups.flatMap(\.subgroups)).map { ($0.id, $0.allOrgans.count) })
         Section {
@@ -343,26 +344,29 @@ private struct OrgansSection: View {
                 Text(organsPlaceholder)
                     .foregroundStyle(.secondary)
             } else {
-                TextField("Find", text: $filter, prompt: Text("Find an organ"))
+                TextField("Find", text: $filter, prompt: Text("Find an organ or group"))
                     .textFieldStyle(.roundedBorder)
                     .labelsHidden()
                 ForEach(shown) { group in
                     OrganGroupView(group: group, sizes: sizes, expanded: $expanded, searching: !searchText.isEmpty)
                 }
                 if shown.isEmpty {
-                    Text("No organ matches “\(filter)”.").foregroundStyle(.secondary)
+                    Text("Nothing matches “\(filter)”.").foregroundStyle(.secondary)
                 }
             }
         } header: {
             HStack {
                 Text("Organs (\(viewer.organs.count))")
                 Spacer()
-                if !viewer.organs.isEmpty {
-                    Button(viewer.hiddenOrgans.isEmpty ? "Hide All" : "Show All") {
-                        viewer.setAllOrgansHidden(viewer.hiddenOrgans.isEmpty)
+                if !shownOrgans.isEmpty {
+                    // While searching, these act on what the search shows.
+                    let anyHidden = shownOrgans.contains { viewer.hiddenOrgans.contains($0.id) }
+                    Button(anyHidden ? "Show All" : "Hide All") {
+                        viewer.setHidden(shownOrgans, !anyHidden)
                     }
                     .buttonStyle(.link)
                     .font(.caption)
+                    .help(searchText.isEmpty ? "" : "Only the organs the search shows")
                 }
             }
         } footer: {
