@@ -193,6 +193,14 @@ final class ServerJobs {
         remove(job.id)
     }
 
+    /// Puts a job taken off the list back where it was (Undo), and checks on it again if it isn't done.
+    func restore(_ job: ServerJob, at index: Int) {
+        guard !jobs.contains(where: { $0.id == job.id }) else { return }
+        jobs.insert(job, at: min(index, jobs.count))
+        save()
+        pollIfNeeded()
+    }
+
     // MARK: - Renaming and deleting on the server
 
     /// The longest name the server takes.

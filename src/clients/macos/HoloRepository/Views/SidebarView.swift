@@ -26,9 +26,14 @@ struct SidebarView: View {
             } else {
                 list
             }
+            if let removed = model.removedJob {
+                RemovedJobBanner(removed: removed)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             Divider()
             footer
         }
+        .animation(.easeInOut(duration: 0.2), value: model.removedJob?.id)
         .alert("Rename Scan", isPresented: Binding(get: { scanBeingRenamed != nil }, set: { if !$0 { scanBeingRenamed = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") {
@@ -222,5 +227,30 @@ private struct ScanRow: View {
         .padding(.vertical, 2)
         .opacity(isMissing ? 0.7 : 1)
         .help(isMissing ? "The files have been moved, renamed or deleted, or their drive isn't connected." : (scan.imageFiles.first?.deletingLastPathComponent().path ?? ""))
+    }
+}
+
+/// Shown for a few seconds after a job is taken off the list, with Undo to put it back.
+private struct RemovedJobBanner: View {
+    @Environment(AppModel.self) private var model
+    let removed: AppModel.RemovedJob
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "minus.circle")
+                .foregroundStyle(.secondary)
+            Text("Removed “\(removed.job.displayName)”")
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            Button("Undo") { model.undoRemoveJob() }
+                .help("Put the job back in the list")
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.5))
+        .help("Taken off the list. Its results are still on the server.")
     }
 }

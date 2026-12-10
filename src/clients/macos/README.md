@@ -61,7 +61,7 @@ The panel on the right lists the organs found, with the volume the server measur
 Right-click a job in the sidebar for more:
 
 - **Rename…** gives a finished job a name on the server, so it has that name wherever it is shown, also on other computers using the same server.
-- **Remove from List** only takes the job off this Mac's list. Its results stay on the server.
+- **Remove from List** (or the Remove button, or the Delete key) only takes the job off this Mac's list. Its results stay on the server. For a few seconds afterwards, **Undo** at the bottom of the sidebar puts it back.
 - **Delete from Server…** deletes the job, the scan it was sent and all its results from the server. This can't be undone. Your own copy of the scan isn't touched.
 
 ![The server's 3D model with tissue textures](docs/screenshots/results-3d.jpg)
