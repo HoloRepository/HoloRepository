@@ -320,11 +320,10 @@ private struct OpacitySlider: View {
 private struct OrgansSection: View {
     @Environment(ViewerController.self) private var viewer
     @State private var filter = ""
+    /// The groups the user opened. Closed to start with, so the list fits; a search opens what it finds.
+    @State private var expanded: Set<String> = []
 
-    private var shown: [Organ] {
-        let text = filter.trimmingCharacters(in: .whitespaces)
-        return text.isEmpty ? viewer.organs : viewer.organs.filter { $0.name.localizedCaseInsensitiveContains(text) }
-    }
+    private var searchText: String { filter.trimmingCharacters(in: .whitespaces) }
 
     private var organsPlaceholder: String {
         switch viewer.status {
@@ -335,6 +334,10 @@ private struct OrgansSection: View {
     }
 
     var body: some View {
+        let groups = OrganGroup.grouping(viewer.organs)
+        let shown = groups.compactMap { $0.filtered(by: searchText) }
+        // How many organs each group has in all, to tell when a search shows only part of one.
+        let sizes = Dictionary(uniqueKeysWithValues: (groups + groups.flatMap(\.subgroups)).map { ($0.id, $0.allOrgans.count) })
         Section {
             if viewer.organs.isEmpty {
                 Text(organsPlaceholder)
@@ -343,8 +346,8 @@ private struct OrgansSection: View {
                 TextField("Find", text: $filter, prompt: Text("Find an organ"))
                     .textFieldStyle(.roundedBorder)
                     .labelsHidden()
-                ForEach(shown) { organ in
-                    OrganRow(organ: organ)
+                ForEach(shown) { group in
+                    OrganGroupView(group: group, sizes: sizes, expanded: $expanded, searching: !searchText.isEmpty)
                 }
                 if shown.isEmpty {
                     Text("No organ matches “\(filter)”.").foregroundStyle(.secondary)
@@ -366,12 +369,71 @@ private struct OrgansSection: View {
             if !viewer.organs.isEmpty {
                 let volumes = viewer.organs.contains { $0.millilitres != nil } ? " Volumes are as the server measured them." : ""
                 Text((viewer.hidesOrgansIn3D
-                     ? "Click an organ to move the crosshair to it. Untick an organ to hide it on the slices and in the 3D model. Right-click an organ to show only that one."
-                     : "Click an organ to move the crosshair to it. Untick an organ to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ.") + volumes)
+                     ? "Click an organ to move the crosshair to it. Untick an organ or group to hide it on the slices and in the 3D model. Right-click to show only one organ or group."
+                     : "Click an organ to move the crosshair to it. Untick an organ or group to take its colour off the slices. This server doesn't say where each organ is in the 3D model, so the model always shows every organ.") + volumes)
                     .font(.caption2)
             }
         }
         .onChange(of: viewer.loadedResult?.id) { filter = "" } // a new result starts unfiltered
+    }
+}
+
+/// A group (or part of one) that folds open: its tick box acts on every organ in it.
+private struct OrganGroupView: View {
+    @Environment(ViewerController.self) private var viewer
+    let group: OrganGroup
+    /// Each group's size before the search, by id.
+    let sizes: [String: Int]
+    @Binding var expanded: Set<String>
+    let searching: Bool
+
+    var body: some View {
+        DisclosureGroup(isExpanded: Binding(
+            get: { searching || expanded.contains(group.id) },
+            set: { open in
+                if open { expanded.insert(group.id) } else { expanded.remove(group.id) }
+            })) {
+            ForEach(group.subgroups) { part in
+                OrganGroupView(group: part, sizes: sizes, expanded: $expanded, searching: searching)
+            }
+            ForEach(group.organs) { organ in
+                OrganRow(organ: organ)
+            }
+        } label: {
+            header
+        }
+    }
+
+    private var header: some View {
+        let organs = group.allOrgans
+        // A search showing only part of the group: its tick box would act on organs not shown.
+        let whole = organs.count == sizes[group.id]
+        return HStack(spacing: 8) {
+            if whole {
+                Toggle(sources: organs.map { organ in
+                    Binding(get: { !viewer.hiddenOrgans.contains(organ.id) }, set: { viewer.setHidden(organ, !$0) })
+                }, isOn: \.self) {
+                    Text(group.name)
+                }
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .help("Show or hide every organ in \(group.name)")
+            }
+            Text(group.name)
+                .fontWeight(.medium)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Text("\(organs.count)")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+        }
+        .contextMenu {
+            Button("Show Only \(group.name)") { viewer.showOnly(organs) }
+            Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
+                .disabled(viewer.hiddenOrgans.isEmpty)
+        }
     }
 }
 
@@ -407,7 +469,7 @@ private struct OrganRow: View {
             .help("Move the crosshair to \(organ.name)")
         }
         .contextMenu {
-            Button("Show Only \(organ.name)") { viewer.showOnly(organ) }
+            Button("Show Only \(organ.name)") { viewer.showOnly([organ]) }
             Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
                 .disabled(viewer.hiddenOrgans.isEmpty)
             Divider()

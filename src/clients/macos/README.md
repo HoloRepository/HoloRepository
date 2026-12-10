@@ -15,7 +15,7 @@ The macOS app for HoloRepository. It opens CT and MR scans (DICOM or NIfTI) and 
 - Show the 3D view as Standard, Bone or Skin.
 - Keep a list of recent scans for quick access. The app remembers where each scan is and never copies it.
 - Send a CT scan to the HoloRepository server for segmentation, and follow its progress.
-- See the organs the server found: as a 3D model with tissue textures, and coloured in on the slices in the same colours. Find an organ, jump to it, hide it on the slices and in 3D, or show it on its own.
+- See the organs the server found: as a 3D model with tissue textures, and coloured in on the slices in the same colours. The organs are listed in groups (organs, vessels, bones and so on, with the vertebrae, ribs and lung lobes in their own groups). Find an organ, jump to it, hide it on the slices and in 3D, or show it on its own, one organ or a whole group at a time.
 - Rename a finished job, or delete it from the server.
 
 ![The app showing a liver CT](docs/screenshots/viewer.jpg)
@@ -56,7 +56,7 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
 4. The job appears under **Server jobs** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
 5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Click an organ on a slice to see its name in the status bar.
 
-The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. Under **View**, **Model opacity** sets how see-through the 3D model is, and **Slice colours** how strongly the organs are coloured in on the slices.
+The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). They are in the same groups as on the server's own viewer: Internal Organs, Blood Vessels, Bones, Muscles, Nervous System and Other Structures, with Vertebrae (top to bottom), Ribs and Lung Lobes as groups inside them. Click an organ to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. A group's tick box hides or shows everything in it, and shows a dash when only some of it is shown. Right-click an organ or group and choose **Show Only** to see just that. Under **View**, **Model opacity** sets how see-through the 3D model is, and **Slice colours** how strongly the organs are coloured in on the slices.
 
 Right-click a job in the sidebar for more:
 

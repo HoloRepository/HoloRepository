@@ -616,6 +616,7 @@ function findOrgans(vol, style) {
       name: labelName(id),
       parent: Number.isInteger(entry?.parent) ? entry.parent : null,
       rgb: labelColour(id, style),
+      tissue: tissueOf(entry?.name ?? ''), // which group the app lists it in
       // Only the server's own measurement, from the result's label table; none for older servers.
       millilitres: Number.isFinite(state.result?.labels?.[id]?.ml) ? state.result.labels[id].ml : null,
       mm: toMM(centre.get(id)),
@@ -834,7 +835,7 @@ async function runResultLoad(job, files, style, options) {
       looksLikeCT: state.looksLikeCT,
       valueRange: [vol.global_min, vol.global_max],
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
-      organs: state.result.organs.map(({ id, name, parent, millilitres }) => ({ id, name, parent, millilitres })),
+      organs: state.result.organs.map(({ id, name, parent, millilitres, tissue }) => ({ id, name, parent, millilitres, tissue })),
       hidesIn3D: state.result.parts !== null,
     })
     reportWindow()
