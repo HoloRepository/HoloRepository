@@ -7,13 +7,13 @@ import SwiftUI
 /// - `ServerJobs`: scans sent to the HoloRepository server for segmentation.
 /// - `AppModel`: ties them together (opening files, Recent scans, sending scans).
 @main
-struct HoloRepository2027App: App {
+struct HoloRepositoryApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
         // One window only: there is a single viewer (one WKWebView), and a view can only be
         // shown in one place. With several windows or tabs, the others would go blank.
-        Window("HoloRepository2027", id: MainWindow.id) {
+        Window("HoloRepository", id: MainWindow.id) {
             ContentView()
                 .environment(model)
                 .environment(model.recents)
@@ -65,6 +65,9 @@ private struct AppCommands: Commands {
             Divider()
             Button("Reset View") { model.viewer.resetView() }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button("Delete All Measurements") { model.viewer.deleteAllMeasurements() }
+                .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                .disabled(model.viewer.measurements.isEmpty)
             Divider()
         }
     }

@@ -57,7 +57,7 @@ private struct ViewerPane: View {
             Divider()
             StatusBar()
         }
-        .navigationTitle(viewer.loadedScan?.name ?? viewer.loadedResult?.displayName ?? "HoloRepository2027")
+        .navigationTitle(viewer.loadedScan?.name ?? viewer.loadedResult?.displayName ?? "HoloRepository")
         .navigationSubtitle(subtitle)
     }
 
@@ -160,11 +160,21 @@ private struct StatusBar: View {
     var body: some View {
         HStack(spacing: 16) {
             if let c = viewer.windowCenter, let w = viewer.windowWidth {
-                Label("Level \(Int(c.rounded()))  Width \(Int(w.rounded()))", systemImage: "circle.lefthalf.filled")
+                Label("Level \(viewer.windowNumber(c))  Width \(viewer.windowNumber(w))", systemImage: "circle.lefthalf.filled")
                     .help("Current brightness (level) and contrast (width)")
+            }
+            if !viewer.sliceText.isEmpty {
+                Text(viewer.sliceText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .help("The slice the crosshair is on, and how many slices there are. Scroll over a view to move through them (with the Pan tool, scrolling zooms instead).")
             }
             if !viewer.volumeInfo.isEmpty {
                 Text(viewer.volumeInfo)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(-1) // the first to give way when the window is narrow
             }
             Spacer()
             Text(viewer.locationText).monospacedDigit().lineLimit(1).truncationMode(.head)

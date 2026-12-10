@@ -2,7 +2,7 @@
 
 # HoloRepository for macOS
 
-The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it, and show the results.
+The macOS app for HoloRepository. It opens CT and MR scans (DICOM or NIfTI) and shows them as 2D slices and a 3D view. It can also send a CT scan to the HoloRepository server, which finds the organs in it, and show the results.
 
 ![The organs the server found in a liver CT: coloured in on the slices, and as a 3D model](docs/screenshots/results.jpg)
 
@@ -10,8 +10,8 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 
 - Open DICOM files, NIfTI files (`.nii`, `.nii.gz`) or a whole folder.
 - View the scan as axial, coronal and sagittal slices, or in 3D.
-- Adjust brightness and contrast, with presets for CT.
-- Pan, zoom and measure distances.
+- Adjust brightness and contrast, with sliders, by dragging, or with presets for CT.
+- Pan, zoom and measure distances. Delete a measurement, or all of them.
 - Show the 3D view as Standard, Bone or Skin.
 - Keep a list of recent scans for quick access. The app remembers where each scan is and never copies it.
 - Send a CT scan to the HoloRepository server for segmentation, and follow its progress.
@@ -26,15 +26,18 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 
 ## Run it
 
-1. Open `HoloRepository2027.xcodeproj` in Xcode (version 26 or later, on macOS 15 or later).
+1. Open `HoloRepository.xcodeproj` in Xcode (version 26 or later, on macOS 15 or later).
 2. Press **⌘R**.
 
 ## How to use it
 
 - **Open a scan:** click **Open…** or drag files onto the window. If a folder has several scans, pick one from the list.
-- **Change the layout:** use the buttons above the scan (Axial, Coronal, Sagittal, All views, 3D).
+- **Change the layout:** use the buttons above the scan (Axial, Coronal, Sagittal, 3D, All views), or ⌘1 to ⌘5.
 - **Choose what the mouse does:** Point, Contrast, Pan or Measure. Right-drag always changes contrast.
+- **Change brightness and contrast:** use the **Brightness** and **Contrast** sliders in the right-hand panel, drag on the scan with the Contrast tool (or with the right button), or pick a CT preset from **Window**. The sliders follow however you change it.
+- **Measure:** pick **Measure** and drag across a slice. Each line is listed under **Measurements** in the right-hand panel: click one to go to its slice, click ⓧ to delete it, or click **Delete All** (⇧⌘⌫). Opening another scan clears them.
 - **Zoom:** pinch on the trackpad, or scroll with the Pan tool. **Reset** goes back to the normal view.
+- **See where you are:** the status bar shows which slice you are on, such as "Slice 120 of 240" (in All views, one for each view).
 - **Use the right-hand panel:** it shows scan details and the 3D options.
 - **Find a scan again quickly:** click **Add to Recent**. It stays in **Recent scans** after you quit. **Remove** only takes it off the list; the scan's files are not touched. If the files are moved or deleted, the scan shows "File not found".
 
@@ -45,7 +48,7 @@ The macOS app for HoloRepository2027. It opens CT and MR scans (DICOM or NIfTI) 
 The organs are found by the team's HoloRepository server (`src/server` in this repository), not by the app.
 
 1. Start the server (see its README), on this Mac or another computer on the network.
-2. In the app, open **HoloRepository2027 ▸ Settings…** and set the server's address. On this Mac it is `http://127.0.0.1:8000` (**Use This Mac**). Click **Test Connection**.
+2. In the app, open **HoloRepository ▸ Settings…** and set the server's address. On this Mac it is `http://127.0.0.1:8000` (**Use This Mac**). Click **Test Connection**.
 3. Select a CT scan and click **Segment** (or **File ▸ Segment on Server…**, ⇧⌘U). Optionally tick **Kidney cysts** or **Liver vessels**, then **Send to Server**.
 
    ![Sending a scan to the server](docs/screenshots/segment-sheet.jpg)
@@ -53,7 +56,7 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
 4. The job appears under **Server jobs** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
 5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Click an organ on a slice to see its name in the status bar.
 
-The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. You can also change how see-through the model and the organ colours are.
+The panel on the right lists the organs found, with the volume the server measured for each (older versions of the server don't send volumes). Click one to move the crosshair to it, or untick it to hide it on the slices and in the 3D model. Right-click an organ and choose **Show Only** to see it on its own. Under **View**, **Model opacity** sets how see-through the 3D model is, and **Slice colours** how strongly the organs are coloured in on the slices.
 
 Right-click a job in the sidebar for more:
 
@@ -85,7 +88,7 @@ The app uses the server's API (`src/server/API contract.md`):
 ## Folder layout
 
 ```
-HoloRepository2027/       The app (Swift)
+HoloRepository/           The app (Swift)
   App/                    App entry point and menus
   Model/                  Opening scans, Recent scans
   Server/                 Server API client, uploads, server jobs

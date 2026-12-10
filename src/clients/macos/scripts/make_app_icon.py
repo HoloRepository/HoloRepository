@@ -3,7 +3,7 @@
 
 Makes the rounded-square shape Apple uses for Mac icons (824×824 body on a
 1024×1024 canvas with a transparent margin) and writes every size Xcode needs
-into HoloRepository2027/Assets.xcassets/AppIcon.appiconset.
+into HoloRepository/Assets.xcassets/AppIcon.appiconset.
 
 Usage:  python3 scripts/make_app_icon.py     (needs Pillow: pip install pillow)
 For the sharpest result, use a source image of at least 1024×1024.
@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "docs" / "branding" / "app-icon-source.png"
-ICONSET = ROOT / "HoloRepository2027" / "Assets.xcassets" / "AppIcon.appiconset"
+ICONSET = ROOT / "HoloRepository" / "Assets.xcassets" / "AppIcon.appiconset"
 
 CANVAS, BODY, RADIUS = 1024, 824, 185  # Apple's macOS icon grid
 

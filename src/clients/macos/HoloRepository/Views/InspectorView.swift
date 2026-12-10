@@ -13,6 +13,8 @@ struct InspectorView: View {
             Form {
                 ResultSection(job: job)
                 ResultViewSection(job: job)
+                BrightnessContrastSection()
+                MeasurementsSection()
                 OrgansSection()
             }
             .formStyle(.grouped)
@@ -20,6 +22,8 @@ struct InspectorView: View {
         } else {
             Form {
                 ScanSection()
+                BrightnessContrastSection()
+                MeasurementsSection()
                 ThreeDSection()
             }
             .formStyle(.grouped)
@@ -61,6 +65,143 @@ private struct ScanSection: View {
         guard let entry = getpwuid(getuid()) else { return url.path }
         let home = String(cString: entry.pointee.pw_dir)
         return url.path.hasPrefix(home + "/") ? "~" + url.path.dropFirst(home.count) : url.path
+    }
+}
+
+// MARK: - Brightness and contrast
+
+/// Two sliders for the slices' window: brightness (level) and contrast (width). They follow the
+/// window however it is changed (dragging on the scan, a preset, Reset), and change it in turn.
+private struct BrightnessContrastSection: View {
+    @Environment(ViewerController.self) private var viewer
+
+    var body: some View {
+        if let range = viewer.valueRange, let level = viewer.windowCenter, let width = viewer.windowWidth {
+            let span = range.upperBound - range.lowerBound
+            // The narrowest window the slider reaches: 1 HU on a CT, and as fine on files that store small
+            // values (some go from 0 to 1).
+            let narrowest = span / 4000
+            Section {
+                // Right is brighter: a lower level shows more of the scan as white.
+                WindowSlider(title: "Brightness", detail: "Level \(viewer.windowNumber(level))",
+                             value: Binding(get: { -level }, set: { viewer.applyWindow(center: -$0, width: width) }),
+                             range: -range.upperBound ... -range.lowerBound,
+                             lowSymbol: "sun.min", highSymbol: "sun.max")
+                    .help("Brightness of the slices (the window level). Right is brighter.")
+                // Right is more contrast: a narrower window. On a log scale, so narrow windows
+                // (Brain is 80 wide, a whole CT is thousands) are as easy to set as wide ones.
+                WindowSlider(title: "Contrast", detail: "Width \(viewer.windowNumber(width))",
+                             value: Binding(get: { -log(max(width, narrowest)) }, set: { viewer.applyWindow(center: level, width: exp(-$0)) }),
+                             range: -log(span) ... -log(narrowest),
+                             lowSymbol: "circle.lefthalf.filled", highSymbol: "circle.lefthalf.striped.horizontal")
+                    .help("Contrast of the slices (the window width). Right is more contrast.")
+            } header: {
+                Text("Slices")
+            } footer: {
+                Text("Dragging on the scan with the Contrast tool, or with the right button, moves these too.")
+                    .font(.caption2)
+            }
+        }
+    }
+}
+
+private struct WindowSlider: View {
+    let title: String
+    let detail: String
+    let value: Binding<Double>
+    let range: ClosedRange<Double>
+    let lowSymbol: String
+    let highSymbol: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(detail).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range) {
+                Text(title)
+            } minimumValueLabel: {
+                Image(systemName: lowSymbol)
+            } maximumValueLabel: {
+                Image(systemName: highSymbol)
+            }
+            .labelsHidden()
+        }
+    }
+}
+
+// MARK: - Measurements
+
+/// The lines drawn with the Measure tool. Each can be deleted, or all of them at once.
+private struct MeasurementsSection: View {
+    @Environment(ViewerController.self) private var viewer
+
+    var body: some View {
+        if !viewer.measurements.isEmpty || viewer.tool == .measurement {
+            Section {
+                if viewer.measurements.isEmpty {
+                    Text("Drag across a slice to measure a distance.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(viewer.measurements) { measurement in
+                    MeasurementRow(measurement: measurement)
+                }
+            } header: {
+                HStack {
+                    Text("Measurements (\(viewer.measurements.count))")
+                    Spacer()
+                    if !viewer.measurements.isEmpty {
+                        Button("Delete All") { viewer.deleteAllMeasurements() }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                            .help("Delete every measurement line (⇧⌘⌫)")
+                    }
+                }
+            } footer: {
+                if !viewer.measurements.isEmpty {
+                    Text("Click a measurement to go to its slice.").font(.caption2)
+                }
+            }
+        }
+    }
+}
+
+private struct MeasurementRow: View {
+    @Environment(ViewerController.self) private var viewer
+    let measurement: Measurement
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                viewer.goTo(measurement)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "ruler").foregroundStyle(.secondary)
+                    Text(measurement.title).monospacedDigit()
+                    Spacer(minLength: 4)
+                    Text(measurement.view).font(.caption).foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Go to the slice this measurement is on")
+            Button {
+                viewer.deleteMeasurement(measurement)
+            } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Delete this measurement")
+            .accessibilityLabel("Delete \(measurement.title) measurement")
+        }
+        .contextMenu {
+            Button("Go to Slice") { viewer.goTo(measurement) }
+            Divider()
+            Button("Delete Measurement") { viewer.deleteMeasurement(measurement) }
+            Button("Delete All Measurements") { viewer.deleteAllMeasurements() }
+        }
     }
 }
 
@@ -144,7 +285,7 @@ private struct ResultViewSection: View {
                     .help("How see-through the 3D model is")
             }
             if job.labelsFile != nil {
-                OpacitySlider(title: "Organ colours", value: Binding(get: { viewer.labelOpacity }, set: { viewer.setLabelOpacity($0) }))
+                OpacitySlider(title: "Slice colours", value: Binding(get: { viewer.labelOpacity }, set: { viewer.setLabelOpacity($0) }))
                     .help("How strongly the organs are coloured in on the slices")
             }
         } header: {

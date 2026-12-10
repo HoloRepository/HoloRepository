@@ -24,6 +24,7 @@ final class RecentScans {
     @ObservationIgnored private var accessed: [Scan.ID: [URL]] = [:]
 
     init(storeURL: URL? = nil) {
+        // Still "HoloRepository2027": the folder from before the app was renamed, so saved lists carry over.
         let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         self.storeURL = storeURL ?? folder.appending(path: "recent-scans.json")
