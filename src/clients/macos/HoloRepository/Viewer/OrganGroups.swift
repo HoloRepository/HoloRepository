@@ -15,6 +15,12 @@ struct OrganGroup: Identifiable, Hashable {
     /// Every organ in the group and its parts.
     var allOrgans: [Organ] { subgroups.flatMap(\.allOrgans) + organs }
 
+    /// The ids of the groups an organ is in, outermost first ("Bones", "Bones/Ribs"), to open them all.
+    static func path(to organID: Int, in groups: [OrganGroup]) -> [String] {
+        guard let group = groups.first(where: { $0.allOrgans.contains { $0.id == organID } }) else { return [] }
+        return [group.id] + path(to: organID, in: group.subgroups)
+    }
+
     /// Lists the organs in groups: by tissue, then the parts of a group (vertebrae, ribs, lung lobes).
     /// Empty groups are left out.
     static func grouping(_ organs: [Organ]) -> [OrganGroup] {

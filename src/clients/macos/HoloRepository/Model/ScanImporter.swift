@@ -11,7 +11,7 @@ nonisolated struct ImportResult: Sendable {
 ///
 /// - `.nii` / `.nii.gz` files become one scan each.
 /// - DICOM files are grouped into series by their SeriesInstanceUID.
-/// - DICOM-SEG (segmentation) series are skipped with a warning: the viewer shows images only.
+/// - DICOM-SEG (segmentation) series are skipped without a word: they come with many datasets, and the app opens CT images only.
 /// - DICOM files without images (DICOMDIR indexes, reports, saved display settings) are skipped.
 nonisolated enum ScanImporter {
     static func importItems(at urls: [URL]) -> ImportResult {
@@ -42,20 +42,16 @@ nonisolated enum ScanImporter {
         var result = ImportResult()
         result.scans += niftiFiles.sorted { $0.path < $1.path }.map { file in
             Scan(name: file.scanBaseName, format: .nifti, modality: "", summary: "NIfTI volume", imageFiles: [file])
+            // No fingerprint here: it reads the file, and a picked folder may hold many. It is worked out for
+            // the scan that is opened (`AppModel`), or in the background for scans only added to the list.
         }
-        let (dicomScans, segmentations, nonImage) = groupDicom(dicomFiles)
+        let (dicomScans, _, nonImage) = groupDicom(dicomFiles)
         result.scans += dicomScans
 
         if result.scans.isEmpty && nonImage > 0 {
             result.warnings.append(nonImage == 1
                 ? "1 DICOM item has no images (for example a report) and wasn't opened."
                 : "\(nonImage) DICOM items have no images (for example reports) and weren't opened.")
-        }
-
-        if segmentations > 0 {
-            result.warnings.append(segmentations == 1
-                ? "1 segmentation wasn't opened because the app doesn't support segmentations yet."
-                : "\(segmentations) segmentations weren't opened because the app doesn't support segmentations yet.")
         }
 
         if emptyFiles > 0 {
@@ -139,7 +135,8 @@ nonisolated enum ScanImporter {
             }
             if let date = formattedDate(header.studyDate) { parts.append(date) }
             return Scan(name: name, format: .dicom, modality: modality, summary: parts.joined(separator: " · "),
-                        imageFiles: series.files)
+                        imageFiles: series.files,
+                        contentID: ScanContent.id(dicomSeries: header.seriesInstanceUID, fileCount: series.files.count))
         }
 
         // By name; scans with the same name by where they are, so the order is the same every time.

@@ -10,15 +10,17 @@ struct InspectorView: View {
             ContentUnavailableView("No scan open", systemImage: "sidebar.right",
                                    description: Text("Scan details and 3D options appear here once a scan is open."))
         } else if let job = viewer.loadedResult {
-            Form {
-                ResultSection(job: job)
-                ResultViewSection(job: job)
-                BrightnessContrastSection()
-                MeasurementsSection()
-                OrgansSection()
+            ScrollViewReader { scroller in
+                Form {
+                    ResultSection(job: job)
+                    ResultViewSection(job: job)
+                    BrightnessContrastSection()
+                    MeasurementsSection()
+                    OrgansSection(scroller: scroller)
+                }
+                .formStyle(.grouped)
+                .disabled(viewer.status != .ready)
             }
-            .formStyle(.grouped)
-            .disabled(viewer.status != .ready)
         } else {
             Form {
                 ScanSection()
@@ -45,7 +47,6 @@ private struct ScanSection: View {
                 }
                 LabeledContent("Format", value: scan.format.title)
                 if !scan.modality.isEmpty { LabeledContent("Modality", value: scan.modality) }
-                LabeledContent("Recent scans", value: scan.isRecent ? "Yes" : "No (opened this session)")
                 if let folder = scan.imageFiles.first?.deletingLastPathComponent() {
                     LabeledContent("Location") {
                         Text(Self.abbreviated(folder)).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
@@ -239,10 +240,35 @@ private struct ThreeDSection: View {
 
             Toggle("Cut away the front half", isOn: Binding(get: { viewer.cutaway }, set: { viewer.setCutaway($0) }))
                 .help("Slices the 3D view open so you can see inside")
+
+            CameraButtons()
         } header: {
             Text("3D view")
         } footer: {
             Text("Drag the 3D view to rotate it. Scroll to zoom.").font(.caption2)
+        }
+    }
+}
+
+/// Buttons that turn the 3D view to look from one side of the patient.
+private struct CameraButtons: View {
+    @Environment(ViewerController.self) private var viewer
+
+    var body: some View {
+        LabeledContent("Look from") {
+            Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+                ForEach([CameraView.allCases.prefix(3), CameraView.allCases.suffix(3)], id: \.first) { row in
+                    GridRow {
+                        ForEach(row) { side in
+                            Button(side.title) { viewer.lookFrom(side) }
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                                .help(side.help + " (⌃⌘\(side.shortcut.character))") // plain text, not a translation key
+                        }
+                    }
+                }
+            }
+            .fixedSize()
         }
     }
 }
@@ -285,15 +311,25 @@ private struct ResultViewSection: View {
                     .help("How see-through the 3D model is")
             }
             if job.labelsFile != nil {
+                Button {
+                    viewer.toggleColours()
+                } label: {
+                    Label(viewer.showsColours ? "Show Without Colours" : "Show Colours",
+                          systemImage: viewer.showsColours ? "circle.slash" : "paintpalette")
+                        .frame(maxWidth: .infinity)
+                }
+                .help(viewer.showsColours ? "Show the slices as the plain scan, without the organs coloured in (⌥⌘C)"
+                                          : "Colour the organs in on the slices again (⌥⌘C)")
                 OpacitySlider(title: "Slice colours", value: Binding(get: { viewer.labelOpacity }, set: { viewer.setLabelOpacity($0) }))
                     .help("How strongly the organs are coloured in on the slices")
             }
+            CameraButtons()
         } header: {
             Text("View")
         } footer: {
             Text(viewer.shownMeshStyle == nil
                  ? "The server made no 3D model for this scan."
-                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model.")
+                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model. Point at an organ to see its name; click one in the 3D model to find it in the list.")
                 .font(.caption2)
         }
     }
@@ -319,6 +355,8 @@ private struct OpacitySlider: View {
 
 private struct OrgansSection: View {
     @Environment(ViewerController.self) private var viewer
+    /// Scrolls the panel to an organ clicked in the 3D model.
+    let scroller: ScrollViewProxy
     @State private var filter = ""
     /// The groups the user opened. Closed to start with, so the list fits; a search opens what it finds.
     @State private var expanded: Set<String> = []
@@ -379,6 +417,20 @@ private struct OrgansSection: View {
             }
         }
         .onChange(of: viewer.loadedResult?.id) { filter = "" } // a new result starts unfiltered
+        .onChange(of: viewer.organClicks) { reveal(viewer.selectedOrganID) }
+    }
+
+    /// Shows the organ clicked in the 3D model: opens its groups, ends a search that hides it, and scrolls to it.
+    private func reveal(_ id: Int?) {
+        guard let id else { return }
+        let groups = OrganGroup.grouping(viewer.organs)
+        expanded.formUnion(OrganGroup.path(to: id, in: groups))
+        let shown = groups.compactMap { $0.filtered(by: searchText) }.flatMap(\.allOrgans)
+        if !shown.contains(where: { $0.id == id }) { filter = "" }
+        // Once the opened groups are laid out.
+        DispatchQueue.main.async {
+            withAnimation { scroller.scrollTo(OrganRow.rowID(id), anchor: .center) }
+        }
     }
 }
 
@@ -495,6 +547,9 @@ private struct OrganRow: View {
     @Environment(ViewerController.self) private var viewer
     let organ: Organ
 
+    /// The row's id for scrolling to it.
+    static func rowID(_ organID: Int) -> String { "organ-\(organID)" }
+
     var body: some View {
         let hidden = viewer.hiddenOrgans.contains(organ.id)
         HStack(spacing: 8) {
@@ -538,6 +593,16 @@ private struct OrganRow: View {
             Divider()
             Button("Go to \(organ.name)") { viewer.goTo(organ) }
         }
+        // The organ picked in the list or clicked in the 3D model. (Rows inside a group ignore listRowBackground.)
+        .background {
+            if viewer.selectedOrganID == organ.id {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.accentColor.opacity(0.25))
+                    .padding(.horizontal, -6)
+                    .padding(.vertical, -3)
+            }
+        }
+        .id(Self.rowID(organ.id))
     }
 
     /// The server's measurement: "1,520 mL", "4.2 mL", "< 0.1 mL"

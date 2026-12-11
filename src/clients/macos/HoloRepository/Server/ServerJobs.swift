@@ -22,6 +22,9 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
     /// The name the job was given on the server (`PATCH /records/{id}`), if it was renamed there.
     var name: String?
     let scanID: Scan.ID
+    /// The scan's content id (see `ScanContent`), so the job is still found for the scan after its files
+    /// were moved, or it was removed from the list and opened again (it then has a new `scanID`).
+    var scanContentID: String?
     let addons: [ServerClient.Addon]
     let sentAt: Date
     var state: State
@@ -46,6 +49,20 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
 }
 
 extension ServerJob {
+    /// Whether this job was sent for this scan. By what the files hold when both fingerprints are known
+    /// (so a scan moved or opened again still finds it, and other files saved where it was don't); else by
+    /// the scan's id in the list.
+    func isFor(_ scan: Scan) -> Bool {
+        if let mine = scanContentID, let theirs = scan.contentID, ScanContent.comparable(mine, theirs) { return mine == theirs }
+        return scanID == scan.id
+    }
+
+    /// While uploading: the whole scan has reached the server, which is reading it before it answers. The
+    /// upload can't be stopped then: the server would make the job anyway, without the app knowing.
+    var isFullySent: Bool {
+        if case .uploading(let progress) = state { progress >= 1 } else { false }
+    }
+
     /// What the job is called in the app: its name on the server, or else the scan's name.
     var displayName: String { name ?? scanName }
 
@@ -108,8 +125,16 @@ final class ServerJobs {
     @ObservationIgnored private var poller: Task<Void, Never>?
     /// Jobs whose status is being checked right now (a check is never started twice).
     @ObservationIgnored private var checking: Set<UUID> = []
-    /// When each finished job without its list of files was last asked about.
-    @ObservationIgnored private var lastResultsCheck: [UUID: ContinuousClock.Instant] = [:]
+    /// When each job may be asked about next. Jobs whose server doesn't answer are asked less and less often.
+    @ObservationIgnored private var nextCheck: [UUID: ContinuousClock.Instant] = [:]
+    /// How many times in a row each job's server didn't answer.
+    @ObservationIgnored private var failedChecks: [UUID: Int] = [:]
+    /// Each server's list of finished jobs, as last fetched (or being fetched), so checks close together
+    /// share one request: the list holds every job on the server.
+    @ObservationIgnored private var recordsCache: [URL: (time: ContinuousClock.Instant, list: Task<[ServerClient.Record], Error>)] = [:]
+
+    /// The app's list, for asking before quitting while scans are being sent.
+    @MainActor static weak var current: ServerJobs?
 
     /// The server's only model so far.
     static let model = "nv-segment-ct"
@@ -118,6 +143,8 @@ final class ServerJobs {
     static let pollInterval: Duration = .seconds(2)
     /// How often a finished job's list of files is asked for again, when it couldn't be fetched.
     static let resultsRetryInterval: Duration = .seconds(15)
+    /// The longest wait between checks on a job whose server doesn't answer.
+    static let longestRetryInterval: Duration = .seconds(60)
 
     init(storeURL: URL? = nil) {
         // Still "HoloRepository2027": the folder from before the app was renamed, so saved lists carry over.
@@ -126,39 +153,36 @@ final class ServerJobs {
         self.storeURL = storeURL ?? folder.appending(path: "server-jobs.json")
         UploadPackage.removeLeftovers()
         load()
+        Self.current = self
         pollIfNeeded()
         refreshNames()
     }
 
     var hasActiveJobs: Bool { jobs.contains(where: \.isActive) }
 
+    /// Scans being sent right now (quitting would stop them, and may leave a job on the server the app never hears of).
+    var uploadsInProgress: Int { jobs.filter { if case .uploading = $0.state { true } else { false } }.count }
+
     // MARK: - Sending a scan
 
     /// Sends a scan to the server and starts a job. The scan's files must stay readable until the
-    /// upload ends (they are, while the scan is open or in Recent scans).
+    /// upload ends (they are, while the scan is open or listed).
     func send(_ scan: Scan, to client: ServerClient, addons: [ServerClient.Addon]) {
         let job = ServerJob(id: UUID(), server: client.baseURL, scanName: scan.name, scanID: scan.id,
-                            addons: addons, sentAt: .now, state: .uploading(progress: 0))
+                            scanContentID: scan.contentID, addons: addons, sentAt: .now, state: .uploading(progress: 0))
         jobs.insert(job, at: 0)
         let id = job.id
         let format = scan.format
         let files = scan.imageFiles
         let model = Self.model
         uploads[id] = Task {
-            var package: UploadPackage?
             do {
-                // Packaging runs off the main thread; stopping the upload stops it too.
-                let packaging = Task.detached(priority: .userInitiated) {
+                // Only the files' sizes are read here; the body is streamed from the files as it is sent.
+                let package = try await Task.detached(priority: .userInitiated) {
                     try UploadPackage.make(format: format, files: files, model: model, addons: addons)
-                }
-                let made = try await withTaskCancellationHandler {
-                    try await packaging.value
-                } onCancel: {
-                    packaging.cancel()
-                }
-                package = made
+                }.value
                 try Task.checkCancellation()
-                let serverID = try await client.startJob(made) { fraction in
+                let serverID = try await client.startJob(package) { fraction in
                     Task { @MainActor in self.updateUploadProgress(id, fraction) }
                 }
                 update(id) {
@@ -168,37 +192,64 @@ final class ServerJobs {
                 save()
                 pollIfNeeded()
             } catch {
+                let fullySent = jobs.first { $0.id == id }?.isFullySent ?? false
                 // A stopped upload reaches here as a URL error, not a CancellationError.
-                if Task.isCancelled || error is CancellationError {
+                if (Task.isCancelled || error is CancellationError) && !fullySent {
                     remove(id)
                 } else {
-                    update(id) { $0.state = .failed((error as? ServerError)?.message ?? error.localizedDescription) }
+                    var reason = (error as? ServerError)?.message ?? error.localizedDescription
+                    if fullySent {
+                        // The server had the whole scan: it may have made the job before the reply was lost.
+                        reason = "The scan was sent, but the server's reply didn't arrive (\(reason)) The server may still be segmenting it, so check its job list before sending it again."
+                    }
+                    update(id) { $0.state = .failed(reason) }
                     save()
                 }
             }
-            package?.delete()
             uploads[id] = nil
         }
     }
 
-    /// Stops an upload that hasn't finished. A job the server has accepted can't be cancelled
-    /// (the server has no way to), only removed from this list.
-    func cancelUpload(_ job: ServerJob) {
+    /// Stops an upload that hasn't finished. Returns false once the whole scan has been sent: the server
+    /// is then making the job, and stopping would only leave it there without the app knowing. A job the
+    /// server has accepted can't be stopped (the server has no way to), only deleted once it's done.
+    @discardableResult
+    func cancelUpload(_ job: ServerJob) -> Bool {
+        guard let current = jobs.first(where: { $0.id == job.id }), !current.isFullySent else { return false }
         uploads[job.id]?.cancel()
+        return true
     }
 
-    /// Takes a job off the list. Its results stay on the server.
+    /// Gives jobs sent before scans had a content id the id of their scan, while the app still lists it.
+    func fillContentIDs(from scans: [Scan]) {
+        var changed = false
+        for index in jobs.indices where jobs[index].scanContentID == nil {
+            guard let content = scans.first(where: { $0.id == jobs[index].scanID })?.contentID else { continue }
+            jobs[index].scanContentID = content
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    /// Takes a job off the list without asking the server: for one the server never got, no longer has, or
+    /// can't be reached to delete (it keeps it, and keeps working on it if it was).
     func remove(_ job: ServerJob) {
-        cancelUpload(job)
+        uploads[job.id]?.cancel()
         remove(job.id)
     }
 
-    /// Puts a job taken off the list back where it was (Undo), and checks on it again if it isn't done.
-    func restore(_ job: ServerJob, at index: Int) {
-        guard !jobs.contains(where: { $0.id == job.id }) else { return }
-        jobs.insert(job, at: min(index, jobs.count))
+    /// Whether the server still has a finished job, asked again now (it may have been deleted from
+    /// another computer). Nil when the server can't be reached. Picks up its latest name and files.
+    func stillOnServer(_ job: ServerJob) async -> Bool? {
+        guard let serverID = job.serverID,
+              let records = try? await records(on: job.server, maxAge: .zero) else { return nil } // must be current
+        guard let record = records.first(where: { $0.id == serverID }) else { return false }
+        update(job.id) {
+            $0.resultFiles = record.files
+            $0.name = record.name
+        }
         save()
-        pollIfNeeded()
+        return true
     }
 
     // MARK: - Renaming and deleting on the server
@@ -241,7 +292,7 @@ final class ServerJobs {
         let servers = Set(jobs.filter { $0.state == .done && $0.serverID != nil }.map(\.server))
         for server in servers {
             Task {
-                guard let records = try? await ServerClient(baseURL: server).records() else { return }
+                guard let records = try? await records(on: server, maxAge: .seconds(5)) else { return }
                 let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 var changed = false
                 for job in jobs where job.server == server && job.state == .done {
@@ -274,10 +325,8 @@ final class ServerJobs {
                 if waiting.isEmpty { break }
                 let now = ContinuousClock.now
                 for job in waiting where !checking.contains(job.id) {
-                    if job.needsResults {
-                        if let last = lastResultsCheck[job.id], now - last < Self.resultsRetryInterval { continue }
-                        lastResultsCheck[job.id] = now
-                    }
+                    if let next = nextCheck[job.id], now < next { continue }
+                    if job.needsResults { nextCheck[job.id] = now + Self.resultsRetryInterval }
                     checking.insert(job.id)
                     Task {
                         await refresh(job)
@@ -310,24 +359,32 @@ final class ServerJobs {
                 case .error: $0.state = .failed(status.msg ?? "The server couldn't segment this scan.")
                 }
             }
+            failedChecks[job.id] = nil
+            if jobs.first(where: { $0.id == job.id })?.isActive == true { nextCheck[job.id] = nil } // answered: back to every 2 s
             if finished { await fetchResults(job.id, serverID: serverID, client: client) }
             if !(jobs.first { $0.id == job.id }?.needsChecking ?? false) {
-                lastResultsCheck[job.id] = nil
+                nextCheck[job.id] = nil
                 save()
             }
-        } catch let error as ServerError where error.status == 404 {
+        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No job") {
+            // The server itself says it has no such job. (Any other "not found" may come from something
+            // else answering at that address while the server is down, so it is only a passing problem.)
             update(job.id) { $0.state = .failed("The server no longer has this job. Its data may have been cleared.") }
             save()
         } catch {
-            // Keep trying: the server may be restarting, or the network back soon.
+            // Keep trying, less and less often: the server may be restarting, or the network back soon.
             let reason = (error as? ServerError)?.message ?? error.localizedDescription
             update(job.id) { $0.problem = reason }
+            let failures = (failedChecks[job.id] ?? 0) + 1
+            failedChecks[job.id] = failures
+            let wait = min(Self.pollInterval * (1 << min(failures, 5)), Self.longestRetryInterval)
+            nextCheck[job.id] = ContinuousClock.now + wait
         }
     }
 
     /// Finds the finished job's files. The record has the same id as the job.
     private func fetchResults(_ id: UUID, serverID: String, client: ServerClient) async {
-        guard let records = try? await client.records(),
+        guard let records = try? await records(on: client.baseURL, maxAge: .seconds(5)),
               let record = records.first(where: { $0.id == serverID }) else { return }
         update(id) {
             $0.resultFiles = record.files
@@ -336,6 +393,24 @@ final class ServerJobs {
     }
 
     // MARK: - Helpers
+
+    /// A server's list of finished jobs (`GET /records`), fetched again only when the last one is older than
+    /// `maxAge`. Asks made while a fetch is running share it. The server has no way to ask about one job, and
+    /// its list grows with every job anyone sends, so it is asked for as rarely as possible.
+    private func records(on server: URL, maxAge: Duration) async throws -> [ServerClient.Record] {
+        let now = ContinuousClock.now
+        if let cached = recordsCache[server], now - cached.time < maxAge {
+            return try await cached.list.value
+        }
+        let list = Task { try await ServerClient(baseURL: server).records() }
+        recordsCache[server] = (now, list)
+        do {
+            return try await list.value
+        } catch {
+            if recordsCache[server]?.time == now { recordsCache[server] = nil } // don't keep a failure
+            throw error
+        }
+    }
 
     private func updateUploadProgress(_ id: UUID, _ fraction: Double) {
         // A late progress report must not undo the upload having finished.
@@ -350,7 +425,8 @@ final class ServerJobs {
 
     private func remove(_ id: UUID) {
         jobs.removeAll { $0.id == id }
-        lastResultsCheck[id] = nil
+        nextCheck[id] = nil
+        failedChecks[id] = nil
         save()
     }
 
