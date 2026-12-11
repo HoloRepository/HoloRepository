@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Left column. Shows only scans the user opened this session ("Opened") and scans they
-/// kept for quick access ("Recent scans"). Nothing on disk is listed automatically, and
-/// nothing is copied: Recent scans only remembers where each scan is.
+/// Left column. A scan the user opens stays under "Unsegmented Scans" until they remove it or it is
+/// segmented; then it is only under "Segmented Scans" (the server jobs), so no scan is listed twice.
+/// Nothing on disk is listed automatically, and nothing is copied: the app only remembers where each scan is.
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @Environment(RecentScans.self) private var recents
@@ -11,29 +11,30 @@ struct SidebarView: View {
     @State private var scanBeingRenamed: Scan?
     @State private var jobBeingRenamed: ServerJob?
     @State private var jobToDelete: ServerJob?
+    @State private var jobToForget: ServerJob?
     @State private var newName = ""
+
+    private var onSeveralServers: Bool {
+        guard let first = serverJobs.jobs.first?.server else { return false }
+        return serverJobs.jobs.contains { !ServerClient.sameServer($0.server, first) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            if model.openedScans.isEmpty && recents.scans.isEmpty && serverJobs.jobs.isEmpty {
+            if model.unsegmentedScans.isEmpty && serverJobs.jobs.isEmpty {
                 ContentUnavailableView {
                     Label("No scans yet", systemImage: "tray")
                 } description: {
-                    Text("Open a scan from this Mac. Add it to Recent scans to find it again quickly.")
+                    Text("Open a CT scan from this Mac, then segment it on the server to find its organs.")
                 } actions: {
                     Button("Browse This Mac…") { model.showOpenPanel() }
                 }
             } else {
                 list
             }
-            if let removed = model.removedJob {
-                RemovedJobBanner(removed: removed)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
             Divider()
             footer
         }
-        .animation(.easeInOut(duration: 0.2), value: model.removedJob?.id)
         .alert("Rename Scan", isPresented: Binding(get: { scanBeingRenamed != nil }, set: { if !$0 { scanBeingRenamed = nil } })) {
             TextField("Name", text: $newName)
             Button("Rename") {
@@ -54,6 +55,27 @@ struct SidebarView: View {
         } message: {
             Text("Renames the job on the server, so it has this name wherever it is shown. Up to \(ServerJobs.maxNameLength) characters.")
         }
+        .alert("Couldn't delete the job from the server",
+               isPresented: Binding(get: { model.undeletedJob != nil }, set: { if !$0 { model.undeletedJob = nil } }),
+               presenting: model.undeletedJob) { undeleted in
+            Button("Remove from List") { model.dropJob(undeleted.job) }
+            Button("Cancel", role: .cancel) {}
+        } message: { undeleted in
+            Text("\(undeleted.reason)\n\nYou can remove it from this Mac's list instead. If the server still has it, it stays there.")
+        }
+        .confirmationDialog(
+            "Remove “\(jobToForget?.displayName ?? "")” from the list?",
+            isPresented: Binding(get: { jobToForget != nil }, set: { if !$0 { jobToForget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove from List", role: .destructive) {
+                if let job = jobToForget { model.dropJob(job) }
+                jobToForget = nil
+            }
+            Button("Cancel", role: .cancel) { jobToForget = nil }
+        } message: {
+            Text("The server is still working on it, and this Mac will no longer follow it or show its results. Do this only if the server is gone for good: if it's still running, it keeps the job and its results.")
+        }
         .confirmationDialog(
             "Delete “\(jobToDelete?.displayName ?? "")” from the server?",
             isPresented: Binding(get: { jobToDelete != nil }, set: { if !$0 { jobToDelete = nil } }),
@@ -71,28 +93,12 @@ struct SidebarView: View {
 
     private var list: some View {
         List(selection: Binding(get: { model.selectedID }, set: { model.select($0) })) {
-            if !model.openedScans.isEmpty {
-                Section {
-                    ForEach(model.openedScans) { scan in
-                        ScanRow(scan: scan, isMissing: false)
-                            .tag(scan.id)
-                            .contextMenu {
-                                Button("Add to Recent Scans") { model.addToRecents(scan) }
-                                Button("Close") { model.close(scan) }
-                            }
-                    }
-                } header: {
-                    Text("Opened")
-                } footer: {
-                    Text("These close when you quit the app.").font(.caption2).foregroundStyle(.tertiary)
+            let unsegmented = model.unsegmentedScans
+            Section("Unsegmented Scans") {
+                if unsegmented.isEmpty {
+                    Text("None").foregroundStyle(.secondary)
                 }
-            }
-            Section("Recent scans") {
-                if recents.scans.isEmpty {
-                    Text("Scans you add appear here, so you can reopen them quickly.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-                ForEach(recents.scans) { scan in
+                ForEach(unsegmented) { scan in
                     ScanRow(scan: scan, isMissing: recents.isMissing(scan.id))
                         .tag(scan.id)
                         .contextMenu {
@@ -100,31 +106,37 @@ struct SidebarView: View {
                                 .disabled(recents.isMissing(scan.id))
                             Button("Rename…") { newName = scan.name; scanBeingRenamed = scan }
                             Divider()
-                            Button("Remove from Recent Scans") { model.removeFromRecents(scan) }
+                            Button("Remove from List") { model.removeFromRecents(scan) }
                         }
                 }
             }
             if !serverJobs.jobs.isEmpty {
-                Section("Server jobs") {
+                Section("Segmented Scans") {
                     ForEach(serverJobs.jobs) { job in
                         // A finished job opens its results; the others can't be selected.
-                        ServerJobRow(job: job)
+                        ServerJobRow(job: job, showServer: onSeveralServers)
                             .tag(job.id)
                             .selectionDisabled(!job.hasResults)
                             .contextMenu {
+                                if model.localScan(for: job) != nil {
+                                    Button("Show Original Scan") { model.showOriginalScan(of: job) }
+                                        .help("Show the scan as it is on this Mac, without the server")
+                                    Divider()
+                                }
                                 if case .uploading = job.state {
-                                    Button("Stop Sending") { serverJobs.cancelUpload(job) }
+                                    Button("Stop Sending") { remove(job) }
+                                        .disabled(job.isFullySent)
+                                        .help(job.isFullySent ? "The server already has the whole scan and is making the job" : "Stop sending this scan")
+                                } else if job.isActive {
+                                    Button("Remove from List…") { jobToForget = job }
+                                        .help("Stop following this job, for a server that's gone for good. The server keeps it.")
                                 } else {
                                     if job.state == .done && job.serverID != nil {
                                         Button("Rename…") { newName = job.displayName; jobBeingRenamed = job }
                                     }
                                     Divider()
-                                    Button("Remove from List") { model.removeJob(job) }
-                                        .help("The results stay on the server")
-                                    if job.isOnServer {
-                                        Button("Delete from Server…") { jobToDelete = job }
-                                            .help("Deletes the job and all its results from the server")
-                                    }
+                                    Button(job.serverID == nil ? "Remove from List" : "Delete from Server…") { remove(job) }
+                                        .help("Deletes the job and all its results from the server")
                                 }
                             }
                     }
@@ -133,13 +145,34 @@ struct SidebarView: View {
         }
         .onDeleteCommand {
             if let job = model.selectedJob {
-                model.removeJob(job)
+                remove(job)
                 return
             }
-            guard let scan = model.selectedScan else { return }
-            if scan.isRecent { model.removeFromRecents(scan) } else { model.close(scan) }
+            // Only a scan the list shows: one shown as the original of a job, or whose job just finished,
+            // isn't in the list, and the key mustn't remove something the user can't see.
+            guard let scan = model.selectedScan, unsegmentedIDs.contains(scan.id) else { return }
+            model.removeFromRecents(scan)
         }
     }
+
+    /// Removing a job deletes it from the server, after asking: the list only holds jobs the server
+    /// has, so none is left there forgotten. A job the server never got just goes.
+    private func remove(_ job: ServerJob) {
+        if case .uploading = job.state {
+            if !serverJobs.cancelUpload(job) {
+                model.message = AppModel.UserMessage(title: "The scan has already been sent",
+                                                     detail: "The server has the whole scan and is making the job. Stopping now would leave the job on the server without this Mac knowing. It can be deleted once it's done.")
+            }
+        } else if job.serverID == nil {
+            model.dropJob(job)
+        } else if job.isActive {
+            jobToForget = job
+        } else {
+            jobToDelete = job
+        }
+    }
+
+    private var unsegmentedIDs: Set<Scan.ID> { Set(model.unsegmentedScans.map(\.id)) }
 
     private var footer: some View {
         HStack(spacing: 8) {
@@ -154,33 +187,18 @@ struct SidebarView: View {
 
             if let job = model.selectedJob {
                 Button {
-                    model.removeJob(job)
+                    remove(job)
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .help("Delete the job and its results from the server")
+            } else if let scan = model.selectedScan, unsegmentedIDs.contains(scan.id) {
+                Button {
+                    model.removeFromRecents(scan)
                 } label: {
                     Label("Remove", systemImage: "minus.circle")
                 }
-                .help("Remove from the list. The results stay on the server.")
-            } else if let scan = model.selectedScan {
-                if scan.isRecent {
-                    Button {
-                        model.removeFromRecents(scan)
-                    } label: {
-                        Label("Remove", systemImage: "minus.circle")
-                    }
-                    .help("Remove from Recent scans. The scan's files are not touched.")
-                } else {
-                    Button {
-                        model.close(scan)
-                    } label: {
-                        Label("Close", systemImage: "xmark")
-                    }
-                    .help("Close this scan")
-                    Button {
-                        model.addToRecents(scan)
-                    } label: {
-                        Label("Add to Recent", systemImage: "clock.arrow.circlepath")
-                    }
-                    .help("Remember where this scan is so you can reopen it quickly. Nothing is copied.")
-                }
+                .help("Remove from Unsegmented Scans. The scan's files are not touched.")
             }
         }
         .labelStyle(.titleAndIcon)
@@ -227,30 +245,5 @@ private struct ScanRow: View {
         .padding(.vertical, 2)
         .opacity(isMissing ? 0.7 : 1)
         .help(isMissing ? "The files have been moved, renamed or deleted, or their drive isn't connected." : (scan.imageFiles.first?.deletingLastPathComponent().path ?? ""))
-    }
-}
-
-/// Shown for a few seconds after a job is taken off the list, with Undo to put it back.
-private struct RemovedJobBanner: View {
-    @Environment(AppModel.self) private var model
-    let removed: AppModel.RemovedJob
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "minus.circle")
-                .foregroundStyle(.secondary)
-            Text("Removed “\(removed.job.displayName)”")
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            Button("Undo") { model.undoRemoveJob() }
-                .help("Put the job back in the list")
-        }
-        .font(.callout)
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.quaternary.opacity(0.5))
-        .help("Taken off the list. Its results are still on the server.")
     }
 }
