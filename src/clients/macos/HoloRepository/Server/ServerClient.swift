@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 /// Talks to the HoloRepository server (the team's FastAPI app in `src/server`).
 ///
@@ -33,6 +32,22 @@ nonisolated struct ServerClient: Sendable {
         baseURL = url
     }
 
+    /// Whether two addresses are the same server: "localhost" and "127.0.0.1" are both this Mac, a missing
+    /// port is the usual one, and a slash at the end doesn't matter.
+    nonisolated static func sameServer(_ a: URL, _ b: URL?) -> Bool {
+        guard let b else { return false }
+        func key(_ url: URL) -> String {
+            let scheme = url.scheme?.lowercased() ?? "http"
+            var host = (url.host(percentEncoded: false) ?? "").lowercased()
+            if ["localhost", "127.0.0.1", "::1"].contains(host) { host = "this-mac" }
+            let port = url.port ?? (scheme == "https" ? 443 : 80)
+            var path = url.path(percentEncoded: false)
+            while path.hasSuffix("/") { path.removeLast() }
+            return "\(scheme)://\(host):\(port)\(path)"
+        }
+        return key(a) == key(b)
+    }
+
     init(baseURL: URL) {
         self.baseURL = baseURL
     }
@@ -53,16 +68,23 @@ nonisolated struct ServerClient: Sendable {
         }
     }
 
-    /// Uploads a prepared request body (see `UploadPackage`) and starts a job.
+    /// Streams a request body (see `UploadPackage`) to the server and starts a job.
     /// - Parameter progress: called with the fraction sent so far (0…1), on any thread.
     func startJob(_ package: UploadPackage, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
         var request = URLRequest(url: url("new-job"))
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(package.boundary)", forHTTPHeaderField: "Content-Type")
-        // The server reads the whole CT before it answers, which takes a while for a big scan.
-        request.timeoutInterval = 300
-        let delegate = UploadProgressDelegate(progress)
-        let data = try await send(request, uploading: package.bodyFile, delegate: delegate)
+        // The server reads the whole CT before it answers, which takes a while for a big scan. Giving up
+        // sooner would leave the server making a job the app never hears of, so wait up to 30 minutes.
+        request.timeoutInterval = 30 * 60
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await UploadSender(package, progress: progress).send(request)
+        } catch let error as URLError {
+            throw ServerError(describing: error, address: baseURL)
+        }
+        guard (200..<300).contains(http.statusCode) else { throw ServerError(status: http.statusCode, body: data) }
         return try decode(Job.self, from: data).id
     }
 
@@ -116,16 +138,11 @@ nonisolated struct ServerClient: Sendable {
         baseURL.appending(path: path)
     }
 
-    private func send(_ request: URLRequest, uploading file: URL? = nil,
-                      delegate: (any URLSessionTaskDelegate)? = nil) async throws -> Data {
+    private func send(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
-            if let file {
-                (data, response) = try await URLSession.shared.upload(for: request, fromFile: file, delegate: delegate)
-            } else {
-                (data, response) = try await URLSession.shared.data(for: request)
-            }
+            (data, response) = try await URLSession.shared.data(for: request)
         } catch let error as URLError {
             throw ServerError(describing: error, address: baseURL)
         }
@@ -274,29 +291,5 @@ nonisolated struct ServerError: LocalizedError, Sendable {
         } else {
             self.init("The server returned an error (\(status)).", status: status)
         }
-    }
-}
-
-/// Passes upload progress on, once per whole percent. URLSession calls it on its own queue,
-/// thousands of times for a big scan; most of those wouldn't change what the sidebar shows.
-nonisolated private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-    private let report: @Sendable (Double) -> Void
-    private let lastPercent = Mutex(-1)
-
-    init(_ report: @escaping @Sendable (Double) -> Void) {
-        self.report = report
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
-                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        guard totalBytesExpectedToSend > 0 else { return }
-        let fraction = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
-        let percent = Int(fraction * 100)
-        let isNew = lastPercent.withLock { last in
-            guard percent != last else { return false }
-            last = percent
-            return true
-        }
-        if isNew { report(fraction) }
     }
 }
