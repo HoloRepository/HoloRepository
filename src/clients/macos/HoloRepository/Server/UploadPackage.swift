@@ -1,69 +1,119 @@
 import Foundation
+import zlib
 
 /// The body of a `POST /new-job` request: a multipart form with the scan and the job's options.
 ///
-/// It is written to a temporary file so that a large scan is streamed to the server instead of
-/// being held in memory. For DICOM, the series is put in a ZIP inside that file, as the server
-/// expects. The file is a short-lived copy of the scan: `delete()` removes it as soon as the
-/// upload ends, and leftovers (if the app was quit mid-upload) are removed at the next launch.
+/// The body is streamed to the server straight from the scan's files, so nothing is copied on this Mac
+/// and a large scan is never held in memory. For DICOM, the series is put in a ZIP as it is sent, as the
+/// server expects. Its exact length is worked out first (from the files' sizes), so the server and the
+/// progress bar know how much is coming.
 nonisolated struct UploadPackage: Sendable {
-    let bodyFile: URL
     let boundary: String
+    /// The whole body's length in bytes.
+    let length: Int64
+    fileprivate let parts: [Part]
 
-    /// Temporary files start with this, so leftovers can be found and removed.
+    fileprivate enum Part: Sendable {
+        /// Bytes known up front (form fields, part headers, the end of the form).
+        case bytes(Data)
+        /// A file sent as it is (a NIfTI scan).
+        case file(URL, size: Int64)
+        /// DICOM files, as one uncompressed ZIP.
+        case zip([ZipEntry])
+    }
+
+    fileprivate struct ZipEntry: Sendable {
+        let url: URL
+        let name: Data
+        let size: Int64
+    }
+
+    /// Temporary files earlier versions of the app wrote while sending, removed at launch.
     static let filePrefix = "holo-upload-"
 
-    /// Builds the request body. Slow for a large series (it reads every file), so call it off the
-    /// main thread. The caller must have read access to the scan's files.
+    /// Plans the request body: reads only the files' sizes, so it is quick. Call it off the main thread
+    /// all the same (a network drive can be slow to answer). The caller must have read access to the files
+    /// until the upload ends.
     static func make(format: ScanFormat, files: [URL], model: String,
                      addons: [ServerClient.Addon]) throws -> UploadPackage {
         let boundary = "HoloRepository-\(UUID().uuidString)"
-        let bodyFile = FileManager.default.temporaryDirectory
-            .appending(path: "\(filePrefix)\(UUID().uuidString).form")
-        guard FileManager.default.createFile(atPath: bodyFile.path, contents: nil),
-              let out = try? FileHandle(forWritingTo: bodyFile) else {
-            throw ServerError("Couldn't prepare the scan for upload (no space for a temporary file?).")
+        func field(_ name: String, _ value: String) -> Data {
+            Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)
         }
-        do {
-            defer { try? out.close() }
-            func field(_ name: String, _ value: String) throws {
-                try out.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        func size(of file: URL) throws -> Int64 {
+            do {
+                guard let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { throw CocoaError(.fileReadUnknown) }
+                return Int64(size)
+            } catch {
+                throw ServerError("Couldn't read the scan's files to send them: \(error.localizedDescription)")
             }
-            try field("file_type", format == .dicom ? "dicom" : "nifti")
-            try field("model", model)
-            for addon in addons { try field("addons", addon.rawValue) }
+        }
 
-            let fileName = format == .dicom ? "scan.zip" : safeFileName(files.first?.lastPathComponent ?? "scan.nii")
-            let contentType = format == .dicom ? "application/zip" : "application/octet-stream"
-            try out.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\nContent-Type: \(contentType)\r\n\r\n".utf8))
-            switch format {
-            case .dicom:
-                var zip = ZipWriter(out)
-                for (index, file) in files.enumerated() {
-                    if Task.isCancelled { throw CancellationError() }
-                    // Numbered names: slices from different folders can share a file name.
-                    let name = String(format: "%05d-", index + 1) + safeFileName(file.lastPathComponent)
-                    try zip.add(name: name, data: Data(contentsOf: file))
-                }
-                try zip.finish()
-            case .nifti:
-                guard let file = files.first else { throw ServerError("The scan has no file to send.") }
-                try copy(file, to: out)
-            }
-            try out.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
-        } catch {
-            try? FileManager.default.removeItem(at: bodyFile)
-            if error is ServerError || error is CancellationError { throw error }
-            throw ServerError("Couldn't read the scan's files to send them: \(error.localizedDescription)")
+        var head = field("file_type", format == .dicom ? "dicom" : "nifti") + field("model", model)
+        for addon in addons { head += field("addons", addon.rawValue) }
+        // A neutral file name: the scan's own may contain the patient's name, and the server reads the
+        // file's format from its content, not its name.
+        let fileName: String
+        let contentType: String
+        let body: Part
+        switch format {
+        case .dicom:
+            fileName = "scan.zip"
+            contentType = "application/zip"
+            guard !files.isEmpty else { throw ServerError("The scan has no files to send.") }
+            guard files.count < 0xFFFF else { throw ServerError("The scan has too many files to send in one piece (over 65,535).") }
+            body = .zip(try files.enumerated().map { index, file in
+                // Numbered names: slices from different folders can share a file name.
+                ZipEntry(url: file, name: Data((String(format: "%05d", index + 1) + ".dcm").utf8), size: try size(of: file))
+            })
+        case .nifti:
+            guard let file = files.first else { throw ServerError("The scan has no file to send.") }
+            fileName = file.lastPathComponent.lowercased().hasSuffix(".gz") ? "scan.nii.gz" : "scan.nii"
+            contentType = "application/octet-stream"
+            body = .file(file, size: try size(of: file))
         }
-        return UploadPackage(bodyFile: bodyFile, boundary: boundary)
+        head += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\nContent-Type: \(contentType)\r\n\r\n".utf8)
+        let parts: [Part] = [.bytes(head), body, .bytes(Data("\r\n--\(boundary)--\r\n".utf8))]
+        let length = try parts.reduce(Int64(0)) { $0 + (try $1.length) }
+        return UploadPackage(boundary: boundary, length: length, parts: parts)
     }
 
-    func delete() {
-        try? FileManager.default.removeItem(at: bodyFile)
+    /// Writes the whole body to `out`, reading the files as it goes. Returns when done, or throws when a
+    /// file can't be read, changed size since `make`, or the upload was stopped (the stream was closed).
+    fileprivate func write(to out: OutputStream) throws {
+        let writer = StreamWriter(out)
+        for part in parts {
+            switch part {
+            case .bytes(let data):
+                try writer.write(data)
+            case .file(let url, let size):
+                _ = try writer.copy(url, expecting: size)
+            case .zip(let entries):
+                try writeZip(entries, with: writer)
+            }
+        }
     }
 
-    /// Removes temporary upload files left over from an earlier run.
+    /// Streams DICOM files as a ZIP with uncompressed ("stored") entries: slices barely compress, and
+    /// storing is quick. Each file's checksum is only known once it has been read, so it follows the
+    /// file in a "data descriptor" (and is in the central directory at the end), as ZIP allows.
+    private func writeZip(_ entries: [ZipEntry], with writer: StreamWriter) throws {
+        var central = Data()
+        var offset: UInt32 = 0
+        for entry in entries {
+            let local = ZipFormat.localHeader(name: entry.name)
+            try writer.write(local)
+            let crc = try writer.copy(entry.url, expecting: entry.size)
+            let size = UInt32(entry.size)
+            try writer.write(ZipFormat.dataDescriptor(crc: crc, size: size))
+            central += ZipFormat.centralHeader(name: entry.name, crc: crc, size: size, offset: offset)
+            offset += UInt32(local.count) + size + UInt32(ZipFormat.dataDescriptorLength)
+        }
+        try writer.write(central)
+        try writer.write(ZipFormat.end(count: entries.count, centralSize: UInt32(central.count), centralOffset: offset))
+    }
+
+    /// Removes temporary upload files left by earlier versions of the app, which copied the scan first.
     static func removeLeftovers() {
         let folder = FileManager.default.temporaryDirectory
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -71,115 +121,160 @@ nonisolated struct UploadPackage: Sendable {
             try? FileManager.default.removeItem(at: folder.appending(path: name))
         }
     }
+}
 
-    /// A file name that can't break the form's header line.
-    private static func safeFileName(_ name: String) -> String {
-        let cleaned = name.map { "\"\\\r\n/".contains($0) ? "_" : $0 }
-        return cleaned.isEmpty ? "file" : String(cleaned)
-    }
-
-    private static func copy(_ file: URL, to out: FileHandle) throws {
-        let input = try FileHandle(forReadingFrom: file)
-        defer { try? input.close() }
-        while let chunk = try input.read(upToCount: 4 << 20), !chunk.isEmpty {
-            try out.write(contentsOf: chunk)
+nonisolated private extension UploadPackage.Part {
+    var length: Int64 {
+        get throws {
+            switch self {
+            case .bytes(let data):
+                return Int64(data.count)
+            case .file(_, let size):
+                return size
+            case .zip(let entries):
+                var total: Int64 = 0
+                for entry in entries {
+                    let name = Int64(entry.name.count)
+                    total += Int64(ZipFormat.localHeaderLength) + name + entry.size + Int64(ZipFormat.dataDescriptorLength)
+                    total += Int64(ZipFormat.centralHeaderLength) + name
+                }
+                total += Int64(ZipFormat.endLength)
+                guard total < 0xFFFF_FFFF else { throw ServerError("The scan is too large to send in one piece (over 4 GB).") }
+                return total
+            }
         }
     }
 }
 
-/// Writes a ZIP archive with uncompressed ("stored") entries. DICOM slices barely compress, and
-/// storing keeps this simple and quick. Limits of the plain ZIP format: 65,535 files, 4 GB.
-nonisolated struct ZipWriter {
-    private let out: FileHandle
-    private var central = Data()
-    private var count = 0
-    private var offset: UInt64 = 0
+// MARK: - Writing to the upload stream
 
-    init(_ out: FileHandle) {
+/// Writes to the stream URLSession reads the body from. Writes wait while the network catches up.
+nonisolated private final class StreamWriter {
+    private let out: OutputStream
+    private static let chunk = 1 << 20
+
+    init(_ out: OutputStream) {
         self.out = out
     }
 
-    mutating func add(name: String, data: Data) throws {
-        let nameBytes = Data(name.utf8)
-        guard count < 0xFFFF, offset + UInt64(data.count) + UInt64(nameBytes.count) + 30 < 0xFFFF_FFFF else {
-            throw ServerError("The scan is too large to send in one piece (over 4 GB or 65,535 files).")
-        }
-        let crc = CRC32.checksum(data)
-        let size = UInt32(data.count)
-        let localOffset = UInt32(offset)
-
-        var local = Data()
-        local.append(le32: 0x0403_4B50)     // local file header
-        local.append(le16: 20)              // version needed: 2.0
-        local.append(le16: 0x0800)          // flags: names are UTF-8
-        local.append(le16: 0)               // method: stored
-        local.append(le16: 0)               // time
-        local.append(le16: 0x0021)          // date: 1 Jan 1980
-        local.append(le32: crc)
-        local.append(le32: size)            // compressed size
-        local.append(le32: size)            // uncompressed size
-        local.append(le16: UInt16(nameBytes.count))
-        local.append(le16: 0)               // extra field length
-        local.append(nameBytes)
-        try out.write(contentsOf: local)
-        try out.write(contentsOf: data)
-        offset += UInt64(local.count + data.count)
-
-        central.append(le32: 0x0201_4B50)   // central directory header
-        central.append(le16: 20)            // made by: 2.0
-        central.append(le16: 20)            // version needed
-        central.append(le16: 0x0800)
-        central.append(le16: 0)
-        central.append(le16: 0)
-        central.append(le16: 0x0021)
-        central.append(le32: crc)
-        central.append(le32: size)
-        central.append(le32: size)
-        central.append(le16: UInt16(nameBytes.count))
-        central.append(le16: 0)             // extra
-        central.append(le16: 0)             // comment
-        central.append(le16: 0)             // disk
-        central.append(le16: 0)             // internal attributes
-        central.append(le32: 0)             // external attributes
-        central.append(le32: localOffset)
-        central.append(nameBytes)
-        count += 1
-    }
-
-    mutating func finish() throws {
-        guard offset + UInt64(central.count) < 0xFFFF_FFFF else {
-            throw ServerError("The scan is too large to send in one piece (over 4 GB).")
-        }
-        var end = Data()
-        end.append(le32: 0x0605_4B50)       // end of central directory
-        end.append(le16: 0)
-        end.append(le16: 0)
-        end.append(le16: UInt16(count))
-        end.append(le16: UInt16(count))
-        end.append(le32: UInt32(central.count))
-        end.append(le32: UInt32(offset))
-        end.append(le16: 0)                 // comment length
-        try out.write(contentsOf: central)
-        try out.write(contentsOf: end)
-    }
-}
-
-/// The CRC-32 checksum ZIP uses for each file.
-nonisolated enum CRC32 {
-    private static let table: [UInt32] = (0..<256).map { n in
-        var c = UInt32(n)
-        for _ in 0..<8 { c = c & 1 != 0 ? 0xEDB8_8320 ^ (c >> 1) : c >> 1 }
-        return c
-    }
-
-    static func checksum(_ data: Data) -> UInt32 {
-        var crc: UInt32 = 0xFFFF_FFFF
-        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
-            for byte in bytes {
-                crc = table[Int((crc ^ UInt32(byte)) & 0xFF)] ^ (crc >> 8)
+    func write(_ data: Data) throws {
+        try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
+            var sent = 0
+            while sent < buffer.count {
+                let n = out.write(base + sent, maxLength: buffer.count - sent)
+                guard n > 0 else { throw UploadStopped() } // closed: the upload was stopped or failed
+                sent += n
             }
         }
-        return crc ^ 0xFFFF_FFFF
+    }
+
+    /// Sends a file in pieces and returns its CRC-32 (for ZIP). Throws if its size isn't `expected`
+    /// any more: the server would get a broken body.
+    func copy(_ url: URL, expecting expected: Int64) throws -> UInt32 {
+        let input: FileHandle
+        do {
+            input = try FileHandle(forReadingFrom: url)
+        } catch {
+            throw ServerError("Couldn't read the scan's files to send them: \(error.localizedDescription)")
+        }
+        defer { try? input.close() }
+        var crc = zlib.crc32(0, nil, 0)
+        var total: Int64 = 0
+        while true {
+            let piece: Data
+            do {
+                guard let read = try input.read(upToCount: Self.chunk), !read.isEmpty else { break }
+                piece = read
+            } catch {
+                throw ServerError("Couldn't read the scan's files to send them: \(error.localizedDescription)")
+            }
+            total += Int64(piece.count)
+            guard total <= expected else { throw Self.changed }
+            crc = piece.withUnsafeBytes { buffer in
+                zlib.crc32(crc, buffer.bindMemory(to: Bytef.self).baseAddress, uInt(buffer.count))
+            }
+            try write(piece)
+        }
+        guard total == expected else { throw Self.changed }
+        return UInt32(truncatingIfNeeded: crc)
+    }
+
+    private static let changed = ServerError("A file of the scan changed or was moved while it was being sent. Try again.")
+}
+
+/// The upload stream was closed before the whole body was written.
+nonisolated private struct UploadStopped: Error {}
+
+/// The pieces of a ZIP file (the classic format: up to 65,535 files and 4 GB).
+nonisolated private enum ZipFormat {
+    static let localHeaderLength = 30
+    static let dataDescriptorLength = 16
+    static let centralHeaderLength = 46
+    static let endLength = 22
+    /// Bit 3: sizes and checksum follow the data. Bit 11: names are UTF-8.
+    static let flags: UInt16 = 0x0808
+
+    static func localHeader(name: Data) -> Data {
+        var data = Data()
+        data.append(le32: 0x0403_4B50)
+        data.append(le16: 20)            // version needed: 2.0
+        data.append(le16: flags)
+        data.append(le16: 0)             // method: stored
+        data.append(le16: 0)             // time
+        data.append(le16: 0x0021)        // date: 1 Jan 1980
+        data.append(le32: 0)             // checksum, sizes: in the data descriptor
+        data.append(le32: 0)
+        data.append(le32: 0)
+        data.append(le16: UInt16(name.count))
+        data.append(le16: 0)             // extra field length
+        data.append(name)
+        return data
+    }
+
+    static func dataDescriptor(crc: UInt32, size: UInt32) -> Data {
+        var data = Data()
+        data.append(le32: 0x0807_4B50)
+        data.append(le32: crc)
+        data.append(le32: size)          // compressed size
+        data.append(le32: size)          // uncompressed size
+        return data
+    }
+
+    static func centralHeader(name: Data, crc: UInt32, size: UInt32, offset: UInt32) -> Data {
+        var data = Data()
+        data.append(le32: 0x0201_4B50)
+        data.append(le16: 20)            // made by: 2.0
+        data.append(le16: 20)            // version needed
+        data.append(le16: flags)
+        data.append(le16: 0)             // stored
+        data.append(le16: 0)
+        data.append(le16: 0x0021)
+        data.append(le32: crc)
+        data.append(le32: size)
+        data.append(le32: size)
+        data.append(le16: UInt16(name.count))
+        data.append(le16: 0)             // extra
+        data.append(le16: 0)             // comment
+        data.append(le16: 0)             // disk
+        data.append(le16: 0)             // internal attributes
+        data.append(le32: 0)             // external attributes
+        data.append(le32: offset)
+        data.append(name)
+        return data
+    }
+
+    static func end(count: Int, centralSize: UInt32, centralOffset: UInt32) -> Data {
+        var data = Data()
+        data.append(le32: 0x0605_4B50)
+        data.append(le16: 0)
+        data.append(le16: 0)
+        data.append(le16: UInt16(count))
+        data.append(le16: UInt16(count))
+        data.append(le32: centralSize)
+        data.append(le32: centralOffset)
+        data.append(le16: 0)             // comment length
+        return data
     }
 }
 
@@ -190,5 +285,123 @@ nonisolated private extension Data {
 
     mutating func append(le32 value: UInt32) {
         Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
+    }
+}
+
+// MARK: - Sending
+
+/// Sends an `UploadPackage` with URLSession, writing the body on a thread of its own as the network
+/// takes it. Reports progress once per whole percent, and the server's reply when it comes.
+///
+/// URLSession calls it on its own queue and the writer runs on its thread, so everything it changes is
+/// behind `lock`.
+nonisolated final class UploadSender: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let package: UploadPackage
+    private let report: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var lastPercent = -1
+    private var reply = Data()
+    private var writeError: Error?
+    private var writerStream: OutputStream?
+    private var task: URLSessionTask?
+    private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+
+    init(_ package: UploadPackage, progress: @escaping @Sendable (Double) -> Void) {
+        self.package = package
+        self.report = progress
+    }
+
+    /// Sends the request with the package as its body, and returns the server's reply.
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        var request = request
+        request.setValue(String(package.length), forHTTPHeaderField: "Content-Length")
+        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let task = session.uploadTask(withStreamedRequest: request)
+        lock.withLock { self.task = task }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock { self.continuation = continuation }
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    // URLSession asks for the body (again, if it has to resend it).
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    needNewBodyStream completionHandler: @escaping @Sendable (InputStream?) -> Void) {
+        var input: InputStream?
+        var bound: OutputStream?
+        Stream.getBoundStreams(withBufferSize: 1 << 20, inputStream: &input, outputStream: &bound)
+        guard let input, let bound else { return completionHandler(nil) }
+        let previous: OutputStream? = lock.withLock {
+            let previous = writerStream
+            writerStream = bound
+            writeError = nil
+            return previous
+        }
+        previous?.close() // an earlier attempt's writer stops
+        let package = package
+        nonisolated(unsafe) let output = bound // only this thread writes to it; closing it from elsewhere is safe
+        let thread = Thread { [weak self] in
+            output.open()
+            do {
+                try package.write(to: output)
+            } catch is UploadStopped {
+                // The upload was stopped or failed; URLSession reports why.
+            } catch {
+                // The body can't be finished: stop the request at once, or the server would wait for the rest.
+                self?.writerFailed(output, error)
+            }
+            output.close()
+        }
+        thread.name = "Upload body"
+        thread.qualityOfService = .userInitiated
+        thread.start()
+        completionHandler(input)
+    }
+
+    private func writerFailed(_ stream: OutputStream, _ error: Error) {
+        let task: URLSessionTask? = lock.withLock {
+            guard writerStream === stream else { return nil }
+            writeError = error
+            return self.task
+        }
+        task?.cancel()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard package.length > 0 else { return }
+        let fraction = min(1, Double(totalBytesSent) / Double(package.length))
+        let percent = Int(fraction * 100)
+        let isNew = lock.withLock {
+            guard percent != lastPercent else { return false }
+            lastPercent = percent
+            return true
+        }
+        if isNew { report(fraction) }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.withLock { reply.append(data) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let (continuation, reply, writeError, writer) = lock.withLock {
+            defer { self.continuation = nil }
+            return (self.continuation, self.reply, self.writeError, self.writerStream)
+        }
+        writer?.close()
+        // A file that couldn't be read explains the failure better than the broken upload it caused.
+        if let writeError { continuation?.resume(throwing: writeError); return }
+        if let error { continuation?.resume(throwing: error); return }
+        guard let http = task.response as? HTTPURLResponse else {
+            continuation?.resume(throwing: ServerError("The server sent an unexpected reply."))
+            return
+        }
+        continuation?.resume(returning: (reply, http))
     }
 }

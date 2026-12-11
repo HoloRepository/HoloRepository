@@ -194,9 +194,11 @@ struct SendToServerSheet: View {
 
 // MARK: - Sidebar rows
 
-/// A job in the sidebar's "Server jobs" section.
+/// A job in the sidebar's "Segmented Scans" section.
 struct ServerJobRow: View {
     let job: ServerJob
+    /// Jobs are on more than one server: say which one this is on, as the same scan may be on each.
+    var showServer = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -256,7 +258,8 @@ struct ServerJobRow: View {
         case .inProgress:
             return ["Segmenting", timeLeft(now: now)].compactMap { $0 }.joined(separator: " · ")
         case .done:
-            return "Done · sent " + Self.finishedFormat.string(from: job.sentAt)
+            let server = showServer ? (job.server.host(percentEncoded: false) ?? job.server.absoluteString) + " · " : ""
+            return "Done · " + server + "sent " + Self.finishedFormat.string(from: job.sentAt)
         case .failed(let message):
             return message
         }
