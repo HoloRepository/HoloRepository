@@ -96,6 +96,9 @@ enum MouseTool: String, CaseIterable, Identifiable {
         case .measurement: "ruler"
         }
     }
+
+    /// ⌥⌘1 to ⌥⌘4, in the order on screen.
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
 }
 
 /// Standard CT window presets (Hounsfield units).
@@ -135,6 +138,53 @@ enum RenderPreset: String, CaseIterable, Identifiable {
         case .skin: "Shows the outer skin surface (CT only)"
         }
     }
+}
+
+/// The sides the 3D view's camera buttons look from.
+enum CameraView: String, CaseIterable, Identifiable {
+    case front, back, left, right, top, bottom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .front: "Front"
+        case .back: "Back"
+        case .left: "Left"
+        case .right: "Right"
+        case .top: "Top"
+        case .bottom: "Bottom"
+        }
+    }
+
+    /// Which side of the patient the camera looks from. Left and right are the patient's own.
+    var help: String {
+        switch self {
+        case .front: "Look at the front of the patient"
+        case .back: "Look at the patient's back"
+        case .left: "Look at the patient's left side"
+        case .right: "Look at the patient's right side"
+        case .top: "Look down from above the head"
+        case .bottom: "Look up from below the feet"
+        }
+    }
+
+    /// NiiVue's camera angles, in degrees. Azimuth 180 looks at the front, 90 at the patient's left.
+    /// From the top and the bottom, the front of the body is at the top of the screen, as on the axial slices
+    /// (which are seen from the feet, like Bottom).
+    var angles: (azimuth: Double, elevation: Double) {
+        switch self {
+        case .front: (180, 0)
+        case .back: (0, 0)
+        case .left: (90, 0)
+        case .right: (270, 0)
+        case .top: (0, 90)
+        case .bottom: (180, -90)
+        }
+    }
+
+    /// ⌃⌘1 to ⌃⌘6.
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
 }
 
 /// One structure the server found in a scan, as listed in the inspector.
@@ -209,6 +259,10 @@ final class ViewerController {
     private(set) var shownMeshStyle: MeshStyle?
     private(set) var labelOpacity = 0.5
     private(set) var meshOpacity = 1.0
+    /// The organ picked in the list or clicked in the 3D model, highlighted in the list.
+    private(set) var selectedOrganID: Int?
+    /// Goes up each time an organ is clicked in the 3D model, so the list scrolls to it (even the same one again).
+    private(set) var organClicks = 0
 
     /// True while a scan or a server result is shown, or being opened.
     var isShowingSomething: Bool { loadedScan != nil || loadedResult != nil }
@@ -278,7 +332,8 @@ final class ViewerController {
         let urls = fileServer.publish(scan.imageFiles).map(\.absoluteString)
         let names = scan.imageFiles.map(\.lastPathComponent)
         call("return await window.holo.loadScan(id, key, name, format, urls, names)",
-             ["id": loadID, "key": scan.id.uuidString, "name": scan.name, "format": scan.format.rawValue,
+             // Keyed by what the files hold too, so other files saved where the scan was are never shown from memory.
+             ["id": loadID, "key": "\(scan.id.uuidString)|\(scan.contentID ?? "")", "name": scan.name, "format": scan.format.rawValue,
               "urls": urls, "names": names], load: loadID)
     }
 
@@ -308,7 +363,7 @@ final class ViewerController {
             status = .failed("The server didn't list this job's files. It may be a different version of the server.")
             return
         }
-        status = .loading("Downloading the results…")
+        status = .loading("Opening the results…")
         let client = ServerClient(baseURL: job.server)
         // The textured model, or the coloured one for results that only have that.
         let mesh = job.shownMesh
@@ -334,7 +389,8 @@ final class ViewerController {
         let urls = fileServer.publish(sources).map(\.absoluteString)
         call("return await window.holo.loadResult(id, files, style, options)",
              ["id": loadID, "files": Dictionary(uniqueKeysWithValues: zip(kinds, urls)),
-              "style": mesh?.style.rawValue ?? "", "options": ["labelOpacity": labelOpacity, "meshOpacity": meshOpacity]],
+              "style": mesh?.style.rawValue ?? "",
+              "options": ["labelOpacity": labelOpacity, "meshOpacity": meshOpacity, "cacheKey": Self.cacheKey(of: job)]],
              load: loadID)
     }
 
@@ -342,6 +398,22 @@ final class ViewerController {
     func updateLoadedResult(_ job: ServerJob) {
         guard loadedResult?.id == job.id else { return }
         loadedResult = job
+    }
+
+    /// The slice colours to go back to after Show Without Colours.
+    private var colourOpacityBeforeHiding = 0.5
+
+    /// Whether the slices of a result show the organs' colours.
+    var showsColours: Bool { labelOpacity > 0 }
+
+    /// Shows the result's slices as the plain scan, or with the organs' colours again.
+    func toggleColours() {
+        if showsColours {
+            colourOpacityBeforeHiding = labelOpacity
+            setLabelOpacity(0)
+        } else {
+            setLabelOpacity(colourOpacityBeforeHiding)
+        }
     }
 
     func setLabelOpacity(_ value: Double) {
@@ -398,8 +470,9 @@ final class ViewerController {
         call("window.holo.setOrganOpacity(ids, value)", ["ids": some.map(\.id), "value": value])
     }
 
-    /// Moves the crosshair into the organ, so the slice views show it.
+    /// Moves the crosshair into the organ, so the slice views show it, and highlights it in the list.
     func goTo(_ organ: Organ) {
+        selectedOrganID = organ.id
         call("window.holo.goToOrgan(id)", ["id": organ.id])
     }
 
@@ -408,20 +481,21 @@ final class ViewerController {
         organs = []
         hiddenOrgans = []
         organOpacity = [:]
+        selectedOrganID = nil
         hidesOrgansIn3D = false
         shownMeshStyle = nil
     }
 
     /// Takes the previous scan off screen and shows that this one is being opened, while the app
     /// checks its files are still there (which can take a moment on a network drive).
-    func showOpening(_ scan: Scan) {
+    func showOpening(_ scan: Scan, message: String? = nil) {
         guard pageReady else { return }
         loadID += 1 // drops any load still running
         loadRunning = false
         fileServer.unpublish(group: "scan")
         loadedScan = scan
         clearResult()
-        status = .loading("Opening \(scan.name)…")
+        status = .loading(message ?? "Opening \(scan.name)…")
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
@@ -433,7 +507,21 @@ final class ViewerController {
 
     /// Drops the viewer's in-memory copy of a converted DICOM scan (kept so switching back is quick).
     func forget(_ scan: Scan) {
-        call("window.holo.forget(key)", ["key": scan.id.uuidString])
+        forget(scanID: scan.id)
+    }
+
+    func forget(scanID: Scan.ID) {
+        call("window.holo.forget(key)", ["key": scanID.uuidString])
+    }
+
+    /// Drops a result kept in memory (after its job is deleted, say).
+    func forget(_ job: ServerJob) {
+        call("window.holo.forget(key)", ["key": "result|" + Self.cacheKey(of: job)])
+    }
+
+    /// What a result is kept in memory under: its server and job id (the app's own id when it has none).
+    private static func cacheKey(of job: ServerJob) -> String {
+        "\(job.server.absoluteString)|\(job.serverID ?? job.id.uuidString)"
     }
 
     /// Updates the scan's details (e.g. after saving it) without reloading the images.
@@ -546,6 +634,12 @@ final class ViewerController {
         call("window.holo.setCutaway(value)", ["value": enabled])
     }
 
+    /// Turns the 3D view to look from one side. A single slice view has no 3D view, so it switches to 3D.
+    func lookFrom(_ view: CameraView) {
+        if [.axial, .coronal, .sagittal].contains(layout) { setLayout(.render) }
+        call("window.holo.setCamera(azimuth, elevation)", ["azimuth": view.angles.azimuth, "elevation": view.angles.elevation])
+    }
+
     // MARK: - Bridge
 
     /// Runs a `window.holo` function in the page. Not sent before the page is ready (the state is
@@ -629,6 +723,11 @@ final class ViewerController {
             for (view, value) in body["slices"] as? [String: [Int]] ?? [:] where value.count == 2 {
                 sliceNumbers[view] = (value[0], value[1])
             }
+        case "organClicked":
+            // Clicked in the 3D model: 0 when beside it, which clears the highlight.
+            let id = body["id"] as? Int ?? 0
+            selectedOrganID = organs.contains { $0.id == id } ? id : nil
+            if selectedOrganID != nil { organClicks += 1 }
         case "window":
             windowCenter = body["center"] as? Double
             windowWidth = body["width"] as? Double
