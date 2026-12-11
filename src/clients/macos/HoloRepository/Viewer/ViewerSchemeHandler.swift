@@ -55,15 +55,46 @@ final class ViewerSchemeHandler: NSObject, WKURLSchemeHandler {
         let taskID = ObjectIdentifier(urlSchemeTask)
         stoppedTasks.remove(taskID)
 
-        Task {
-            // Read on a background thread so big DICOM series don't freeze the UI.
-            let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: fileURL) }.value
-            // The page may have cancelled the request meanwhile; answering it then would crash.
-            guard stoppedTasks.remove(taskID) == nil else { return }
-            if let data {
-                Self.respond(urlSchemeTask, status: 200, data: data, mimeType: Self.mimeType(for: fileURL))
-            } else {
-                Self.respond(urlSchemeTask, status: 404, data: Data("Unreadable".utf8), mimeType: "text/plain")
+        Task { await stream(fileURL, to: urlSchemeTask) }
+    }
+
+    /// Sends a file to the page a piece at a time, read on a background thread: big DICOM series don't
+    /// freeze the window, and a large scan is never held here in full on top of the viewer's own copy.
+    private func stream(_ file: URL, to task: any WKURLSchemeTask) async {
+        let taskID = ObjectIdentifier(task)
+        // The page may cancel the request at any point; answering it after that would crash.
+        defer { stoppedTasks.remove(taskID) }
+        let opened = await Task.detached(priority: .userInitiated) { () -> (FileHandle, Int)? in
+            guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+            return (handle, size)
+        }.value
+        guard !stoppedTasks.contains(taskID) else { try? opened?.0.close(); return }
+        guard let (handle, size) = opened else {
+            let reason = await Task.detached { Self.whyUnreadable(file) }.value
+            if !stoppedTasks.contains(taskID) {
+                Self.respond(task, status: 404, data: Data(reason.utf8), mimeType: "text/plain")
+            }
+            return
+        }
+        let input = handle // read by one background step at a time
+        defer { try? input.close() }
+        let headers = ["Content-Type": Self.mimeType(for: file), "Content-Length": String(size), "Cache-Control": "no-store"]
+        task.didReceive(HTTPURLResponse(url: task.request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
+        while true {
+            let piece = await Task.detached(priority: .userInitiated) { () -> Result<Data, Error> in
+                Result { try input.read(upToCount: 8 << 20) ?? Data() }
+            }.value
+            guard !stoppedTasks.contains(taskID) else { return }
+            switch piece {
+            case .success(let data) where data.isEmpty:
+                task.didFinish()
+                return
+            case .success(let data):
+                task.didReceive(data)
+            case .failure(let error):
+                task.didFailWithError(error)
+                return
             }
         }
     }
@@ -103,6 +134,15 @@ final class ViewerSchemeHandler: NSObject, WKURLSchemeHandler {
         task.didReceive(response)
         task.didReceive(data)
         task.didFinish()
+    }
+
+    /// What to tell the page when a scan's file couldn't be read.
+    nonisolated private static func whyUnreadable(_ file: URL) -> String {
+        if let values = try? file.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+           values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current {
+            return "This scan is kept in iCloud and isn't downloaded on this Mac. Connect to the internet so it can be downloaded, then try again."
+        }
+        return "Unreadable"
     }
 
     private static func mimeType(for url: URL) -> String {
