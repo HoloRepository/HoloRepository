@@ -195,7 +195,13 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     job_id = response.json()["id"]
     assert wait(server, job_id, "done").msg is None
     folder = folder_of(job_id, tmp_path)
-    assert sorted(p.name for p in folder.iterdir()) == ["ct.nii", "labels.json", "labels.nii", "run.json"]
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "ct.nii",
+        "labels.json",
+        "labels.nii",
+        "labels.nii.gz",
+        "run.json",
+    ]
     assert server.meshed == [folder]
 
     ct, label_map = sitk.ReadImage(str(folder / "ct.nii")), sitk.ReadImage(str(folder / "labels.nii"))
@@ -250,6 +256,24 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     assert server.client.get(f"/files/{job_id}-mesh-coloured").content == b"mesh"
     ct = server.client.get(f"/files/{job_id}-ct").content
     assert ct == (folder_of(job_id, tmp_path) / "ct.nii").read_bytes()
+
+
+def test_the_label_map_is_sent_gzipped_to_clients_that_accept_it(server, tmp_path):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(server, job_id, "done")
+    folder = folder_of(job_id, tmp_path)
+    url = f"/files/{job_id}-labels"
+
+    gzipped = server.client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert gzipped.headers["content-encoding"] == "gzip" and gzipped.headers["vary"] == "Accept-Encoding"
+    assert int(gzipped.headers["content-length"]) == (folder / "labels.nii.gz").stat().st_size
+    assert gzipped.content == (folder / "labels.nii").read_bytes()  # unpacked by the client: the same bytes
+    plain = server.client.get(url, headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and plain.content == (folder / "labels.nii").read_bytes()
+    (folder / "labels.nii.gz").unlink()  # a job from before the copy was kept: sent as it is
+    assert "content-encoding" not in server.client.get(url, headers={"Accept-Encoding": "gzip"}).headers
+    ct = server.client.get(f"/files/{job_id}-ct", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in ct.headers and "vary" not in ct.headers
 
 
 def test_record_name_is_trimmed_and_persists_across_restart(start_server, tmp_path, monkeypatch):

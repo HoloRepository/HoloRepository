@@ -500,7 +500,8 @@ $("gl").addEventListener("pointermove", (event) => {
 // Mesh shading, softer than NiiVue's default Phong (one hard light, a broad plastic highlight). View space: the camera
 // looks along z, front faces have n.z < 0. Both styles share a key light from above and in front, a weak cool fill from
 // below and sky/ground ambient.
-// - Coloured: flat colours, lit in display space with a small highlight and slightly darker silhouettes.
+// - Coloured: flat colours (each tissue's, from the textured mesh's tissue index; older results' coloured meshes carry
+//   them), lit in display space with a small highlight and slightly darker silhouettes.
 // - Textured (holo.processing.texturing): per vertex, ambient light in red (occlusion by surrounding tissue and creases)
 //   and the tissue's index in green. Its colour, normal and surface maps are drawn per pixel, projected along the three
 //   mesh axes in mm (no UVs needed; on the side faces the texture's horizontal runs head to foot, along most muscles'
@@ -518,7 +519,8 @@ uniform sampler2DArray tissueColour;   // sRGB, decoded to linear when sampled
 uniform sampler2DArray tissueNormal;
 uniform sampler2DArray tissueSurface;  // R wetness, G cavity, B height
 uniform float texturesReady;
-uniform float textured;  // 1 while the mesh shown is the textured style
+uniform float textured;  // 1 while the textured style is drawn
+uniform float tissueIndexed;  // 1 while the mesh is the textured file (green: tissue index), 0 for an older coloured one
 in vec4 vClr;
 in vec3 vN;
 in vec4 vP;
@@ -539,7 +541,8 @@ vec4 shadeColoured(vec3 n) {
   float k = max((dot(n, KEY) + 0.15) / 1.15, 0.0);  // barely wrapped: shapes keep a clear lit and shaded side
   float f = max((dot(n, FILL) + 0.3) / 1.3, 0.0);
   vec3 ambient = mix(vec3(0.5, 0.47, 0.47), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
-  vec3 lit = vClr.rgb * (0.28 * ambient + 0.72 * k + 0.14 * f * vec3(0.9, 0.95, 1.05));
+  vec3 base = tissueIndexed > 0.5 ? TINT[clamp(int(vClr.g * 255.0 + 0.5), 0, TISSUE_COUNT - 1)] : vClr.rgb;
+  vec3 lit = base * (0.28 * ambient + 0.72 * k + 0.14 * f * vec3(0.9, 0.95, 1.05));
   float sheen = 0.08 * pow(max(dot(reflect(KEY, n), vec3(0.0, 0.0, 1.0)), 0.0), 48.0);
   float rim = 1.0 - abs(vN.z);
   return vec4(lit * (1.0 - 0.25 * rim * rim) + sheen, opacity);
@@ -761,12 +764,13 @@ function compareVertebrae(a, b) {
 function updateOrganSwatches() {
   const list = $("organ-list");
   const textured = list.dataset.style === "textured";
+  const indexed = meshKind === "mesh-textured";
   const rgba = nv.meshes[0]?.rgba255;
   for (const swatch of list.querySelectorAll(".organ-swatch")) {
     const offset = Number(swatch.dataset.vertex) * 4;
-    const bakedTissue = textured ? TISSUES[rgba?.[offset + 1]] : null;
+    const bakedTissue = indexed ? TISSUES[rgba?.[offset + 1]] : null;
     const tissue = bakedTissue ?? LABEL_TISSUES[swatch.dataset.label] ?? "other";
-    const colour = !textured && rgba?.length >= offset + 4
+    const colour = !indexed && rgba?.length >= offset + 4
       ? rgba.subarray(offset, offset + 3) : TISSUE_COLOURS[tissue];
     swatch.style.backgroundColor = `rgb(${colour.join(", ")})`;
     swatch.style.backgroundImage = textured ? `url("/viewer/textures/${tissue}.jpg")` : "";
@@ -955,9 +959,9 @@ $("hide-organs").onclick = () => setOrgansVisible(parts, false);
 function applyMode() {
   clearMeshHover();
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
-  if (!nv.volumes.length) return;
+  if (!nv.volumes.length && !nv.meshes.length) return;
   const slices = mode === "slices";
-  nv.setOpacity(0, slices ? 1 : 0);
+  if (nv.volumes[0]) nv.setOpacity(0, slices ? 1 : 0);  // the CT loads after the mesh
   if (nv.volumes[1]) nv.setOpacity(1, slices ? Number($("labelOpacity").value) : 0);
   // NiiVue draws meshes on 2D slices too, where they would cover the CT
   if (nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", slices ? 0 : Number($("meshOpacity").value));
@@ -976,6 +980,8 @@ function show(record) {
   return loading;
 }
 
+// The mesh first (tens of MB) so the 3D view shows quickly, then the CT and labels for the slices (the CT is hundreds of
+// MB on a fine scan, and isn't compressed).
 async function load(record) {
   const stale = () => current !== record.id;
   parts = [];
@@ -985,50 +991,65 @@ async function load(record) {
   setStatus("Loading result…", "busy");
   const has = (kind) => hasFile(record, kind);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
+  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);  // the last result's slices aren't this one's
+  const json = (url, empty) => fetch(url).then((r) => (r.ok ? r.json() : empty)).catch(() => empty);
+  const [foundNames, foundParts] = await Promise.all([
+    has("labels") ? json(`/viewer/labels/${record.id}`, {}) : {},
+    json(`/viewer/mesh-parts/${record.id}`, []),
+  ]);
+  if (stale()) return;
+  names = foundNames;
+  parts = Array.isArray(foundParts) ? foundParts : [];
+  const meshed = await loadMesh(record, stale);
+  if (stale()) return;
+  renderOrgans();
+  if (meshed) {
+    applyMode();
+    setStatus("Loading slices…", "busy");
+  }
   const volumes = [{ url: `/files/${record.id}-ct`, name: "ct.nii", colormap: "gray", cal_min: -160, cal_max: 240 }];
   if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", colormap: "random" });
   await nv.loadVolumes(volumes);
   if (stale()) return;
-  names = {};
   if (nv.volumes[1]) {
     // NiiVue's "random" map gives neighbouring ids distinct colours; an overlay is transparent below cal_min, so
     // the background (0) stays clear. (A colormapLabel LUT tinted the whole background in NiiVue 0.69.)
     Object.assign(nv.volumes[1], { cal_min: 0.5, cal_max: 255 });
     nv.updateGLVolume();
-    const found = await fetch(`/viewer/labels/${record.id}`).then((r) => (r.ok ? r.json() : {}));
-    if (stale()) return;
-    names = found;
   }
-  const foundParts = await fetch(`/viewer/mesh-parts/${record.id}`)
-    .then((r) => (r.ok ? r.json() : []))
-    .catch(() => []);
-  if (stale()) return;
-  parts = Array.isArray(foundParts) ? foundParts : [];
-  const meshed = await loadMesh(record, stale);
-  if (stale()) return;
-  renderOrgans();
   if (!meshed && mode === "3d") mode = "slices";
   applyMode();
   setStatus(meshed ? "" : "No mesh for this result: showing slices.");
 }
 
-// The mesh in the chosen style (results from before textures have only the coloured one); false when there is none.
-// The old mesh stays up until the new one has loaded, so switching styles doesn't flash an empty scene.
+// The result's mesh: the textured file, which draws both styles, or an older result's coloured one (results from before
+// textures have only that); false when there is none. The old mesh stays up until the new one has loaded.
+let meshKind = null;
 async function loadMesh(record, stale) {
-  const kind = [`mesh-${style}`, "mesh-coloured"].find((k) => hasFile(record, k));
+  const kind = ["mesh-textured", "mesh-coloured"].find((k) => hasFile(record, k));
   if (!kind) return false;
   const mesh = await NVMesh.loadFromUrl({ url: `/files/${record.id}-${kind}`, name: `${kind}.mz3`, gl: nv.gl });
   if (stale()) return false;
   for (const part of parts) part.centre = partCentre(mesh.pts, part);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
-  const program = nv.meshShaders[SOFT_SHADER].shader.program;
-  nv.gl.useProgram(program);
-  const textured = kind === "mesh-textured";
-  nv.gl.uniform1f(nv.gl.getUniformLocation(program, "textured"), textured ? 1 : 0);
-  $("organ-list").dataset.style = textured ? "textured" : "coloured";
+  meshKind = kind;
   nv.addMesh(mesh);
   nv.setMeshShader(mesh.id, SOFT_SHADER);
+  applyStyle();
   return true;
+}
+
+// The chosen style on the mesh shown: only the shader's switches change, nothing is downloaded. An older coloured mesh
+// can only be drawn in its colours.
+function applyStyle() {
+  const program = nv.meshShaders[SOFT_SHADER].shader.program;
+  nv.gl.useProgram(program);
+  const indexed = meshKind === "mesh-textured";
+  const textured = indexed && style === "textured";
+  nv.gl.uniform1f(nv.gl.getUniformLocation(program, "textured"), textured ? 1 : 0);
+  nv.gl.uniform1f(nv.gl.getUniformLocation(program, "tissueIndexed"), indexed ? 1 : 0);
+  $("organ-list").dataset.style = textured ? "textured" : "coloured";
+  nv.drawScene();
 }
 
 let lastRecords = [];
@@ -1211,18 +1232,9 @@ $("style").onclick = (event) => {
   if (!event.target.dataset.style || event.target.dataset.style === style) return;
   style = event.target.dataset.style;
   document.querySelectorAll("#style button").forEach((b) => b.classList.toggle("on", b.dataset.style === style));
-  const record = lastRecords.find((r) => r.id === current);
-  if (!record) return;
-  // queued behind any load in progress, like `show`
-  loading = loading.catch(() => {}).then(async () => {
-    if (current !== record.id) return;
-    setStatus("Loading mesh…", "busy");
-    await loadMesh(record, () => current !== record.id);
-    updateOrganSwatches();
-    applyMode();
-    setStatus("");
-  });
-  loading.catch((e) => setStatus(String(e), "error"));
+  if (!nv.meshes.length) return;
+  applyStyle();
+  updateOrganSwatches();
 };
 $("labelOpacity").oninput = () => { if (mode === "slices" && nv.volumes[1]) nv.setOpacity(1, Number($("labelOpacity").value)); };
 $("meshOpacity").oninput = () => {

@@ -89,7 +89,9 @@ while one of its files is open.
 
 ### `GET /files/{file_id}`
 
-Download a file's raw bytes.
+Download a file's raw bytes. The label map is sent gzip-encoded (`Content-Encoding: gzip`, about 50 times
+smaller) to clients whose `Accept-Encoding` includes `gzip`; HTTP libraries that send it unpack it themselves, so
+the bytes they hand over are the same either way.
 
 **Parameters**
 
@@ -109,7 +111,7 @@ A single file. Download it with `GET /files/{file_id}`.
 | -- | -- | -- | -- |
 | `id` | `string` | yes | Use with `GET /files/{file_id}`. |
 | `file_type` | [`FileType`](#filetype) | yes |  |
-| `mesh_style` | [`MeshStyle`](#meshstyle) \| `null` | no | Set for `mz3` files only. Show one style at a time and switch between them to toggle colours and textures. |
+| `mesh_style` | [`MeshStyle`](#meshstyle) \| `null` | no | Set for `mz3` files only. New results have only `textured`; older ones may also, or only, have `coloured`, with the same geometry. |
 
 ### `FileType`
 
@@ -144,7 +146,8 @@ Status of a processing job.
 
 ### `MeshStyle`
 
-How a mesh is coloured. Both styles of one record share the same geometry.
+How a mesh is coloured. Results list a `textured` mesh, which carries each vertex's tissue, so clients draw
+either style from it. Older results may also list a `coloured` one, or have only that.
 
 Values: `coloured`, `textured`
 
