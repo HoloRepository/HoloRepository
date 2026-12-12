@@ -761,3 +761,39 @@ def test_the_ct_is_resampled_to_a_finer_model_grid():
     _, finer, _, _ = _clean_up(image_of(label_map), model_grid, ct=image_of(ct))
     finer = sitk.GetArrayFromImage(finer)
     assert not (finer[:, 3:7, 17:22] == SKULL).any() and (finer[4:16, 2:8, 2:10] == SKULL).all()
+
+
+RIB = {name: labels.id_of(name) for name in ("right rib 6", "right rib 7", "left rib 7")}
+
+
+def ribs_map() -> np.ndarray:
+    """Right rib 7 along y, with a stretch in its middle labelled right rib 6, whose own rib runs alongside, apart."""
+    array = np.zeros((5, 40, 7), np.uint16)
+    array[2, 0:15, 2] = RIB["right rib 7"]
+    array[2, 15:18, 2] = RIB["right rib 6"]  # the stretch: touches rib 7's largest piece, apart from rib 6's
+    array[2, 18:28, 2] = RIB["right rib 7"]
+    array[2, 0:30, 5] = RIB["right rib 6"]
+    return array
+
+
+def test_a_rib_stretch_with_the_next_ribs_number_joins_the_rib_it_lies_along():
+    array = ribs_map()
+    assert postprocess.renumber_rib_stretches(array) == 1
+    assert (array[2, 0:28, 2] == RIB["right rib 7"]).all()
+    assert (array[2, 0:30, 5] == RIB["right rib 6"]).all()
+
+
+def test_rib_pieces_touching_nothing_or_the_other_side_keep_their_number():
+    array = ribs_map()
+    array[2, 15:18, 2] = 0  # rib 7 now in two pieces with a gap: nothing to renumber
+    array[2, 30:33, 2] = RIB["left rib 7"]  # a piece of the left rib touching the right rib 7: not its neighbour
+    array[4, 0:20, 6] = RIB["left rib 7"]
+    before = array.copy()
+    assert postprocess.renumber_rib_stretches(array) == 0
+    np.testing.assert_array_equal(array, before)
+
+
+def test_clean_up_renumbers_rib_stretches():
+    image = sitk.GetImageFromArray(ribs_map())
+    cleaned = postprocess.clean_up(image, scale=None).image
+    assert (sitk.GetArrayFromImage(cleaned)[2, 0:28, 2] == RIB["right rib 7"]).all()

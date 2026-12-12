@@ -5,7 +5,8 @@
    second label, or background;
 2. stray pieces of organs that should be one piece (the prototype's rule);
 3. limb-girdle pieces on the wrong side of the spine take the other side's label;
-4. pieces far from the rest of their structure are dropped (after 3, so a swapped piece is relabelled, not dropped).
+4. pieces far from the rest of their structure are dropped (after 3, so a swapped piece is relabelled, not dropped);
+5. a stretch of rib carrying a neighbouring rib's number joins the rib it lies along.
 
 `missing_organs` then says which major organs are missing though the scan covers them.
 
@@ -73,6 +74,12 @@ def _volume(box: Box) -> int:
 
 def _union(boxes: list[Box]) -> Box:
     return tuple(slice(min(b[d].start for b in boxes), max(b[d].stop for b in boxes)) for d in range(len(boxes[0])))
+
+
+def _overlap(a: Box, b: Box) -> Box | None:
+    """Where two boxes (indices in the whole array) overlap; None when they don't."""
+    both = tuple(slice(max(x.start, y.start), min(x.stop, y.stop)) for x, y in zip(a, b, strict=True))
+    return None if any(s.start >= s.stop for s in both) else both
 
 
 def _within(box: Box, sub: Box) -> Box:
@@ -602,6 +609,79 @@ def remove_distant_pieces(
 # ---------------------------------------------------------------- all of it
 
 
+# Each side's ribs, top to bottom: a rib's neighbours are the ones above and below it on the same side.
+RIBS = {side: [labels.id_of(f"{side} rib {n}") for n in range(1, 13)] for side in ("left", "right")}
+
+
+def renumber_rib_stretches(array: np.ndarray) -> int:
+    """A piece of a rib that isn't that rib's largest, and touches the largest piece of the rib above or below it (same
+    side), takes that rib's number (the one it touches over more voxels, if both), in place; returns how many pieces
+    moved. All decided on the map as it was, then applied. (A piece never touches the rest of its own rib: it would be
+    one piece with it.)
+
+    The model sometimes gives a stretch of one rib the next rib's number: the rib then shows a gap (that stretch is
+    meshed with the other rib) and the other rib a stray piece. Measured on 89 TotalSegmentator scans averaged into
+    5 mm slices (cream), after the rest of the clean-up: ribs in pieces 14.1% -> 5.2%, rib Dice 0.8706 -> 0.8756; 120
+    ribs better by 0.01 or more, 5 worse. Filling the gaps left between a rib's pieces was tried and dropped: most of
+    what it filled lay outside the rib."""
+    boxes = ndimage.find_objects(array, max_label=max(max(ids) for ids in RIBS.values()))
+    mains: dict[int, tuple[Box, np.ndarray]] = {}
+
+    def main_piece(label_id: int) -> tuple[Box, np.ndarray]:
+        """The rib's largest piece: its box, and the piece in it."""
+        if label_id not in mains:
+            box = cast(Box, boxes[label_id - 1])
+            pieces, _, sizes = _pieces(array[box], label_id)
+            mains[label_id] = box, pieces == sizes.argmax()
+        return mains[label_id]
+
+    moves: list[tuple[np.ndarray, int]] = []
+    for ids in RIBS.values():
+        for index, label_id in enumerate(ids):
+            if boxes[label_id - 1] is None:
+                continue
+            neighbours = [ids[i] for i in (index - 1, index + 1) if 0 <= i < len(ids) and boxes[ids[i] - 1] is not None]
+            if not neighbours:
+                continue
+            box = tuple(slice(max(0, s.start - 1), s.stop + 1) for s in cast(Box, boxes[label_id - 1]))
+            region = array[box]
+            pieces, count, sizes = _pieces(region, label_id)
+            if count < 2:
+                continue
+            near = {}  # each neighbour's largest piece, within this box
+            for other in neighbours:
+                other_box, piece = main_piece(other)
+                overlap = _overlap(box, other_box)
+                if overlap is None:
+                    continue
+                mask = np.zeros(region.shape, bool)
+                mask[tuple(slice(o.start - b.start, o.stop - b.start) for o, b in zip(overlap, box, strict=True))] = (
+                    piece[
+                        tuple(
+                            slice(o.start - b.start, o.stop - b.start) for o, b in zip(overlap, other_box, strict=True)
+                        )
+                    ]
+                )
+                near[other] = mask
+            if not near:
+                continue
+            largest = int(sizes.argmax())
+            for number in range(1, count + 1):
+                if number == largest:
+                    continue
+                piece = pieces == number
+                ring = ndimage.binary_dilation(piece, CONNECTIVITY) & ~piece
+                touches = {other: int(np.count_nonzero(ring & mask)) for other, mask in near.items()}
+                other = max(touches, key=touches.__getitem__)
+                if touches[other] > 0:
+                    moves.append((np.argwhere(piece) + [s.start for s in box], other))
+    for where, other in moves:
+        array[tuple(where.T)] = other
+    if moves:
+        log.info("Ribs: %d stretches given the number of the rib they lie along", len(moves))
+    return len(moves)
+
+
 class Cleaned(NamedTuple):
     image: sitk.Image
     dropped_ml: dict[str, float]  # by the height check, per structure
@@ -637,6 +717,7 @@ def clean_up(
     if midline is not None:
         swap_sides(array, label_map, midline, found)
     remove_distant_pieces(array, label_map, exempt, found)
+    renumber_rib_stretches(array)
     cleaned = sitk.GetImageFromArray(array)
     cleaned.CopyInformation(label_map)
     return Cleaned(cleaned, dropped, midline)
