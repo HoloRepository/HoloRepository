@@ -238,6 +238,8 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     job_id = server.post(nifti(tmp_path)).json()["id"]
     wait(server, job_id, "done")
     (folder_of(job_id, tmp_path) / "mesh-coloured.mz3").write_bytes(b"mesh")  # meshing is a stand-in here
+    parts = [{"label": 1, "first_vertex": 0, "vertex_count": 3, "first_face": 0, "face_count": 1}]
+    (folder_of(job_id, tmp_path) / "mesh-parts.json").write_text(json.dumps(parts), encoding="utf-8")
 
     assert server.client.get("/job-status", params={"job_id": job_id}).json() == {
         "status": "done",
@@ -251,7 +253,9 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
         (f"{job_id}-labels", "nifti_segmented", None),
         (f"{job_id}-label-table", "label_table", None),
         (f"{job_id}-mesh-coloured", "mz3", "coloured"),
+        (f"{job_id}-mesh-parts", "mesh_parts", None),
     ]
+    assert server.client.get(f"/files/{job_id}-mesh-parts").json() == parts
     table = server.client.get(f"/files/{job_id}-label-table").json()
     assert table == json.loads((folder_of(job_id, tmp_path) / "labels.json").read_text(encoding="utf-8"))
     assert server.client.get(f"/files/{job_id}-mesh-coloured").content == b"mesh"
@@ -317,10 +321,10 @@ def test_delete_removes_record_and_files(server, tmp_path):
     folder = folder_of(job_id, tmp_path)
     folder.mkdir(parents=True)
     (folder / "run.json").write_text(json.dumps({"status": "done"}), encoding="utf-8")
-    for name in ("ct.nii", "labels.nii", "labels.json", "mesh-coloured.mz3", "mesh-textured.mz3"):
+    for name in ("ct.nii", "labels.nii", "labels.json", "mesh-coloured.mz3", "mesh-textured.mz3", "mesh-parts.json"):
         (folder / name).write_bytes(b"scan output")
     (record,) = server.client.get("/records").json()
-    assert len(record["files"]) == 5
+    assert len(record["files"]) == 6
 
     response = server.client.delete(f"/records/{job_id}")
     assert response.status_code == 204

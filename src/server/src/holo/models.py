@@ -31,6 +31,10 @@ class FileType(StrEnum):
     `brain`, an organ's own kind (`liver`, `kidney`, `heart`, `lung`, `gut`, ...) or `other`. The server's viewer groups
     by it: `artery` and `vein` as blood vessels, `bone` as bones, `muscle` as muscles, `nerve` and `brain` as the
     nervous system, `other` as other structures, the rest as internal organs. Clients should treat values they don't know as `other`.
+    `mesh_parts` is JSON: where each structure is in the record's `textured` mesh, one entry per label in the mesh's
+    order, e.g. `[{"label": 1, "first_vertex": 0, "vertex_count": 2400, "first_face": 0, "face_count": 4796}, ...]`,
+    so a client can hide or fade one structure by drawing only the other ranges. Listed when the job wrote it (jobs
+    meshed before it existed don't have it).
     Clients should ignore file types they don't know.
     """
 
@@ -38,6 +42,7 @@ class FileType(StrEnum):
     nifti_segmented = "nifti_segmented"
     label_table = "label_table"
     mz3 = "mz3"
+    mesh_parts = "mesh_parts"
 
 
 class MeshStyle(StrEnum):
