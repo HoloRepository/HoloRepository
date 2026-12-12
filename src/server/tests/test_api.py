@@ -1,5 +1,6 @@
 import contextlib
 import gc
+import io
 import json
 import logging
 import math
@@ -450,6 +451,38 @@ def test_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
     assert_error(response, 413, "scan_too_large")
     assert response.json()["detail"] == "The scan has 480 voxels, over this server's limit of 479."
     assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_over_size_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    response = server.post(io.BytesIO(bytes(2**20)))
+    assert_error(response, 413, "upload_too_large")
+    assert response.json()["detail"] == "The upload is over this server's limit of 1 MB."
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_without_length_cut_off_at_size_limit(server, tmp_path, monkeypatch):
+    """A chunked upload has no Content-Length: refused once the limit has arrived."""
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    pieces = (bytes(2**18) for _ in range(8))  # 2 MB
+    response = server.client.post(
+        "/new-job", content=pieces, headers={"content-type": "multipart/form-data; boundary=x"}
+    )
+    assert_error(response, 413, "upload_too_large")
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_under_size_limit_accepted(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    assert server.post(nifti(tmp_path)).status_code == 200
+
+
+def test_zip_over_file_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    write_series(tmp_path / "s", n=6)
+    monkeypatch.setenv("HOLO_MAX_ZIP_FILES", "5")
+    response = server.post(zip_upload(tmp_path / "s"), "dicom")
+    assert_error(response, 413, "upload_too_large")
+    assert response.json()["detail"] == "The ZIP has 6 files, over this server's limit of 5"
 
 
 @pytest.mark.parametrize(

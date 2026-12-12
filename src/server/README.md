@@ -36,7 +36,7 @@ Data (model files, logs, jobs) lives in `HOLO_DATA_DIR`, by default the per-user
 curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver http://127.0.0.1:8000/new-job
 ```
 
-- `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413`.
+- `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413` (`scan_too_large`), and an upload over an upload limit below `413` (`upload_too_large`).
 - `addons` (optional, repeat for each): TotalSegmentator models run after NV-Segment-CT, each adding structures to the label map. Skipped when its organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
 - Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request several add-ons.
 
@@ -82,9 +82,12 @@ While a job waits or runs, `GET /job-status` also gives `queue_position` and `et
 | `HOLO_DATA_DIR` | per-user app-data folder | models, logs, jobs |
 | `HOLO_LOG_LEVEL` | `INFO` | `debug` for more detail |
 | `HOLO_MAX_VOXELS` | `200000000` | largest scan a job takes; larger uploads get `413` |
+| `HOLO_MAX_UPLOAD_MB` | `8192` | largest upload as sent; refused while it arrives, before it fills the disk |
+| `HOLO_MAX_EXTRACTED_MB` | `16384` | largest a ZIP's contents, or a `.nii.gz` image, may be once unpacked |
+| `HOLO_MAX_ZIP_FILES` | `50000` | most files a DICOM ZIP may hold |
 | `HOLO_TOTALSEG_LICENSE` | unset | your TotalSegmentator licence number, for the licensed add-ons (see Jobs) |
 
-The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
+The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. The upload limits are disk guards: one series is under 0.5 GB unpacked (200 M voxels of 2-byte pixels), but a whole study exported in one ZIP (several contrast phases at 0.6 mm, reformats) can pass 2 GB and 10,000 files, and the server picks one series from it. They stop a runaway upload or a ZIP bomb, which unpacks to terabytes, without refusing real studies. A new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
 
 ## Tests
 

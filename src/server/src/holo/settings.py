@@ -7,6 +7,12 @@ from pathlib import Path
 
 # Largest scan a job takes (memory guard): just above the largest scan tested, 192.4 M voxels (512 x 512 x 734).
 MAX_VOXELS = 200_000_000
+# Upload limits (disk guards): the upload as sent, a ZIP's or a .nii.gz's contents once unpacked, and a ZIP's number of
+# files. One series is under 0.5 GB unpacked (MAX_VOXELS of 2-byte pixels), but a whole study exported in one ZIP (4
+# contrast phases at 0.6 mm, reformats) can pass 2 GB and 10,000 files, and the server picks one series from it.
+MAX_UPLOAD_MB = 8192
+MAX_EXTRACTED_MB = 16384
+MAX_ZIP_FILES = 50_000
 
 
 def data_dir() -> Path:
@@ -43,3 +49,18 @@ def totalseg_license() -> str | None:
 def max_voxels() -> int:
     """$HOLO_MAX_VOXELS, or MAX_VOXELS."""
     return int(os.environ.get("HOLO_MAX_VOXELS", MAX_VOXELS))
+
+
+def max_upload_bytes() -> int:
+    """$HOLO_MAX_UPLOAD_MB, or MAX_UPLOAD_MB, in bytes."""
+    return int(os.environ.get("HOLO_MAX_UPLOAD_MB", MAX_UPLOAD_MB)) * 2**20
+
+
+def max_extracted_bytes() -> int:
+    """$HOLO_MAX_EXTRACTED_MB, or MAX_EXTRACTED_MB, in bytes."""
+    return int(os.environ.get("HOLO_MAX_EXTRACTED_MB", MAX_EXTRACTED_MB)) * 2**20
+
+
+def max_zip_files() -> int:
+    """$HOLO_MAX_ZIP_FILES, or MAX_ZIP_FILES."""
+    return int(os.environ.get("HOLO_MAX_ZIP_FILES", MAX_ZIP_FILES))

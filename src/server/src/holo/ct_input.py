@@ -14,6 +14,7 @@ import numpy as np
 import SimpleITK as sitk
 
 from holo.models import UploadType
+from holo.settings import max_extracted_bytes, max_zip_files
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,14 @@ class UploadError(Exception):
     """Rejected upload, the message is shown to the client"""
 
 
+class UploadTooLarge(UploadError):
+    """Over one of this server's upload limits (413 rather than 400); the message says which."""
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / 2**20:,.0f} MB"
+
+
 def read_upload(file: BinaryIO, file_type: UploadType) -> sitk.Image:
     """ZIP of DICOM or NIfTI → Int16 HU CT, original grid."""
     if file_type == UploadType.dicom:
@@ -45,7 +54,9 @@ def read_upload(file: BinaryIO, file_type: UploadType) -> sitk.Image:
 def extracted_zip(file: BinaryIO) -> Generator[Path]:
     """Extract a ZIP upload into a temporary folder that is deleted afterwards, also on error.
 
-    The whole upload is rejected if any entry is a symlink or would land outside the folder.
+    The whole upload is rejected if any entry is a symlink or would land outside the folder, and with UploadTooLarge if
+    it holds more files than max_zip_files() or unpacks to more than max_extracted_bytes(): checked from the listing
+    first, then counted while unpacking, so a ZIP whose listing understates its sizes is stopped all the same.
     """
     file.seek(0)
     if not zipfile.is_zipfile(file):
@@ -55,17 +66,38 @@ def extracted_zip(file: BinaryIO) -> Generator[Path]:
         root = Path(temp).resolve()
         try:
             with zipfile.ZipFile(file) as archive:
-                entries = [(info, safe_target(root, info)) for info in archive.infolist()]
+                infos = archive.infolist()
+                files, limit = sum(not info.is_dir() for info in infos), max_zip_files()
+                if files > limit:
+                    raise UploadTooLarge(f"The ZIP has {files:,} files, over this server's limit of {limit:,}")
+                room = max_extracted_bytes()
+                if (size := sum(info.file_size for info in infos)) > room:
+                    raise UploadTooLarge(
+                        f"The ZIP unpacks to {_megabytes(size)}, over this server's limit of {_megabytes(room)}"
+                    )
+                entries = [(info, safe_target(root, info)) for info in infos]
                 for info, target in entries:
                     if info.is_dir():
                         target.mkdir(parents=True, exist_ok=True)
                         continue
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(info) as source, target.open("wb") as out:
-                        shutil.copyfileobj(source, out)  # streamed, never the whole file in memory
+                        room = _copy_within(source, out, room)  # streamed, never the whole file in memory
         except ZIP_ERRORS as error:
             raise UploadError("The ZIP file is damaged or can't be read") from error
         yield root
+
+
+def _copy_within(source: BinaryIO, out: BinaryIO, room: int) -> int:
+    """Copies source to out in pieces; UploadTooLarge past `room` bytes. Returns the room left."""
+    while piece := source.read(2**20):
+        room -= len(piece)
+        if room < 0:
+            raise UploadTooLarge(
+                f"The ZIP unpacks to more than this server's limit of {_megabytes(max_extracted_bytes())}"
+            )
+        out.write(piece)
+    return room
 
 
 def safe_target(root: Path, info: zipfile.ZipInfo) -> Path:
@@ -151,6 +183,21 @@ def check_slices(files: list[str]) -> list[str]:
     return [files[i] for i in order]
 
 
+def check_unpacked_size(path: Path) -> None:
+    """UploadTooLarge when the NIfTI file's image, by its header, takes more than max_extracted_bytes() once read (a
+    small .nii.gz can unpack to many GB); RuntimeError when it isn't NIfTI."""
+    reader = sitk.ImageFileReader()
+    reader.SetImageIO("NiftiImageIO")
+    reader.SetFileName(str(path))
+    reader.ReadImageInformation()
+    sample = sitk.GetArrayViewFromImage(sitk.Image([1] * reader.GetDimension(), reader.GetPixelID()))
+    size = int(np.prod(reader.GetSize(), dtype=np.int64)) * sample.itemsize * max(1, reader.GetNumberOfComponents())
+    if size > (room := max_extracted_bytes()):
+        raise UploadTooLarge(
+            f"The NIfTI image takes {_megabytes(size)}, over this server's limit of {_megabytes(room)}"
+        )
+
+
 def read_nifti(file: BinaryIO) -> sitk.Image:
     """One NIfTI file (.nii or .nii.gz, told apart by content) as a 3D image; 4D keeps the first time point."""
     file.seek(0)
@@ -161,6 +208,7 @@ def read_nifti(file: BinaryIO) -> sitk.Image:
         with path.open("wb") as out:
             shutil.copyfileobj(file, out)  # SimpleITK reads from a path; streamed, not held in memory
         try:
+            check_unpacked_size(path)
             image = sitk.ReadImage(str(path), imageIO="NiftiImageIO")  # fails unless the content is NIfTI
         except RuntimeError as error:
             raise UploadError("The file is not a NIfTI file or is damaged") from error

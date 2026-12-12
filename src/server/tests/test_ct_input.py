@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 
-from holo.ct_input import UploadError, ras_affine, read_upload, write_ct
+from holo.ct_input import UploadError, UploadTooLarge, _copy_within, ras_affine, read_upload, write_ct
 from holo.models import UploadType
 
 ANGLE = np.radians(30)
@@ -277,3 +277,44 @@ def test_ras_affine_matches_the_written_nifti(tmp_path):
     assert nifti.affine is not None
     np.testing.assert_allclose(nifti.affine, ras_affine(image), atol=1e-4)
     np.testing.assert_array_equal(np.asarray(nifti.dataobj), sitk.GetArrayFromImage(image).transpose(2, 1, 0))
+
+
+# ---------------------------------------------------------------- upload limits
+
+
+def test_zip_over_file_limit_rejected(tmp_path, monkeypatch):
+    write_series(tmp_path / "s", n=6)
+    monkeypatch.setenv("HOLO_MAX_ZIP_FILES", "5")
+    with pytest.raises(UploadTooLarge, match="The ZIP has 6 files, over this server's limit of 5"):
+        read_upload(zip_upload(tmp_path / "s"), UploadType.dicom)
+
+
+def test_zip_at_file_limit_accepted(tmp_path, monkeypatch):
+    write_series(tmp_path / "s", n=6)
+    monkeypatch.setenv("HOLO_MAX_ZIP_FILES", "6")
+    assert read_upload(zip_upload(tmp_path / "s"), UploadType.dicom).GetSize()[2] == 6
+
+
+def test_zip_unpacking_over_limit_rejected(monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_EXTRACTED_MB", "1")
+    upload = zip_upload(entries=[("a.dcm", bytes(2**20), 0o644), ("b.dcm", b"x", 0o644)])  # 1 MB + 1 byte
+    with pytest.raises(UploadTooLarge, match="The ZIP unpacks to 1 MB, over this server's limit of 1 MB"):
+        read_upload(upload, UploadType.dicom)
+
+
+def test_unpacking_stopped_past_the_room_left():
+    """Counted while unpacking too, so a ZIP whose listing understates its sizes is stopped all the same."""
+    out = io.BytesIO()
+    assert _copy_within(io.BytesIO(bytes(100)), out, 150) == 50
+    with pytest.raises(UploadTooLarge):
+        _copy_within(io.BytesIO(bytes(100)), out, 99)
+
+
+def test_nifti_unpacking_over_limit_rejected(tmp_path, monkeypatch):
+    """A .nii.gz is checked by its header before it is read: 2 x 1024 x 512 Int16 voxels take 2 MB."""
+    _, upload = nifti_upload(tmp_path, np.zeros((2, 1024, 512), np.int16), gz=True)
+    monkeypatch.setenv("HOLO_MAX_EXTRACTED_MB", "1")
+    with pytest.raises(UploadTooLarge, match="The NIfTI image takes 2 MB, over this server's limit of 1 MB"):
+        read_upload(upload, UploadType.nifti)
+    monkeypatch.setenv("HOLO_MAX_EXTRACTED_MB", "2")
+    assert read_upload(upload, UploadType.nifti).GetSize() == (512, 1024, 2)

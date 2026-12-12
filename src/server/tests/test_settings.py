@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from holo.settings import data_dir
+from holo.settings import data_dir, max_extracted_bytes, max_upload_bytes, max_zip_files
 
 
 def test_env_var_wins(monkeypatch, tmp_path):
@@ -48,3 +48,13 @@ def test_totalseg_license(monkeypatch, value, expected):
     else:
         monkeypatch.setenv("HOLO_TOTALSEG_LICENSE", value)
     assert totalseg_license() == expected
+
+
+def test_upload_limits_default_and_from_env(monkeypatch):
+    for name in ("HOLO_MAX_UPLOAD_MB", "HOLO_MAX_EXTRACTED_MB", "HOLO_MAX_ZIP_FILES"):
+        monkeypatch.delenv(name, raising=False)
+    assert (max_upload_bytes(), max_extracted_bytes(), max_zip_files()) == (8 * 2**30, 16 * 2**30, 50_000)
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "100")
+    monkeypatch.setenv("HOLO_MAX_EXTRACTED_MB", "200")
+    monkeypatch.setenv("HOLO_MAX_ZIP_FILES", "300")
+    assert (max_upload_bytes(), max_extracted_bytes(), max_zip_files()) == (100 * 2**20, 200 * 2**20, 300)
