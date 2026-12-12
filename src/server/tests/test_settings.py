@@ -27,3 +27,24 @@ def test_default_per_platform(monkeypatch, platform, env, expected):
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(sys, "platform", platform)
     assert data_dir() == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None),
+        ("  ", None),
+        ("aca_ABCDEFGHIJ1234", "aca_ABCDEFGHIJ1234"),
+        (" aca_ABCDEFGHIJ1234\n", "aca_ABCDEFGHIJ1234"),  # pasted with a newline
+        ("aca_short", None),  # not a licence number: ignored, with a warning
+        ("xyz_ABCDEFGHIJ1234", None),
+    ],
+)
+def test_totalseg_license(monkeypatch, value, expected):
+    from holo.settings import totalseg_license
+
+    if value is None:
+        monkeypatch.delenv("HOLO_TOTALSEG_LICENSE", raising=False)
+    else:
+        monkeypatch.setenv("HOLO_TOTALSEG_LICENSE", value)
+    assert totalseg_license() == expected

@@ -77,6 +77,15 @@ VIEWER_HTML = """<!doctype html>
   h1 { font-size: 16px; margin: 0; }
   h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
   label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  #vessel-addons { margin: 6px 0; }
+  #vessel-addons summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  #vessel-addons summary label { margin: 0; }
+  #vessel-addons summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
+  #vessel-addons[open] summary::after { content: "▾"; }
+  #vessel-count { color: var(--muted); font-size: 12px; }
+  #vessel-list { margin-left: 22px; }
+  #vessel-list label { margin: 4px 0; }
+  .hint { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
   input[type=file] { width: 100%; color: var(--muted); }
   input[type=range] { flex: 1; }
   button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 12px;
@@ -89,9 +98,17 @@ VIEWER_HTML = """<!doctype html>
   #status { min-height: 20px; color: var(--muted); }
   #status.done { color: var(--ok); } #status.error { color: var(--err); } #status.busy { color: var(--warn); }
   #records { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-  #records button { width: 100%; text-align: left; background: transparent; color: var(--text);
-    border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12px; }
+  #records li { display: flex; gap: 4px; }
+  #records button { background: transparent; color: var(--text); border: 1px solid var(--line); font-size: 12px; }
+  #records button.open { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; }
+  #records button.open.id { font-family: ui-monospace, monospace; }
   #records button.on { border-color: var(--accent); }
+  #records button.icon { flex: none; width: 28px; padding: 0; color: var(--muted); }
+  #records button.icon:hover { color: var(--text); }
+  #records button.danger { color: var(--err); }
+  #records input { flex: 1; min-width: 0; font-size: 12px; }
+  #records .ask { flex: 1; align-self: center; font-size: 12px; color: var(--err); }
   #organ-sidebar { width: 260px; min-height: 0; overflow: auto; background: var(--panel);
     border-left: 1px solid var(--line); }
   #organ-sidebar > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center;
@@ -147,9 +164,25 @@ VIEWER_HTML = """<!doctype html>
   <section>
     <h2>New job</h2>
     <form id="upload">
-      <input id="file" type="file" accept=".nii,.nii.gz,.zip" required>
+      <!-- .gz too: macOS file pickers match only the last extension, so .nii.gz alone greys out .nii.gz files -->
+      <input id="file" type="file" accept=".nii,.nii.gz,.gz,.zip" required>
       <label><input type="checkbox" name="addons" value="kidney"> Kidney cysts add-on</label>
-      <label><input type="checkbox" name="addons" value="liver"> Liver vessels add-on</label>
+      <!-- A dropdown: the box ticks every vessel add-on; the rest of the line opens the list to pick some. -->
+      <details id="vessel-addons">
+        <summary>
+          <label><input id="all-vessels" type="checkbox" aria-label="All vessels add-ons"></label>
+          <span>Vessel add-ons</span> <span id="vessel-count">(none)</span>
+        </summary>
+        <div id="vessel-list">
+        <label><input type="checkbox" name="addons" value="liver"> Liver vessels</label>
+        <label><input type="checkbox" name="addons" value="lung_vessels"> Lung arteries and veins</label>
+        <label><input type="checkbox" name="addons" value="neck_vessels"> Neck arteries and veins</label>
+        <label><input type="checkbox" name="addons" value="coronary_arteries"> Coronary arteries *</label>
+        <label><input type="checkbox" name="addons" value="abdominal_arteries"> Abdominal arteries *</label>
+        <label><input type="checkbox" name="addons" value="venous_sinuses"> Brain venous sinuses *</label>
+        <p class="hint">* Needs a TotalSegmentator licence on the server.</p>
+        </div>
+      </details>
       <button id="run" type="submit">Segment</button>
     </form>
     <p id="status"></p>
@@ -983,6 +1016,92 @@ async function loadMesh(record, stale) {
 }
 
 let lastRecords = [];
+// The row being renamed or asked about deleting: { id, action: "rename" | "delete" }, or null.
+let editing = null;
+
+function iconButton(text, title, onclick, extra = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `icon ${extra}`.trim();
+  button.textContent = text;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.onclick = onclick;
+  return button;
+}
+
+// What the server said went wrong, from a failed fetch.
+async function failure(r) {
+  const body = await r.json().catch(() => ({}));
+  return typeof body.detail === "string" ? body.detail : `The server answered ${r.status}.`;
+}
+
+async function rename(record, name) {
+  const r = await fetch(`/records/${record.id}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+  });
+  if (!r.ok) throw new Error(await failure(r));
+  editing = null;
+  await loadRecords();
+}
+
+async function remove(record) {
+  const r = await fetch(`/records/${record.id}`, { method: "DELETE" });
+  if (!r.ok) throw new Error(await failure(r));
+  editing = null;
+  const records = await loadRecords();
+  if (record.id !== current) return;
+  if (records.length) return show(records[0]);
+  // nothing left to show
+  current = null;
+  for (const m of [...nv.meshes]) nv.removeMesh(m);
+  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+  parts = [];
+  renderOrgans("No result open.");
+}
+
+function recordRow(record) {
+  const li = document.createElement("li");
+  const reportError = (e) => setStatus(e.message ?? String(e), "error");
+  const cancel = () => { editing = null; renderRecords(lastRecords); };
+  if (editing?.id === record.id && editing.action === "rename") {
+    const input = document.createElement("input");
+    input.value = record.name ?? "";
+    input.placeholder = record.id.slice(0, 12);
+    input.maxLength = 100;
+    input.setAttribute("aria-label", "New name");
+    const save = () => {
+      const name = input.value.trim();
+      if (!name) return cancel();
+      rename(record, name).catch(reportError);
+    };
+    input.onkeydown = (event) => {
+      if (event.key === "Enter") save();
+      if (event.key === "Escape") cancel();
+    };
+    li.append(input, iconButton("✓", "Save name", save), iconButton("✕", "Cancel", cancel));
+    queueMicrotask(() => { input.focus(); input.select(); });
+    return li;
+  }
+  if (editing?.id === record.id && editing.action === "delete") {
+    const ask = document.createElement("span");
+    ask.className = "ask";
+    ask.textContent = `Delete ${record.name ?? record.id.slice(0, 12)}?`;
+    li.append(ask, iconButton("✓", "Delete for good", () => remove(record).catch(reportError), "danger"),
+      iconButton("✕", "Keep it", cancel));
+    return li;
+  }
+  const open = document.createElement("button");
+  open.className = record.name ? "open" : "open id";
+  open.textContent = record.name ?? record.id.slice(0, 12);
+  open.title = record.name ? `${record.name} (${record.id})` : record.id;
+  open.classList.toggle("on", record.id === current);
+  open.onclick = () => show(record).catch(reportError);
+  const edit = (action) => () => { editing = { id: record.id, action }; renderRecords(lastRecords); };
+  li.append(open, iconButton("✎", "Rename", edit("rename")), iconButton("🗑", "Delete", edit("delete")));
+  return li;
+}
+
 function renderRecords(records) {
   const list = $("records");
   list.replaceChildren();
@@ -990,16 +1109,7 @@ function renderRecords(records) {
     list.innerHTML = '<li class="empty">No finished jobs yet.</li>';
     return;
   }
-  for (const record of records) {
-    const li = document.createElement("li");
-    const button = document.createElement("button");
-    button.textContent = record.id.slice(0, 12);
-    button.title = record.id;
-    button.classList.toggle("on", record.id === current);
-    button.onclick = () => show(record).catch((e) => setStatus(String(e), "error"));
-    li.append(button);
-    list.append(li);
-  }
+  for (const record of records) list.append(recordRow(record));
 }
 
 async function loadRecords() {
@@ -1032,6 +1142,20 @@ async function poll(jobId) {
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
 }
+
+// "All vessels" ticks or clears every vessel add-on, and shows whether some, all or none are ticked.
+const vesselBoxes = [...document.querySelectorAll("#vessel-list input[name=addons]")];
+function syncAllVessels() {
+  const ticked = vesselBoxes.filter((box) => box.checked).length;
+  $("all-vessels").checked = ticked === vesselBoxes.length;
+  $("all-vessels").indeterminate = ticked > 0 && ticked < vesselBoxes.length;
+  $("vessel-count").textContent = ticked === vesselBoxes.length ? "(all)" : ticked ? `(${ticked} of ${vesselBoxes.length})` : "(none)";
+}
+$("all-vessels").onchange = () => {
+  for (const box of vesselBoxes) box.checked = $("all-vessels").checked;
+  syncAllVessels();
+};
+for (const box of vesselBoxes) box.onchange = syncAllVessels;
 
 $("upload").onsubmit = async (event) => {
   event.preventDefault();

@@ -1,48 +1,71 @@
 """Add-ons that refine the base label map with TotalSegmentator models, looked up by name."""
 
+import itertools
 import logging
+import math
 import os
 import shutil
 import time
 from abc import ABC, abstractmethod
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import nibabel as nib
 import numpy as np
 import SimpleITK as sitk
+from scipy import ndimage
 
 from holo.ct_input import ras_affine
 from holo.devices import Device
 from holo.segmentation import labels
-from holo.settings import data_dir
+from holo.segmentation.postprocess import CONNECTIVITY, STRAY_FRACTION
+from holo.settings import data_dir, totalseg_license
 
 # TotalSegmentator keeps its weights and config under this folder; set before any of its modules is imported.
 os.environ["TOTALSEG_HOME_DIR"] = str(data_dir() / "totalsegmentator")
 
-from totalsegmentator.config import get_weights_dir, setup_nnunet
+from totalsegmentator.config import (
+    get_totalseg_dir,
+    get_weights_dir,
+    has_valid_license_offline,
+    set_license_number,
+    setup_nnunet,
+    setup_totalseg,
+)
 from totalsegmentator.libs import download_pretrained_weights
 from totalsegmentator.map_tasks_config import DEFAULT_CONFIG, TASK_CONFIGS, TASK_ID_WEIGHTS_CONFIGS
 from totalsegmentator.map_to_binary import class_map
+
+if TYPE_CHECKING:
+    import torch
+    from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 
 setup_nnunet()  # points nnU-Net at those weights (its nnUNet_* variables)
 
 log = logging.getLogger(__name__)
 
-# TotalSegmentator names → shared names, for the crop organs and the add-ons' outputs.
-SHARED_NAME = {
+# TotalSegmentator names → shared names of the organs the add-ons are cropped around.
+CROP_ORGAN = {
     "kidney_left": "left kidney",
     "kidney_right": "right kidney",
     "liver": "liver",
     "spleen": "spleen",
     "colon": "colon",
-    "kidney_cyst_left": "left kidney cyst",
-    "kidney_cyst_right": "right kidney cyst",
-    "liver_vessels": "hepatic vessel",
+    "heart": "heart",
+    "brain": "brain",
+    "lung_upper_lobe_left": "left lung upper lobe",
+    "lung_lower_lobe_left": "left lung lower lobe",
+    "lung_upper_lobe_right": "right lung upper lobe",
+    "lung_middle_lobe_right": "right lung middle lobe",
+    "lung_lower_lobe_right": "right lung lower lobe",
+    "clavicula_left": "left clavicula",
+    "clavicula_right": "right clavicula",
+    **{f"vertebrae_{level}": f"vertebrae {level}" for level in ("C1", "C5", "T1", "T4")},
 }
-DROPPED = {"liver_tumor"}  # add-on outputs left out of the label map
 MIN_ML = 2.0  # an add-on runs only when one of its main organs reaches this volume in the base map (as the demo)
+# An add-on's pieces under this volume are left out: specks (the lung model leaves ~100 per scan, 0.5-5 mL in all).
+MIN_PIECE_ML = 0.05
 
 
 class AddOn(ABC):
@@ -73,27 +96,55 @@ class TotalSegmentatorAddOn(AddOn):
     name: str
     task: str  # TotalSegmentator task name
     main: tuple[str, ...]  # shared names of the organs it is for: it runs when any of them reaches MIN_ML
+    kept: ClassVar[
+        dict[str, str]
+    ]  # the task's structures written to the label map (TotalSegmentator name → shared name)
+    # Base structures its voxels never replace (shared names): the lung-vessel model calls the left atrium "lung veins".
+    never_over: ClassVar[tuple[str, ...]] = ()
+    # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
+    absorbs: ClassVar[dict[str, str]] = {}
+    # Its structures' pieces (its own and absorbed) are kept only if they come this close (mm) to its main organs' main
+    # pieces: a "lung vein" in the pelvis is a false positive. None: kept wherever they are (an add-on whose main
+    # organs are landmarks for the crop, not the organ its structures lie in).
+    reach_mm: ClassVar[float | None] = None
+    # Its pieces under MIN_PIECE_ML are left to the base map (the lung model's specks); False keeps them all (a 4 mm
+    # kidney cyst is real).
+    drops_specks: ClassVar[bool] = True
     # Set per subclass from TotalSegmentator's task config, so an unknown name fails at import:
     config: dict[
         str, Any
     ]  # the task's settings over TotalSegmentator's defaults (trainer, resampling, model, folds, ...)
     task_id: int
-    crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around
-    margin: list[int]  # voxels added around the crop on each axis
+    licensed: bool  # TotalSegmentator's weights need a licence number (README, "Add-ons")
+    crop_ids: frozenset[int]  # shared ids of the organs the add-on is cropped around; empty: the whole scan
+    margin: list[int]  # mm added around the crop on each axis (TotalSegmentator's crop_addon)
     outputs: dict[int, int]  # add-on label value → shared id (dropped labels left out)
     main_ids: frozenset[int]
+    protected_ids: frozenset[int]
+    absorbed_ids: dict[int, int]
 
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         cls.config = {**DEFAULT_CONFIG, **TASK_CONFIGS[cls.task]}
         cls.task_id = cls.config["task_id"]
-        cls.crop_ids = frozenset(_shared_id(name) for name in cls.config["crop"])
+        cls.licensed = bool(cls.config["commercial"])
+        cls.crop_ids = frozenset(labels.id_of(CROP_ORGAN[name]) for name in cls.config["crop"] or ())
         cls.margin = list(cls.config["crop_addon"])
-        cls.outputs = {value: _shared_id(name) for value, name in class_map[cls.task].items() if name not in DROPPED}
+        classes = set(class_map[cls.task].values())
+        if unknown := cls.kept.keys() - classes:
+            raise KeyError(f"{cls.task} has no {sorted(unknown)}")
+        cls.outputs = {
+            value: labels.id_of(cls.kept[name]) for value, name in class_map[cls.task].items() if name in cls.kept
+        }
         cls.main_ids = frozenset(labels.id_of(name) for name in cls.main)
+        cls.protected_ids = frozenset(labels.id_of(name) for name in cls.never_over)
+        if stray := set(cls.absorbs.values()) - set(cls.kept.values()):
+            raise KeyError(f"{cls.name} absorbs into {sorted(stray)}, which it doesn't write")
+        cls.absorbed_ids = {labels.id_of(base): labels.id_of(own) for base, own in cls.absorbs.items()}
 
     def __init__(self) -> None:
         self.device: Device | None = None
+        self._predictors: dict[str, nnUNetPredictor] = {}  # per torch device: the model, loaded on first use
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -101,6 +152,11 @@ class TotalSegmentatorAddOn(AddOn):
     def prepare(self, device: Device) -> bool:
         self.device = device
         folder = self.weights_dir()
+        if self.licensed:
+            use_licence_from_settings()
+        if self.licensed and not _has_checkpoint(folder) and has_valid_license_offline()[0] != "yes":
+            log.info("%s add-on unavailable: its weights need a TotalSegmentator licence (README, Add-ons)", self.name)
+            return False
         if folder.is_dir() and not _has_checkpoint(folder):  # an interrupted download: fetch it again
             log.warning("%s add-on weights incomplete, downloading again: %s", self.name, folder)
             shutil.rmtree(folder)
@@ -109,7 +165,7 @@ class TotalSegmentatorAddOn(AddOn):
             start = time.perf_counter()
             try:
                 download_pretrained_weights(self.task_id)
-            except Exception:
+            except Exception, SystemExit:  # TotalSegmentator exits the process on a licence it rejects
                 log.exception("%s add-on unavailable: weights download failed", self.name)
                 return False
             log.info("Downloaded %s add-on weights in %.1f s", self.name, time.perf_counter() - start)
@@ -123,9 +179,43 @@ class TotalSegmentatorAddOn(AddOn):
         counts = np.bincount(sitk.GetArrayViewFromImage(label_map).ravel(), minlength=max(self.main_ids) + 1)
         return max(int(counts[i]) for i in self.main_ids) * float(np.prod(label_map.GetSpacing())) / 1000
 
-    def crop_mask(self, label_map: sitk.Image) -> np.ndarray:
-        """The crop organs' voxels, [Z, Y, X] uint8 on the label map's grid."""
-        return np.isin(sitk.GetArrayViewFromImage(label_map), list(self.crop_ids)).astype(np.uint8)
+    def crop_mask(self, label_map: sitk.Image, organ_ids: frozenset[int] | None = None) -> np.ndarray:
+        """The crop organs' main pieces, [Z, Y, X] uint8 on the label map's grid. The add-ons run before clean-up, and
+        a stray scrap far away (some "heart" in the pelvis) would stretch the crop over the whole scan: on a whole-body
+        CT that made the add-ons 5-25 times slower. So, as clean-up does, each organ's pieces smaller than
+        STRAY_FRACTION of its largest are left out; an organ in several real pieces (the colon) keeps them.
+        `organ_ids`: other organs' main pieces instead of the crop organs'."""
+        organ_ids = self.crop_ids if organ_ids is None else organ_ids
+        array = sitk.GetArrayViewFromImage(label_map)
+        mask = np.zeros(array.shape, np.uint8)
+        for box, organ_id in zip(ndimage.find_objects(array), itertools.count(1), strict=False):
+            if box is None or organ_id not in organ_ids:
+                continue
+            pieces, _ = ndimage.label(array[box] == organ_id, structure=CONNECTIVITY)
+            sizes = np.bincount(pieces.ravel())
+            sizes[0] = 0
+            mask[box][np.isin(pieces, np.flatnonzero(sizes >= STRAY_FRACTION * sizes.max()))] = 1
+        return mask
+
+    def near_main(self, label_map: sitk.Image) -> np.ndarray:
+        """[Z, Y, X] bool: within `reach_mm` of the main organs' main pieces (all False when there are none)."""
+        assert self.reach_mm is not None
+        mask = self.crop_mask(label_map, self.main_ids)
+        near = np.zeros(mask.shape, bool)
+        if not (boxes := [b for b in ndimage.find_objects(mask) if b is not None]):
+            return near
+        spacing = label_map.GetSpacing()[::-1]  # [Z, Y, X]
+        box = tuple(
+            slice(max(0, b.start - math.ceil(self.reach_mm / d)), min(n, b.stop + math.ceil(self.reach_mm / d)))
+            for b, d, n in zip(boxes[0], spacing, mask.shape, strict=True)
+        )  # the organs plus the reach: nothing outside it is near
+        organs = sitk.GetImageFromArray(mask[box])
+        organs.SetSpacing(label_map.GetSpacing())
+        # SimpleITK's distance map: multithreaded and float32 (scipy's EDT on a whole-body box takes GBs)
+        distance = sitk.SignedMaurerDistanceMap(organs, insideIsPositive=False, squaredDistance=False,
+                                                useImageSpacing=True)  # fmt: skip
+        near[box] = sitk.GetArrayViewFromImage(distance) <= self.reach_mm
+        return near
 
     def run(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image | None:
         ml = self.main_organ_ml(label_map)
@@ -139,17 +229,30 @@ class TotalSegmentatorAddOn(AddOn):
         for shared_id in self.outputs.values():
             if (parent := labels.BY_ID[shared_id].parent) is not None:
                 array[array == shared_id] = parent
+        for base_id, own_id in self.absorbed_ids.items():
+            array[array == base_id] = own_id
         handed = sitk.GetImageFromArray(array)
         handed.CopyInformation(image)
         return handed
 
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
         """The base map with the add-on's structures replaced by its own: base voxels of those structures go back to
-        their parent organ (NV-Segment-CT's kidney cysts → kidney), then the add-on's voxels are written over."""
+        their parent organ (NV-Segment-CT's kidney cysts → kidney), structures it supersedes become its own, then the
+        add-on's voxels are written over, except on the structures it never replaces, its pieces under MIN_PIECE_ML
+        (left to the base map) and, with `reach_mm`, pieces that don't come that close to its main organs."""
         merged = sitk.GetArrayFromImage(self.hand_back(label_map))
         found = sitk.GetArrayViewFromImage(output)
+        free = ~np.isin(merged, list(self.protected_ids)) if self.protected_ids else np.True_
+        min_voxels = MIN_PIECE_ML * 1000 / float(np.prod(label_map.GetSpacing()))
+        near = None if self.reach_mm is None else self.near_main(label_map)
+        if near is not None:  # absorbed base pieces far from the organ go: the base model's false positives
+            for own_id in set(self.absorbed_ids.values()):
+                absorbed = merged == own_id
+                merged[absorbed & ~touching(absorbed, near)] = 0
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
-            merged[found == value] = shared_id
+            mask = (found == value) & free
+            mask = without_specks(mask, min_voxels) if self.drops_specks else mask
+            merged[mask if near is None else touching(mask, near)] = shared_id
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
@@ -169,33 +272,86 @@ class TotalSegmentatorAddOn(AddOn):
         return self._predict(ct, label_map, None)
 
     def _predict(self, ct: sitk.Image, label_map: sitk.Image, device: Device | None) -> sitk.Image:
-        """TotalSegmentator crops the CT around the mask (plus the margin), runs the task and pastes the result back."""
-        from totalsegmentator.nnunet import nnUNet_predict_image  # heavy: imported on first use
+        """The task's labels inside the crop box, zero elsewhere."""
+        import torch
 
-        # nnU-Net takes "cpu" (all CPU threads) or a torch.device (one CPU thread: the GPU does the work).
-        where = "cpu" if device is None or device.type == "cpu" else device.device
-        config = self.config
-        output, _, _ = nnUNet_predict_image(
-            to_nifti(ct),
-            None,
-            self.task_id,
-            model=config["model"],
-            folds=config["folds"],
-            trainer=config["trainer"],
-            plans=config["plans"] or "nnUNetPlans",
-            resample=config["resample"],
-            crop=to_nifti(self.crop_mask(label_map), label_map),
-            crop_addon=self.margin,
-            task_name=self.task,
-            multilabel_image=True,
-            tta=False,
-            nr_threads_resampling=1,  # extra worker processes multiply RAM
-            nr_threads_saving=1,
-            skip_saving=True,
-            quiet=True,
-            device=where,  # pyright: ignore[reportArgumentType]  (typed str, also takes a torch.device)
-        )
-        return from_nifti(output, ct)
+        where = torch.device("cpu") if device is None or device.type == "cpu" else device.device
+        found = np.zeros(sitk.GetArrayViewFromImage(ct).shape, np.uint8)
+        box = self.crop_box(label_map) if self.crop_ids else (slice(0, found.shape[0]), slice(0, found.shape[1]),
+                                                               slice(0, found.shape[2]))  # fmt: skip
+        if box is not None:
+            found[box] = self.segment_box(ct, box, where)
+        image = sitk.GetImageFromArray(found)
+        image.CopyInformation(ct)
+        return image
+
+    def crop_box(self, label_map: sitk.Image) -> tuple[slice, slice, slice] | None:
+        """[Z, Y, X] box around the crop organs' main pieces plus the task's margin (mm, cut at the scan's edge), as
+        TotalSegmentator crops; None when there are none."""
+        mask = self.crop_mask(label_map)
+        box = []
+        for axis, (spacing, margin) in enumerate(zip(label_map.GetSpacing()[::-1], self.margin[::-1], strict=True)):
+            hits = np.flatnonzero(mask.any(axis=tuple(a for a in range(3) if a != axis)))
+            if not len(hits):
+                return None
+            pad = int(margin / spacing)
+            box.append(slice(max(0, int(hits[0]) - pad), min(mask.shape[axis], int(hits[-1]) + 1 + pad)))
+        return box[0], box[1], box[2]
+
+    def segment_box(self, ct: sitk.Image, box: tuple[slice, slice, slice], device: torch.device) -> np.ndarray:
+        """The task's labels for the CT inside `box`, [Z, Y, X] uint8. TotalSegmentator's steps without its files and
+        worker processes: the crop as a RAS NIfTI turned to the closest canonical orientation, resampled to the
+        task's spacing, segmented by the cached nnU-Net model, then resampled and turned back."""
+        from totalsegmentator.alignment import as_closest_canonical, undo_canonical
+        from totalsegmentator.resampling import change_spacing
+
+        use_gpu = device.type == "cuda"  # TotalSegmentator resamples on a CUDA GPU when it has one
+        voxels = sitk.GetArrayViewFromImage(ct)[box].astype(np.int32)  # [Z, Y, X], as TotalSegmentator's int32 crop
+        affine = ras_affine(ct)
+        affine[:3, 3] = (affine @ [box[2].start, box[1].start, box[0].start, 1])[:3]  # the crop's first voxel
+        crop = nib.Nifti1Image(voxels.transpose(2, 1, 0), affine)
+        canonical = as_closest_canonical(crop)
+        resample = self.config["resample"]
+        if isinstance(resample, float):
+            resample = [resample] * 3
+        network_in = canonical
+        if resample is not None:
+            network_in = change_spacing(canonical, resample, order=1, dtype=np.int32, nr_cpus=1, use_gpu=use_gpu)
+        # As nnU-Net's NibabelIOWithReorient reads it: [C, Z, Y, X] float32, spacing reversed.
+        data = np.asarray(network_in.dataobj, np.float32).transpose(2, 1, 0)[None]
+        spacing = [float(z) for z in network_in.header.get_zooms()[::-1]]
+        seg = self.predictor(device).predict_single_npy_array(data, {"spacing": spacing})
+        found = nib.Nifti1Image(np.asarray(seg, np.uint8).transpose(2, 1, 0), network_in.affine)
+        if resample is not None:
+            found = change_spacing(found, resample, canonical.shape, order=0, dtype=np.uint8, nr_cpus=1,
+                                   force_affine=canonical.affine, use_gpu=use_gpu)  # fmt: skip
+        return np.asarray(undo_canonical(found, crop).dataobj, np.uint8).transpose(2, 1, 0)
+
+    def predictor(self, device: torch.device) -> nnUNetPredictor:
+        """The task's nnU-Net model on `device`, loaded on first use and kept (about 125 MB of weights): TotalSegmentator
+        loads it again on every run, in worker processes."""
+        if (predictor := self._predictors.get(str(device))) is None:
+            from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
+            from totalsegmentator.nnunet import get_output_folder
+
+            config = self.config
+            predictor = nnUNetPredictor(
+                tile_step_size=0.5,  # TotalSegmentator's step for every task but its "total" ones
+                use_gaussian=True,
+                use_mirroring=False,  # TotalSegmentator's default: no test-time augmentation
+                perform_everything_on_device=True,
+                device=device,
+                verbose=False,
+                verbose_preprocessing=False,
+                allow_tqdm=False,
+            )
+            folder = get_output_folder(
+                self.task_id, config["trainer"], config["plans"] or "nnUNetPlans", config["model"]
+            )
+            predictor.initialize_from_trained_model_folder(folder, use_folds=config["folds"],
+                                                           checkpoint_name="checkpoint_final.pth")  # fmt: skip
+            self._predictors[str(device)] = predictor
+        return predictor
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -206,37 +362,42 @@ class TotalSegmentatorAddOn(AddOn):
         }
 
 
-def to_nifti(image: sitk.Image | np.ndarray, reference: sitk.Image | None = None) -> nib.Nifti1Image:
-    """An in-memory NIfTI (RAS, [X, Y, Z]) of a SimpleITK image, or of a [Z, Y, X] array on `reference`'s grid.
-
-    The voxels are a transposed view, not a copy: keep the image alive while the NIfTI is in use.
-    """
-    if isinstance(image, sitk.Image):
-        reference, array = image, sitk.GetArrayViewFromImage(image)
-    else:
-        array = image
-    assert reference is not None
-    return nib.Nifti1Image(array.transpose(2, 1, 0), ras_affine(reference))
-
-
-def from_nifti(nifti: nib.Nifti1Image, reference: sitk.Image) -> sitk.Image:
-    """A NIfTI on `reference`'s grid back as a SimpleITK image with exactly its geometry; raises if the grids differ."""
-    affine = nifti.affine
-    if (
-        tuple(nifti.shape) != reference.GetSize()
-        or affine is None
-        or not np.allclose(affine, ras_affine(reference), atol=1e-4)
-    ):
-        raise ValueError(
-            f"Add-on output is not on the CT's grid (shape {nifti.shape} vs {reference.GetSize()}, or its affine)"
-        )
-    image = sitk.GetImageFromArray(np.asarray(nifti.dataobj).transpose(2, 1, 0))
-    image.CopyInformation(reference)
-    return image
+def touching(mask: np.ndarray, region: np.ndarray) -> np.ndarray:
+    """`mask` without its pieces (26-connected) that have no voxel in `region`."""
+    box = ndimage.find_objects(mask.astype(np.uint8))
+    if not box:
+        return mask
+    pieces, _ = ndimage.label(mask[box[0]], structure=CONNECTIVITY)
+    hit = np.zeros(pieces.max() + 1, bool)
+    hit[np.unique(pieces[region[box[0]]])] = True
+    hit[0] = False  # the background
+    kept = np.zeros_like(mask)
+    kept[box[0]] = hit[pieces]
+    return kept
 
 
-def _shared_id(totalsegmentator_name: str) -> int:
-    return labels.id_of(SHARED_NAME[totalsegmentator_name])
+def without_specks(mask: np.ndarray, min_voxels: float) -> np.ndarray:
+    """`mask` without its pieces (26-connected) under `min_voxels`."""
+    box = ndimage.find_objects(mask.astype(np.uint8))
+    if not box:
+        return mask
+    pieces, _ = ndimage.label(mask[box[0]], structure=CONNECTIVITY)
+    big = np.bincount(pieces.ravel()) >= min_voxels
+    big[0] = False  # the background
+    kept = np.zeros_like(mask)
+    kept[box[0]] = big[pieces]
+    return kept
+
+
+def use_licence_from_settings() -> None:
+    """Save $HOLO_TOTALSEG_LICENSE in TotalSegmentator's config.json (in the data folder), readable by this user only,
+    so the licensed add-ons' weights can be downloaded. Not checked online here: a number the licence server rejects
+    makes the download fail, and the add-on unavailable."""
+    if (number := totalseg_license()) is None:
+        return
+    setup_totalseg()  # creates config.json if missing
+    set_license_number(number, skip_validation=True)
+    (get_totalseg_dir() / "config.json").chmod(0o600)
 
 
 def _has_checkpoint(folder: Path) -> bool:
@@ -245,14 +406,74 @@ def _has_checkpoint(folder: Path) -> bool:
 
 class KidneyAddOn(TotalSegmentatorAddOn):
     name, task, main = "kidney", "kidney_cysts", ("left kidney", "right kidney")
+    kept: ClassVar = {"kidney_cyst_left": "left kidney cyst", "kidney_cyst_right": "right kidney cyst"}
+    drops_specks = False
 
 
 class LiverAddOn(TotalSegmentatorAddOn):
     name, task, main = "liver", "liver_vessels", ("liver",)
+    reach_mm = 10.0  # hepatic veins leave the liver for the vena cava just outside it
+    kept: ClassVar = {"liver_vessels": "hepatic vessel"}  # not its liver tumours
+
+
+# The vessels of TotalSegmentator's other tasks; only those (a task's other structures are left out).
+LUNGS = tuple(f"{side} lung {lobe} lobe" for side, lobe in (("left", "upper"), ("left", "lower"), ("right", "upper"),
+                                                           ("right", "middle"), ("right", "lower")))  # fmt: skip
+
+
+class LungVesselsAddOn(TotalSegmentatorAddOn):
+    name, task, main = "lung_vessels", "lung_vessels", LUNGS
+    kept: ClassVar = {
+        "lung_arteries": "lung arteries",
+        "lung_veins": "lung veins",
+    }  # not its airways: the base map has them
+    never_over = ("heart",)  # its "lung veins" reach into the left atrium: 116 mL of the heart on a whole-body scan
+    absorbs: ClassVar = {"pulmonary vein": "lung veins"}  # else left as scraps between its veins
+    # The hilum: pulmonary arteries and veins leave the lungs for the heart. amos_0124's "lung vein" 259 mm away, by
+    # the hip, was the base model's "pulmonary vein".
+    reach_mm = 15.0
+
+
+class NeckVesselsAddOn(TotalSegmentatorAddOn):
+    name, task, main = "neck_vessels", "headneck_bones_vessels", tuple(f"vertebrae C{n}" for n in range(1, 8))
+    kept: ClassVar = {
+        "internal_carotid_artery_left": "left internal carotid artery",
+        "internal_carotid_artery_right": "right internal carotid artery",
+        "internal_jugular_vein_left": "left internal jugular vein",
+        "internal_jugular_vein_right": "right internal jugular vein",
+    }
+
+
+class CoronaryArteriesAddOn(TotalSegmentatorAddOn):
+    name, task, main = "coronary_arteries", "coronary_arteries", ("heart",)
+    reach_mm = 10.0  # on the heart's surface, from the aortic root
+    kept: ClassVar = {"coronary_arteries": "coronary arteries"}
+
+
+class AbdominalArteriesAddOn(TotalSegmentatorAddOn):
+    name, task, main = "abdominal_arteries", "renal_arteries", ("left kidney", "right kidney")
+    kept: ClassVar = {
+        "celiac_trunk": "celiac trunk",
+        "superior_mesenteric_artery": "superior mesenteric artery",
+        "renal_arteries": "renal arteries",
+    }
+
+
+class VenousSinusesAddOn(TotalSegmentatorAddOn):
+    name, task, main = "venous_sinuses", "brain_structures", ("brain",)
+    kept: ClassVar = {"venous_sinuses": "venous sinuses"}  # not its brain regions
 
 
 # Run order.
 ADDONS: dict[str, type[AddOn]] = {
     "kidney": KidneyAddOn,
     "liver": LiverAddOn,
+    "lung_vessels": LungVesselsAddOn,
+    "neck_vessels": NeckVesselsAddOn,
+    "coronary_arteries": CoronaryArteriesAddOn,
+    "abdominal_arteries": AbdominalArteriesAddOn,
+    "venous_sinuses": VenousSinusesAddOn,
 }
+VESSELS = tuple(
+    name for name in ADDONS if name != "kidney"
+)  # the add-ons that find vessels: the viewer's "All vessels"

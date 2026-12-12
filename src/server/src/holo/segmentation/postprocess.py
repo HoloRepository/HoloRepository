@@ -1,5 +1,6 @@
 """Clean-up of the final label map (`clean_up`), in this order:
 
+0. pieces of a bone label that aren't bone on the CT (a head rest, a positioning pad) are dropped, when the CT is given;
 1. pieces far above or below where their structure lies (heights.json, from tools/learn_heights.py) take the model's
    second label, or background;
 2. stray pieces of organs that should be one piece (the prototype's rule);
@@ -26,6 +27,7 @@ import SimpleITK as sitk
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from holo.processing.texturing import Tissue, tissue_of
 from holo.segmentation import labels
 
 log = logging.getLogger(__name__)
@@ -211,6 +213,33 @@ def remove_stray_pieces(array: np.ndarray, found: Pieces | None = None) -> None:
             found.drop(label_id, stray)
 
     _each(check, sorted(SINGLE_PIECE_IDS & found.boxes.keys()), found.size)
+
+
+# ---------------------------------------------------------------- not bone
+
+BONE_IDS = frozenset(i for i, label in labels.BY_ID.items() if tissue_of(label.name) == Tissue.bone)
+# A bone piece whose median CT value is below this is foam or air, not bone. On the 89 TotalSegmentator scans
+# (eval55, bone_pieces) the only pieces below it were 3 outside every reference structure (head rests at -183 and
+# -228 HU, a 0.8 mL "T1" at -810); the lowest real bone was a fatty-marrow humerus at -61 HU.
+NOT_BONE_HU = -120.0
+
+
+def remove_non_bone_pieces(array: np.ndarray, ct: np.ndarray, grid: sitk.Image, found: Pieces | None = None) -> None:
+    """Pieces of bone labels whose median CT value (`ct`, same shape) is below NOT_BONE_HU set to background, in
+    place."""
+    found = found or Pieces(array)
+    dropped: dict[int, int] = {}
+
+    def check(label_id: int) -> None:
+        box, pieces, count, _ = found(label_id)
+        medians = np.asarray(ndimage.median(ct[box], pieces, np.arange(1, count + 1)))
+        which = np.concatenate(([False], medians < NOT_BONE_HU))
+        if which.any():
+            dropped[label_id] = int(found.drop(label_id, which).sum())
+
+    _each(check, sorted(BONE_IDS & found.boxes.keys()), found.size)
+    if dropped:
+        log.info("Not bone: mL dropped %s", _ml(grid, dropped))
 
 
 # ---------------------------------------------------------------- height check
@@ -556,12 +585,18 @@ def clean_up(
     midline: float | None = None,
     second: sitk.Image | None = None,
     exempt: frozenset[int] = frozenset(),
+    ct: sitk.Image | None = None,
 ) -> Cleaned:
     """The label map cleaned (the module's steps, in order), same geometry. No `scale`: no height check. No `midline`:
     this map's own, once the height check and stray rule have run. `second`: the model's second labels on this grid,
-    for the pieces the height check drops. `exempt`: ids the distance rule leaves alone."""
+    for the pieces the height check drops. `exempt`: ids the distance rule leaves alone. `ct`: the scan, on any grid
+    (resampled to this one), for the not-bone step; none: that step is skipped."""
     array = sitk.GetArrayFromImage(label_map)  # a copy, edited in place
     found = Pieces(array)  # shared by the steps: each structure's pieces found once
+    if ct is not None:
+        if not _same_grid(ct, label_map):
+            ct = sitk.Resample(ct, label_map, sitk.Transform(), sitk.sitkLinear, -1024.0, sitk.sitkFloat32)
+        remove_non_bone_pieces(array, sitk.GetArrayViewFromImage(ct), label_map, found)
     dropped = {}
     if scale is not None:
         second_array = None if second is None else sitk.GetArrayViewFromImage(second)
@@ -576,6 +611,17 @@ def clean_up(
     cleaned = sitk.GetImageFromArray(array)
     cleaned.CopyInformation(label_map)
     return Cleaned(cleaned, dropped, midline)
+
+
+def _same_grid(a: sitk.Image, b: sitk.Image) -> bool:
+    return a.GetSize() == b.GetSize() and all(
+        np.allclose(x, y)
+        for x, y in (
+            (a.GetOrigin(), b.GetOrigin()),
+            (a.GetSpacing(), b.GetSpacing()),
+            (a.GetDirection(), b.GetDirection()),
+        )
+    )
 
 
 # ---------------------------------------------------------------- warnings

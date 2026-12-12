@@ -41,3 +41,26 @@ def test_viewer_serves_the_label_table_with_volumes(tmp_path, monkeypatch):
     }
     (folder / "labels.json").write_text(json.dumps(table), encoding="utf-8")
     assert client.get(f"/viewer/labels/{job_id}").json() == table
+
+
+def test_viewer_offers_every_addon_and_groups_the_vessel_ones():
+    import re
+
+    from holo.segmentation.addons import ADDONS, VESSELS
+    from holo.viewer import VIEWER_HTML
+
+    boxes = re.findall(r'name="addons" value="([a-z_]+)"', VIEWER_HTML)
+    assert sorted(boxes) == sorted(ADDONS)
+    vessel_list = VIEWER_HTML.split('<div id="vessel-list">')[1].split("</div>")[0]
+    assert re.findall(r'value="([a-z_]+)"', vessel_list) == list(VESSELS)  # what "All vessels" ticks
+
+
+def test_viewer_renames_and_deletes_with_the_records_endpoints():
+    """The results list's ✎ and 🗑 call the same routes the API offers, so a route change shows up here."""
+    from holo.main import app
+    from holo.viewer import VIEWER_HTML
+
+    routes = {(method, route.path) for route in app.routes for method in getattr(route, "methods", ())}
+    assert {("PATCH", "/records/{id}"), ("DELETE", "/records/{id}")} <= routes
+    assert 'fetch(`/records/${record.id}`, {\n    method: "PATCH"' in VIEWER_HTML
+    assert 'fetch(`/records/${record.id}`, { method: "DELETE" })' in VIEWER_HTML

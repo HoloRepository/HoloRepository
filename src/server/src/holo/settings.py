@@ -28,6 +28,18 @@ def log_level() -> int:
     return logging.getLevelNamesMapping().get(name, logging.INFO)
 
 
+def totalseg_license() -> str | None:
+    """$HOLO_TOTALSEG_LICENSE: a TotalSegmentator licence number (`aca_` and 14 more characters) for the licensed
+    add-ons, or None when unset or not in that form (README, "Add-ons")."""
+    value = os.environ.get("HOLO_TOTALSEG_LICENSE", "").strip()
+    if not value:
+        return None
+    if not (value.startswith("aca_") and len(value) == 18):
+        logging.getLogger(__name__).warning("HOLO_TOTALSEG_LICENSE ignored: not a TotalSegmentator licence number")
+        return None
+    return value
+
+
 def max_voxels() -> int:
     """$HOLO_MAX_VOXELS, or MAX_VOXELS."""
     return int(os.environ.get("HOLO_MAX_VOXELS", MAX_VOXELS))

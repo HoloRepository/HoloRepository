@@ -692,3 +692,48 @@ def test_each_finishes_the_running_checks_before_raising():
     with pytest.raises(ValueError, match="bad"):
         postprocess._each(check, [0, 1], size=lambda n: n)  # 1 starts first (larger), 0's result is awaited first
     assert finished == [1]
+
+
+# ---------------------------------------------------------------- not bone
+
+SKULL = labels.id_of("skull")
+
+
+def _skull_with_a_head_rest() -> tuple[np.ndarray, np.ndarray]:
+    """A skull (bone, 700 HU) with a fatty-marrow part (-60 HU, kept) and a separate head rest also labelled skull
+    (foam, -180 HU); the liver (soft tissue) isn't bone and is never judged here."""
+    label_map = np.zeros((10, 10, 24), np.uint16)
+    ct = np.full(label_map.shape, -1000.0, np.float32)
+    label_map[2:8, 2:8, 2:8], ct[2:8, 2:8, 2:8] = SKULL, 700.0
+    label_map[2:8, 2:8, 8:10], ct[2:8, 2:8, 8:10] = SKULL, -60.0  # joined to the skull, but its own piece below
+    label_map[3:7, 3:7, 17:22], ct[3:7, 3:7, 17:22] = SKULL, -180.0
+    label_map[0, 0:3, 0:3], ct[0, 0:3, 0:3] = LIVER, -500.0
+    return label_map, ct
+
+
+def test_bone_pieces_that_are_not_bone_on_the_ct_are_dropped():
+    label_map, ct = _skull_with_a_head_rest()
+    marrow = label_map.copy()
+    marrow[2:8, 2:8, 12:14], ct[2:8, 2:8, 12:14] = SKULL, -60.0  # a separate fatty-marrow piece: bone, kept
+    out = sitk.GetArrayFromImage(clean_up(image_of(marrow), None, ct=image_of(ct)).image)
+    assert ndimage.label(out == SKULL)[1] == 2  # the skull, and the separate marrow piece
+    assert (out[3:7, 3:7, 17:22] == 0).all()  # the head rest
+    assert (out[2:8, 2:8, 2:10] == SKULL).all() and (out[2:8, 2:8, 12:14] == SKULL).all()
+    assert (out[0, 0:3, 0:3] == LIVER).all()  # not a bone label
+
+
+def test_without_the_ct_no_piece_is_judged_on_it():
+    label_map, _ = _skull_with_a_head_rest()
+    out = sitk.GetArrayFromImage(clean_up(image_of(label_map), None).image)
+    assert (out[3:7, 3:7, 17:22] == SKULL).all()
+
+
+def test_the_ct_is_resampled_to_a_finer_model_grid():
+    label_map, ct = _skull_with_a_head_rest()
+    fine = np.repeat(label_map, 2, axis=0)  # half the slice spacing
+    model_grid = image_of(fine)
+    model_grid.SetSpacing((10.0, 10.0, 5.0))
+    model_grid.SetOrigin((0.0, 0.0, -2.5))  # slice centres either side of the CT's
+    _, finer, _, _ = _clean_up(image_of(label_map), model_grid, ct=image_of(ct))
+    finer = sitk.GetArrayFromImage(finer)
+    assert not (finer[:, 3:7, 17:22] == SKULL).any() and (finer[4:16, 2:8, 2:10] == SKULL).all()

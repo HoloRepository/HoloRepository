@@ -32,15 +32,40 @@ class Rates:
 
 # Per device type, from measured runs (each says which). Meshing and the add-ons' pre- and post-processing run on the
 # CPU, so a machine's own rates (learned after its first job) can differ a lot from these.
+# The add-ons on cream's Quadro RTX 6000, in-process (89 TotalSegmentator scans, means rounded up): kidney 2.3 s, liver
+# 9.4 s, lung 8.3 s, neck 7.9 s (24.6 s on HaN-Seg's head-and-neck scans, so 12 s), coronary 3.7 s, abdominal 5.9 s, venous
+# sinuses 4.3 s. The other devices haven't been measured in-process: their vessel add-ons are scaled from the liver
+# add-on's ratio to the GPU's as measured before (TotalSegmentator's own call), which overestimates until the
+# machine's first job.
+_ADDONS_CUDA = {
+    "kidney": 3.0, "liver": 10.0, "lung_vessels": 9.0, "neck_vessels": 12.0, "coronary_arteries": 4.0,
+    "abdominal_arteries": 6.0, "venous_sinuses": 5.0,
+}  # fmt: skip
+_VESSELS_BEFORE = {  # the same GPU, TotalSegmentator's own call
+    "lung_vessels": 35.0, "neck_vessels": 25.0, "coronary_arteries": 25.0,
+    "abdominal_arteries": 20.0, "venous_sinuses": 20.0,
+}  # fmt: skip
+
+
+def _vessels(factor: float) -> dict[str, float]:
+    return {name: round(seconds * factor) for name, seconds in _VESSELS_BEFORE.items()}
+
+
 DEFAULTS: dict[str, Rates] = {
     # Quadro RTX 6000, 3090 Ti
-    "cuda": Rates(inference=0.15, preparing=0.03, finishing=1.0, addons={"kidney": 30.0, "liver": 30.0}),
+    "cuda": Rates(inference=0.15, preparing=0.03, finishing=1.0, addons=_ADDONS_CUDA),
     # Arc 140V: the engine 29-31 s on 18-27 windows, add-ons 84 s and 47 s; preparing and finishing not measured (the
     # M4's)
-    "xpu": Rates(inference=1.3, preparing=0.03, finishing=1.8, addons={"kidney": 84.0, "liver": 47.0}),
-    "mps": Rates(inference=4.0, preparing=0.03, finishing=1.8, addons={"kidney": 25.0, "liver": 35.0}),  # Apple M4
+    "xpu": Rates(
+        inference=1.3, preparing=0.03, finishing=1.8, addons={"kidney": 84.0, "liver": 47.0} | _vessels(47 / 30)
+    ),
+    "mps": Rates(  # Apple M4
+        inference=4.0, preparing=0.03, finishing=1.8, addons={"kidney": 25.0, "liver": 35.0} | _vessels(35 / 30)
+    ),
     # Apple M4's CPU: 170-350 s per window measured; add-ons not measured (several times the GPUs')
-    "cpu": Rates(inference=250.0, preparing=0.1, finishing=1.8, addons={"kidney": 300.0, "liver": 400.0}),
+    "cpu": Rates(
+        inference=250.0, preparing=0.1, finishing=1.8, addons={"kidney": 300.0, "liver": 400.0} | _vessels(400 / 30)
+    ),
 }
 
 
