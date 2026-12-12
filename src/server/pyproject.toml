@@ -19,6 +19,7 @@ dependencies = [
     "huggingface-hub>=2.5.0",
     "psutil>=7.2.2",
     "totalsegmentator==2.18.0",
+    "pydicom>=3.0.2",
 ]
 
 [project.optional-dependencies]

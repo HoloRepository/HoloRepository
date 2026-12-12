@@ -491,6 +491,14 @@ def test_dicom_series_used_kept_in_run_json(server, tmp_path):
     assert (run["series"]["description"], run["series"]["thickness"], run["series"]["files"]) == ("Chest 1.5", 1.5, 6)
 
 
+def test_read_corrections_kept_in_run_json_warnings(server, tmp_path):
+    write_series(tmp_path / "scan", n=5, gaps=[2.5, 2.5, 5.0, 2.5])
+    job_id = server.post(zip_upload(tmp_path / "scan"), "dicom").json()["id"]
+    wait(server, job_id, "done")
+    run = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text())
+    assert run["warnings"][0].startswith("1 missing or unevenly spaced slice filled in by interpolation")
+
+
 def test_dicom_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
     write_series(tmp_path / "scan", n=6)  # 5 x 4 x 6 = 120 voxels
     monkeypatch.setenv("HOLO_MAX_VOXELS", "119")

@@ -173,7 +173,7 @@ def create_job(
     fails here; processing then runs in the background (poll `GET /job-status`).
     """
     try:
-        ct, series = read_scan(file.file, file_type)
+        ct, series, corrected = read_scan(file.file, file_type)
     except ScanTooLarge as error:
         raise ApiError(status.HTTP_413_CONTENT_TOO_LARGE, ErrorCode.scan_too_large, str(error)) from error
     except UploadTooLarge as error:
@@ -182,7 +182,11 @@ def create_job(
         raise ApiError(status.HTTP_400_BAD_REQUEST, ErrorCode.unreadable_scan, str(error)) from error
     job_id, folder = store.new_job_folder()
     store.write_run(folder, store.RunRecord(job=job_id, status=Status.in_queue))
-    runner.submit(pipeline.Job(job_id, ct, model, tuple(dict.fromkeys(addons)), folder, series and series.record()))
+    runner.submit(
+        pipeline.Job(
+            job_id, ct, model, tuple(dict.fromkeys(addons)), folder, series and series.record(), tuple(corrected)
+        )
+    )
     return Job(id=job_id)
 
 

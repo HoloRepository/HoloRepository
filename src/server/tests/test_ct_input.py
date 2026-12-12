@@ -140,9 +140,8 @@ def test_spacing_rounding_is_accepted(tmp_path):
     ("series", "message"),
     [
         ({"modality": "MR"}, "'MR', not CT"),
-        ({"n": 5, "gaps": [2.5, 2.5, 5.0, 2.5]}, "unevenly spaced"),  # missing slice
-        ({"n": 5, "gaps": [2.5, 2.55, 2.5, 2.5]}, "unevenly spaced"),  # 2% off
-        ({"tilt": 0.035}, "gantry tilt"),  # about 2 degrees
+        ({"n": 4, "gaps": [2.5, 12.5, 2.5]}, "missing more than 3 slices in a row"),  # 4 missing
+        ({"n": 4, "gaps": [2.5, 0.0, 2.5]}, "slices at the same position"),
         ({"n": 1}, "only one slice"),
     ],
 )
@@ -152,13 +151,39 @@ def test_unusable_series_rejected(tmp_path, series, message):
         read_upload(zip_upload(tmp_path / "scan"), UploadType.dicom)
 
 
-def test_multi_frame_file_rejected(tmp_path):
-    image = sitk.GetImageFromArray(np.zeros((3, 4, 5), np.int16))
-    image.SetMetaData("0008|0060", "CT")
-    (tmp_path / "scan").mkdir()
-    sitk.WriteImage(image, str(tmp_path / "scan/multi.dcm"))
-    with pytest.raises(UploadError, match="one file per slice"):
-        read_upload(zip_upload(tmp_path / "scan"), UploadType.dicom)
+def test_gantry_tilt_straightened(tmp_path):
+    write_series(tmp_path / "scan", n=6, tilt=0.035)  # about 2 degrees
+    ct, _, said = read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)
+    assert ct.GetSize() == (5, 4, 6)
+    assert np.allclose(ct.GetSpacing(), (0.7, 0.8, 2.5))
+    assert np.allclose(ct.GetDirection(), np.eye(3).ravel())  # straight, not sheared
+    assert np.allclose(ct.GetOrigin(), (-10, -20, 0))
+    # the middle: each slice moved 0.125 columns further than the last, so the edge takes in air from outside
+    assert sitk.GetArrayFromImage(ct)[:, 2, 2].tolist() == [-500, -499, -498, -497, -496, -495]
+    assert sitk.GetArrayFromImage(ct)[5, 2, 0] < -500
+    assert said == ["The scan's gantry tilt of 2.0 degrees was straightened by resampling."]
+
+
+@pytest.mark.parametrize(
+    ("gaps", "expected", "note"),
+    [
+        ([2.5, 2.5, 5.0, 2.5], [-500, -499, -498, -498, -497, -496], "1 missing or unevenly spaced slice filled in"),
+        ([2.5, 10.0, 2.5], [-500, -499, -499, -498, -498, -498, -497], "3 missing or unevenly spaced slices"),
+        ([2.5, 2.55, 2.5, 2.5], [-500, -499, -498, -497, -496], "1 missing or unevenly spaced slice"),  # 2% off
+    ],
+)
+def test_missing_slices_filled(tmp_path, gaps, expected, note):
+    write_series(tmp_path / "scan", n=len(gaps) + 1, gaps=gaps)
+    ct, _, said = read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)
+    assert hu(ct) == expected  # interpolated between the slices either side (rounded half to even)
+    assert ct.GetSpacing()[2] == pytest.approx(2.5)
+    assert len(said) == 1
+    assert note in said[0]
+
+
+def test_even_series_read_without_notes(tmp_path):
+    write_series(tmp_path / "scan")
+    assert read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)[2] == []
 
 
 def test_zip_without_dicom_rejected():
@@ -369,16 +394,17 @@ def test_short_series_ranked_after_long_ones(tmp_path):
 
 
 def test_next_series_tried_when_the_best_is_rejected(tmp_path):
-    write_series(tmp_path / "scan/a", n=30, uid="1.2.1", hu=100, gaps=[2.5] * 14 + [5.0] + [2.5] * 14)  # missing slice
+    gaps = [2.5] * 14 + [15.0] + [2.5] * 14  # 5 slices missing
+    write_series(tmp_path / "scan/a", n=30, uid="1.2.1", hu=100, gaps=gaps, tags={"0018|0050": "1.5"})
     write_series(tmp_path / "scan/b", n=25, uid="1.2.2", hu=200, tags={"0018|0050": "5"})
     assert chosen(tmp_path) == 200
 
 
 def test_best_series_reason_given_when_none_can_be_used(tmp_path):
-    gaps = [2.5] * 14 + [5.0] + [2.5] * 14
+    gaps = [2.5] * 14 + [15.0] + [2.5] * 14  # 5 slices missing
     write_series(tmp_path / "scan/a", n=30, uid="1.2.1", gaps=gaps, tags={"0018|0050": "1.5"})
-    write_series(tmp_path / "scan/b", n=25, uid="1.2.2", tilt=0.035, tags={"0018|0050": "5"})
-    with pytest.raises(UploadError, match="unevenly spaced"):
+    write_series(tmp_path / "scan/b", n=25, uid="1.2.2", gaps=[2.5] * 12 + [0.0] + [2.5] * 11, tags={"0018|0050": "5"})
+    with pytest.raises(UploadError, match="missing more than 3 slices"):
         chosen(tmp_path)
 
 
@@ -402,9 +428,9 @@ def test_nifti_over_voxel_limit_rejected(tmp_path, monkeypatch):
 def test_series_used_is_described(tmp_path):
     tags = {"0018|1210": "B30f", "0018|0050": "1.5", "0008|103e": "Abdomen 1.5 B30f", "0020|0011": "4"}
     write_series(tmp_path / "scan", n=20, uid="1.2.7", tags={**tags, "0008|0008": ORIGINAL})
-    _, series = read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)
+    _, series, _ = read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)
     assert series.record() == {
-        "uid": "1.2.7", "files": 20, "modality": "CT", "image_type": ORIGINAL, "axial": True, "kernel": "B30f",
+        "uid": "1.2.7", "files": 20, "slices": 20, "modality": "CT", "image_type": ORIGINAL, "axial": True, "kernel": "B30f",
         "thickness": 1.5, "description": "Abdomen 1.5 B30f", "number": "4",
     }  # fmt: skip
     assert read_scan(nifti_upload(tmp_path, np.zeros((3, 4, 5), np.int16))[1], UploadType.nifti)[1] is None

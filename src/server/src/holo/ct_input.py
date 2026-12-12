@@ -15,6 +15,7 @@ from typing import Any, BinaryIO
 import numpy as np
 import SimpleITK as sitk
 
+from holo.dicom_slices import SliceError, Stack, layout, multi_frame_stack, notes, regular_image
 from holo.models import UploadType
 from holo.settings import max_extracted_bytes, max_voxels, max_zip_files
 
@@ -35,7 +36,6 @@ AXIAL = 0.9  # |slice normal . z| above this is axial (within about 25 degrees)
 # FC30 and up.
 SHARP_WORDS = ("BONE", "LUNG", "SHARP", "DETAIL", "EDGE")
 SHARP_KERNEL = re.compile(r"^(?:[BIHQ][RV]?[5-9]\d|BL\d\d|FC[3-9]\d|Y[A-Z]?|[DEL])(?:[^A-Z0-9]|[A-Z]?$)")
-SPACING_TOLERANCE = 0.01  # fraction of the slice spacing
 GZIP_MAGIC = b"\x1f\x8b"
 INT16_MIN, INT16_MAX = -32768, 32767
 
@@ -61,6 +61,7 @@ class Series:
 
     uid: str
     files: int
+    slices: int  # files, or frames for multi-frame files
     modality: str
     image_type: tuple[str, ...]
     axial: bool | None  # None: no orientation
@@ -72,7 +73,7 @@ class Series:
     def rank(self) -> tuple[Any, ...]:
         """Sort key, best first (decided 2026-12-12): long CT series, ORIGINAL over DERIVED, axial, a soft-tissue
         kernel, slice thickness closest to TARGET_THICKNESS, then the most files, then the lowest UID."""
-        usable = self.modality == "CT" and "LOCALIZER" not in self.image_type and self.files >= MIN_SLICES
+        usable = self.modality == "CT" and "LOCALIZER" not in self.image_type and self.slices >= MIN_SLICES
         derived = "DERIVED" in self.image_type or "SECONDARY" in self.image_type
         distance = abs(self.thickness - TARGET_THICKNESS) if self.thickness else math.inf
         return (not usable, derived, self.axial is False, sharp_kernel(self.kernel), distance, -self.files,
@@ -102,16 +103,17 @@ def read_upload(file: BinaryIO, file_type: UploadType) -> sitk.Image:
     return read_scan(file, file_type)[0]
 
 
-def read_scan(file: BinaryIO, file_type: UploadType) -> tuple[sitk.Image, Series | None]:
-    """read_upload, with the DICOM series used (None for NIfTI). ScanTooLarge over max_voxels()."""
-    series = None
+def read_scan(file: BinaryIO, file_type: UploadType) -> tuple[sitk.Image, Series | None, list[str]]:
+    """read_upload, with the DICOM series used (None for NIfTI) and what was corrected to read it (a gantry tilt,
+    missing slices), for the job's warnings. ScanTooLarge over max_voxels()."""
+    series, said = None, []
     if file_type == UploadType.dicom:
         with extracted_zip(file) as folder:
-            image, series = read_dicom(folder)
+            image, series, said = read_dicom(folder)
     else:
         image = read_nifti(file)
         check_voxels(math.prod(image.GetSize()))
-    return standardise(image), series
+    return standardise(image), series, said
 
 
 def check_voxels(voxels: int) -> None:
@@ -182,14 +184,14 @@ def safe_target(root: Path, info: zipfile.ZipInfo) -> Path:
     return target
 
 
-def read_dicom(folder: Path) -> tuple[sitk.Image, Series]:
+def read_dicom(folder: Path) -> tuple[sitk.Image, Series, list[str]]:
     """The best-ranked series in the folder tree that can be used (Series.rank), read in HU. When one is rejected the
     next is tried; if none can be used, the best-ranked one's UploadError."""
     ranked = rank_series(find_series(folder))
     first_error: UploadError | None = None
     for series, files in ranked:
         try:
-            image = read_series(files)
+            image, said = read_series(files)
         except UploadError as error:
             log.info(
                 "DICOM: series %s (%s) can't be used: %s", series.uid, series.description or "no description", error
@@ -200,7 +202,7 @@ def read_dicom(folder: Path) -> tuple[sitk.Image, Series]:
             "DICOM: %d series, using %s (%s, %d files, %s mm, kernel %s)", len(ranked), series.uid,
             series.description or "no description", series.files, series.thickness or "?", series.kernel or "?",
         )  # fmt: skip
-        return image, series
+        return image, series, said
     assert first_error is not None
     raise first_error
 
@@ -212,7 +214,7 @@ def rank_series(series: dict[str, list[str]]) -> list[tuple[Series, list[str]]]:
         try:
             found.append((describe(uid, files), files))
         except RuntimeError:  # unreadable first file: last, and reading it gives the reason
-            found.append((Series(uid, len(files), "unknown", (), None, None, None, None, None), files))
+            found.append((Series(uid, len(files), len(files), "unknown", (), None, None, None, None, None), files))
     return sorted(found, key=lambda item: item[0].rank())
 
 
@@ -233,31 +235,47 @@ def describe(uid: str, files: list[str]) -> Series:
         thickness = float(tag(THICKNESS) or "nan")
     except ValueError:
         thickness = math.nan
+    frames = tag(FRAMES)
     return Series(
-        uid=uid, files=len(files), modality=tag(MODALITY) or "unknown",
+        uid=uid, files=len(files), slices=len(files) * (int(frames) if frames and frames.isdigit() else 1),
+        modality=tag(MODALITY) or "unknown",
         image_type=tuple(part.strip().upper() for part in (tag(IMAGE_TYPE) or "").split("\\") if part.strip()),
         axial=axial, kernel=tag(KERNEL), thickness=None if math.isnan(thickness) or thickness <= 0 else thickness,
         description=tag(DESCRIPTION), number=tag(NUMBER),
     )  # fmt: skip
 
 
-def read_series(files: list[str]) -> sitk.Image:
-    """One series' files read in HU; UploadError if it can't be used (ScanTooLarge over max_voxels())."""
+def read_series(files: list[str]) -> tuple[sitk.Image, list[str]]:
+    """One series' files read in HU on a regular grid, with what was corrected (dicom_slices); UploadError if it can't
+    be used (ScanTooLarge over max_voxels())."""
     try:
         first = header(files[0])
         modality = first.GetMetaData(MODALITY).strip() if first.HasMetaDataKey(MODALITY) else "unknown"
         if modality != "CT":
             raise UploadError(f"The DICOM series is '{modality}', not CT")
-        if len(files) < 2:
-            if first.HasMetaDataKey(FRAMES) and int(first.GetMetaData(FRAMES).strip() or 1) > 1:
-                # Enhanced (multi-frame) DICOM: not supported yet.
-                raise UploadError("Single-file DICOM scans aren't supported; export the scan as one file per slice")
-            raise UploadError("The DICOM series has only one slice; a 3D CT scan is needed")
         width, height = first.GetSize()[:2]
+        frames = first.GetMetaData(FRAMES).strip() if first.HasMetaDataKey(FRAMES) else "1"
+        if frames.isdigit() and int(frames) > 1:  # Enhanced CT: every slice in one file
+            check_voxels(width * height * int(frames) * len(files))  # before reading it
+            stack = multi_frame_stack(files)
+            found = layout(stack.positions, stack.row, stack.column, stack.spacing)
+            return regular_image(stack, found), notes(found)
+        if len(files) < 2:
+            raise UploadError("The DICOM series has only one slice; a 3D CT scan is needed")
         check_voxels(width * height * len(files))  # before reading it
+        positions, row, column, spacing = slice_geometry(files)
+        found = layout(positions, row, column, spacing)
+        check_voxels(width * height * (round(found.depths[-1] / found.spacing) + 1))  # with slices filled in
         reader = sitk.ImageSeriesReader()
-        reader.SetFileNames(check_slices(files))
-        return reader.Execute()  # rescale slope and intercept applied, so values are HU
+        if found.regular:
+            reader.SetFileNames([files[i] for i in found.order])
+            return reader.Execute(), []  # rescale slope and intercept applied, so values are HU
+        reader.SetFileNames(files)  # in file order, as the positions
+        pixels = sitk.GetArrayFromImage(reader.Execute())
+        stack = Stack(len(files), pixels.__getitem__, positions, row, column, spacing)
+        return regular_image(stack, found), notes(found)
+    except SliceError as error:
+        raise UploadError(str(error)) from error
     except RuntimeError as error:  # SimpleITK's error for unreadable files
         raise UploadError("The DICOM files can't be read") from error
 
@@ -279,26 +297,15 @@ def uid_order(uid: str) -> tuple[int, ...]:
     return tuple(int(part) if part.isdigit() else -1 for part in uid.split("."))
 
 
-def check_slices(files: list[str]) -> list[str]:
-    """Files sorted along the slice normal; UploadError for uneven spacing or a gantry tilt."""
+def slice_geometry(files: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[float, float]]:
+    """Each file's slice position, and the first file's row and column directions and pixel spacing."""
     headers = [header(name) for name in files]
     if not all(h.HasMetaDataKey(POSITION) and h.HasMetaDataKey(ORIENTATION) for h in headers):
         raise UploadError("The DICOM files have no slice positions")
     orientation = np.array(headers[0].GetMetaData(ORIENTATION).split("\\"), dtype=float)
-    normal = np.cross(orientation[:3], orientation[3:])
     positions = np.array([h.GetMetaData(POSITION).split("\\") for h in headers], dtype=float)
-    order = np.argsort(positions @ normal)
-    steps = np.diff(positions[order], axis=0)
-    along = steps @ normal  # distance between neighbouring slices
-    spacing = float(np.median(along))
-    if spacing <= 0:
-        raise UploadError("The DICOM series has slices at the same position")
-    if np.any(np.abs(along - spacing) > SPACING_TOLERANCE * spacing):
-        raise UploadError("The DICOM slices are unevenly spaced (a slice may be missing)")
-    sideways = np.linalg.norm(steps - np.outer(along, normal), axis=1)
-    if np.any(sideways > SPACING_TOLERANCE * spacing):
-        raise UploadError("The DICOM series has a gantry tilt, which is not supported")
-    return [files[i] for i in order]
+    spacing = headers[0].GetSpacing()[:2]
+    return positions, orientation[:3], orientation[3:], (float(spacing[0]), float(spacing[1]))
 
 
 def check_unpacked_size(path: Path) -> None:

@@ -46,6 +46,7 @@ class Job:
     addons: tuple[str, ...]  # names in ADDONS, as requested
     folder: Path  # $HOLO_DATA_DIR/jobs/<id>/
     series: dict[str, Any] | None = None  # for a DICOM upload, the series used (ct_input.Series.record)
+    read_notes: tuple[str, ...] = ()  # what reading it corrected (a gantry tilt, missing slices): job warnings
     # Set by the runner when the job passes its time limit; its thread can't be stopped, so it stops itself at the next
     # stage and writes nothing more. The lock makes "set it and record the failure" one step against the last write.
     abandoned: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
@@ -103,6 +104,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         voxels=math.prod(job.ct.GetSize()),
         ct=store.CTGeometry(size=job.ct.GetSize(), spacing=job.ct.GetSpacing()),
         series=job.series,
+        warnings=list(job.read_notes),
         versions=_versions(),
         addons=outcome,
         status=Status.in_progress,
@@ -126,9 +128,10 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             second = None if second is None else second_labels(ran, second)
             for addon in ran:  # the model grid has no add-on structures: its organs stay whole
                 model_grid_second = None if model_grid_second is None else addon.hand_back(model_grid_second)
-            label_map, model_grid, record.height_check, record.warnings = _clean_up(
+            label_map, model_grid, record.height_check, cleaned = _clean_up(
                 label_map, model_grid, second, model_grid_second, frozenset(from_addons), job.ct
             )
+            record.warnings = [*job.read_notes, *cleaned]
         _go_on(job)
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
