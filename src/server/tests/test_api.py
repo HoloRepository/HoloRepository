@@ -94,6 +94,8 @@ class AddOn:
         handed.CopyInformation(image)
         return handed
 
+    second_labels = hand_back  # it fills no organ
+
     def run(self, ct, label_map):
         if self.behaviour == "fail":
             raise ValueError("nnU-Net crashed")

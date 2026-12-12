@@ -200,19 +200,38 @@ STRAY_FRACTION = 0.2  # pieces smaller than this fraction of the organ's largest
 
 
 def remove_stray_pieces(array: np.ndarray, found: Pieces | None = None) -> None:
-    """Stray pieces of single-piece organs set to background, in place (`found`: the map's pieces, kept up to date)."""
+    """Stray pieces of single-piece organs set to background, in place (`found`: the map's pieces, kept up to date).
+    An organ with parts in the map (the heart's chambers, from an add-on) is judged with them: what's left of the
+    heart is a shell in many pieces, each joined to the chambers."""
     found = found or Pieces(array)
 
     def check(label_id: int) -> None:
-        _, _, count, sizes = found(label_id)
+        box, pieces, count, sizes = found(label_id)
         if count <= 1:
             return
+        if parts := sorted((labels.family(label_id) - {label_id}) & found.boxes.keys()):
+            sizes = _sizes_with_parts(array, label_id, parts, found, box, pieces, count)
         stray = sizes < STRAY_FRACTION * sizes.max()
         stray[0] = False
         if stray.any():
             found.drop(label_id, stray)
 
     _each(check, sorted(SINGLE_PIECE_IDS & found.boxes.keys()), found.size)
+
+
+def _sizes_with_parts(
+    array: np.ndarray, label_id: int, parts: list[int], found: Pieces, box: Box, pieces: np.ndarray, count: int
+) -> np.ndarray:
+    """Per piece of the organ (index 0: 0), the voxels of the piece of organ-and-parts it lies in. Reads the parts'
+    voxels, which this step never changes (parts aren't single-piece organs)."""
+    whole = _union([box, *(found.boxes[part] for part in parts)])
+    together, _ = ndimage.label(np.isin(array[whole], [label_id, *parts]), structure=CONNECTIVITY)
+    within = tuple(slice(b.start - w.start, b.stop - w.start) for b, w in zip(box, whole, strict=True))
+    joined = np.zeros(count + 1, np.int64)
+    joined[pieces[pieces > 0]] = together[within][pieces > 0]  # each piece lies in one piece of the whole
+    sizes = np.bincount(together.ravel())[joined]
+    sizes[0] = 0
+    return sizes
 
 
 # ---------------------------------------------------------------- not bone
@@ -231,9 +250,19 @@ def remove_non_bone_pieces(array: np.ndarray, ct: np.ndarray, grid: sitk.Image, 
     dropped: dict[int, int] = {}
 
     def check(label_id: int) -> None:
-        box, pieces, count, _ = found(label_id)
-        medians = np.asarray(ndimage.median(ct[box], pieces, np.arange(1, count + 1)))
-        which = np.concatenate(([False], medians < NOT_BONE_HU))
+        box, pieces, count, sizes = found(label_id)
+        # The median is under NOT_BONE_HU exactly when over half the piece's voxels are (sorting each piece's values,
+        # ndimage.median, took 14 s on a 0.5 mm head-and-neck scan). A tie (an even piece, half of it under) depends on
+        # the two middle values: those few pieces get their true median, from their own voxels (ndimage.median sorts
+        # every voxel it is given, whichever pieces are asked for).
+        values = ct[box]
+        under = np.bincount(pieces[(pieces > 0) & (values < NOT_BONE_HU)], minlength=count + 1)
+        which = 2 * under > sizes
+        tied = np.flatnonzero((2 * under == sizes) & (sizes > 0))
+        if tied.size:
+            in_tied = np.isin(pieces, tied)
+            which[tied] = np.asarray(ndimage.median(values[in_tied], pieces[in_tied], tied)) < NOT_BONE_HU
+        which[0] = False
         if which.any():
             dropped[label_id] = int(found.drop(label_id, which).sum())
 
@@ -639,14 +668,14 @@ def missing_organs(label_map: sitk.Image, scale: SpineScale) -> list[str]:
     levels = to_level(scale, corners @ axes + offset)
     top, bottom = levels.min() + 1, levels.max() - 1
     ids = [labels.id_of(organ) for organ in MAJOR_ORGANS]
-    boxes = ndimage.find_objects(array, max_label=max(ids))
+    boxes = ndimage.find_objects(array)
     min_voxels = MISSING_ML * 1000 / np.prod(label_map.GetSpacing())
     missing = []
     for organ, label_id in zip(MAJOR_ORGANS, ids, strict=True):
         low, high = HEIGHTS.get(label_id, (-np.inf, np.inf))
         if low < top or high > bottom:  # open bounds never fit
             continue
-        box = boxes[label_id - 1]
-        if box is None or np.count_nonzero(array[box] == label_id) < min_voxels:
+        members = [i for i in labels.family(label_id) if i <= len(boxes) and boxes[i - 1] is not None]  # with parts
+        if sum(np.count_nonzero(array[boxes[i - 1]] == i) for i in members) < min_voxels:
             missing.append(organ)
     return missing

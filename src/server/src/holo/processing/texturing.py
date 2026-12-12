@@ -89,7 +89,7 @@ TISSUES: dict[Tissue, TissueLook] = {
 # "cartilage": the costal cartilages join the ribs to the sternum, so they read as part of the rib cage
 BONES = (
     "bone", "vertebrae", "rib", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull", "sternum",
-    "cartilage",
+    "cartilage", "hyoid", "zygomatic", "styloid", "hard palate",
 )  # fmt: skip
 # Name words → tissue, checked in order: findings first (a liver tumour isn't liver), then vessels (the portal and
 # splenic vein isn't spleen), gallbladder before bladder, then organs. Names come from segmentation/labels.json.
@@ -101,18 +101,36 @@ KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
     (("kidney",), Tissue.kidney),
     (("spleen",), Tissue.spleen),
     (BONES, Tissue.bone),
-    (("heart",), Tissue.heart),
-    (("gluteus", "autochthon", "iliopsoas"), Tissue.muscle),
+    (("heart", "atrium", "left ventricle", "right ventricle", "myocardium"), Tissue.heart),
+    (("gluteus", "autochthon", "iliopsoas", "soft palate"), Tissue.muscle),
     (("lung",), Tissue.lung),
     (("gallbladder",), Tissue.gallbladder),
     (("bladder",), Tissue.bladder),
     (("stomach", "duodenum", "bowel", "colon", "esophagus", "rectum"), Tissue.gut),
     (("pancreas",), Tissue.pancreas),
     (("adrenal",), Tissue.adrenal),
-    (("thyroid",), Tissue.thyroid),
+    (("thyroid", "gland"), Tissue.thyroid),  # the salivary glands too: glandular, as the thyroid
     (("prostate",), Tissue.prostate),
-    (("brain",), Tissue.brain),
-    (("spinal cord",), Tissue.nerve),
+    (
+        (
+            "brain",
+            "cerebellum",
+            "caudate",
+            "lentiform",
+            "insular",
+            "internal capsule",
+            "sulcus",
+            "frontal lobe",
+            "parietal lobe",
+            "occipital lobe",
+            "temporal lobe",
+            "thalamus",
+            "subarachnoid",
+            "septum pellucidum",
+        ),
+        Tissue.brain,
+    ),
+    (("spinal cord", "nerve"), Tissue.nerve),
 ]
 
 
