@@ -51,8 +51,19 @@ def name_of(label_id: int) -> str:
     return BY_ID[label_id].name
 
 
-def table_for(voxels: Mapping[int, int], voxel_ml: float) -> dict[str, dict[str, str | int | float | None]]:
-    """The job's labels.json: {"<id>": {"name", "parent", "ml"}} from each id's voxel count, background skipped.
-    `ml` to a thousandth: clients round it for display (the viewer's "< 0.1 mL")."""
+def table_for(
+    voxels: Mapping[int, int], voxel_ml: float, tissues: Mapping[int, str]
+) -> dict[str, dict[str, str | int | float | None]]:
+    """The job's labels.json: {"<id>": {"name", "parent", "ml", "tissue"}} from each id's voxel count, background
+    skipped. `ml` to a thousandth: clients round it for display (the viewer's "< 0.1 mL"). `tissue` from `tissues`
+    (texturing's map, which the viewer groups organs by), "other" for ids it lacks: clients group by it too."""
     present = sorted((int(i), int(n)) for i, n in voxels.items() if int(i) != 0)
-    return {str(i): {"name": name_of(i), "parent": BY_ID[i].parent, "ml": round(n * voxel_ml, 3)} for i, n in present}
+    return {
+        str(i): {
+            "name": name_of(i),
+            "parent": BY_ID[i].parent,
+            "ml": round(n * voxel_ml, 3),
+            "tissue": str(tissues.get(i, "other")),
+        }
+        for i, n in present
+    }

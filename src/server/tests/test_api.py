@@ -20,6 +20,7 @@ from holo import devices, log
 from holo.devices import setup
 from holo.jobs import eta, pipeline, runner
 from holo.models import JobStatus, SegmentationModel
+from holo.processing.texturing import LABELS
 from holo.segmentation import labels
 from holo.segmentation.engines import Segmentation
 
@@ -216,7 +217,7 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     voxel_ml = np.prod(label_map.GetSpacing()) / 1000
     assert set(table) == {str(LIVER), str(SPLEEN)}
     for label_id, entry in table.items():
-        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml)[label_id]
+        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml, LABELS)[label_id]
 
 
 def test_run_json_records_the_job(server, tmp_path):
@@ -327,9 +328,9 @@ def test_delete_removes_record_and_files(server, tmp_path):
     assert not folder.exists()
     assert server.client.get("/records").json() == []
     for file in record["files"]:
-        assert server.client.get(f"/files/{file['id']}").status_code == 404
-    assert server.client.delete(f"/records/{job_id}").status_code == 404
-    assert server.client.patch(f"/records/{job_id}", json={"name": "Missing scan"}).status_code == 404
+        assert_error(server.client.get(f"/files/{file['id']}"), 404, "file_not_found")
+    assert_error(server.client.delete(f"/records/{job_id}"), 404, "record_not_found")
+    assert_error(server.client.patch(f"/records/{job_id}", json={"name": "Missing scan"}), 404, "record_not_found")
 
 
 def test_record_with_an_open_file_is_kept_whole(server, tmp_path, monkeypatch):
@@ -346,7 +347,7 @@ def test_record_with_an_open_file_is_kept_whole(server, tmp_path, monkeypatch):
         return rename(self, target)
 
     monkeypatch.setattr(Path, "rename", in_use)
-    assert server.client.delete(f"/records/{job_id}").status_code == 409
+    assert_error(server.client.delete(f"/records/{job_id}"), 409, "file_in_use")
     assert (folder / "ct.nii").read_bytes() == b"scan output"
     assert [record["id"] for record in server.client.get("/records").json()] == [job_id]
 
@@ -364,7 +365,7 @@ def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
         assert engine.halfway.wait(5)
         queued = server.post(nifti(tmp_path)).json()["id"]
         for job_id in (running, queued):
-            assert server.client.delete(f"/records/{job_id}").status_code == 409
+            assert_error(server.client.delete(f"/records/{job_id}"), 409, "job_not_finished")
     finally:
         engine.release.set()
     for job_id in (running, queued):
@@ -375,8 +376,8 @@ def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
 def test_unknown_files_and_jobs_get_404(server, tmp_path, file_id):
     job_id = server.post(nifti(tmp_path)).json()["id"]
     wait(server, job_id, "done")
-    assert server.client.get(f"/files/{file_id.format(job=job_id)}").status_code == 404
-    assert server.client.get("/job-status", params={"job_id": "0" * 32}).status_code == 404
+    assert_error(server.client.get(f"/files/{file_id.format(job=job_id)}"), 404, "file_not_found")
+    assert_error(server.client.get("/job-status", params={"job_id": "0" * 32}), 404, "job_not_found")
 
 
 def test_status_after_restart_comes_from_run_json(start_server, tmp_path):
@@ -435,14 +436,14 @@ def bad_uploads(tmp_path):
 def test_bad_upload_rejected_with_400(server, tmp_path, case):
     upload, file_type = bad_uploads(tmp_path)[case]
     response = server.post(upload, file_type)
-    assert response.status_code == 400 and response.json()["detail"]
+    assert_error(response, 400, "unreadable_scan")
     assert not (tmp_path / "jobs").exists()
 
 
 def test_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
     monkeypatch.setenv("HOLO_MAX_VOXELS", "479")
     response = server.post(nifti(tmp_path))
-    assert response.status_code == 413
+    assert_error(response, 413, "scan_too_large")
     assert response.json()["detail"] == "The scan has 480 voxels, over this server's limit of 479."
     assert not (tmp_path / "jobs").exists()
 
@@ -775,3 +776,10 @@ def test_contract_is_regenerated():
     from holo import main
 
     assert json.loads(OPENAPI.read_text(encoding="utf-8")) == main.app.openapi()
+
+
+def assert_error(response, status_code: int, code: str) -> None:
+    """An error reply as the contract has it: the status, a `detail` for people and a `code` for clients."""
+    assert response.status_code == status_code
+    body = response.json()
+    assert body["code"] == code and isinstance(body["detail"], str) and body["detail"]

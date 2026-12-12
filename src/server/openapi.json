@@ -36,10 +36,24 @@
             }
           },
           "400": {
-            "description": "The upload isn't a readable CT (the message says why)."
+            "description": "`unreadable_scan`: the upload isn't a readable CT (`detail` says why).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "413": {
-            "description": "The scan has more voxels than this server takes."
+            "description": "`scan_too_large`: the scan has more voxels than this server takes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -80,6 +94,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`job_not_found`: no job with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
                 }
               }
             }
@@ -157,7 +181,14 @@
             "description": "Successful Response"
           },
           "404": {
-            "description": "No completed record with that ID."
+            "description": "`record_not_found`: no completed record with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -194,10 +225,24 @@
             "description": "Successful Response"
           },
           "404": {
-            "description": "No record with that ID."
+            "description": "`record_not_found`: no record with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "409": {
-            "description": "The job is queued or running, or one of its files is in use. Try again later."
+            "description": "`job_not_finished`: the job is queued or running. `file_in_use`: one of its files is open; try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -236,6 +281,16 @@
             "description": "Successful Response",
             "content": {
               "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "description": "`file_not_found`: no file with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
             }
           },
           "422": {
@@ -287,6 +342,40 @@
         ],
         "title": "Body_create_job_new_job_post"
       },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "unreadable_scan",
+          "scan_too_large",
+          "job_not_found",
+          "record_not_found",
+          "file_not_found",
+          "job_not_finished",
+          "file_in_use"
+        ],
+        "title": "ErrorCode",
+        "description": "What went wrong, for clients to act on. Each value stays the same between versions; `detail` is for people and\nmay be reworded.\n\n`unreadable_scan` (400), `scan_too_large` (413), `job_not_found` (404, `GET /job-status`), `record_not_found`\n(404, renaming or deleting a record), `file_not_found` (404, `GET /files/{file_id}`), `job_not_finished` (409, a\nqueued or running job can't be deleted), `file_in_use` (409, one of the record's files is open: try again later)."
+      },
+      "ErrorReply": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "What went wrong, in words to show a person. May be reworded between versions."
+          },
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "What went wrong, for clients to check. Stays the same between versions."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "ErrorReply",
+        "description": "The body of an error reply (4xx), except `422`: that is FastAPI's validation reply, whose `detail` is a list."
+      },
       "FileRecord": {
         "properties": {
           "id": {
@@ -326,7 +415,7 @@
           "mz3"
         ],
         "title": "FileType",
-        "description": "Kind of file stored on the server.\n\n`label_table` is JSON with one entry per structure in the label map, keyed by its label id, e.g.\n`{\"1\": {\"name\": \"liver\", \"parent\": null, \"ml\": 1532.418}, \"116\": {\"name\": \"left kidney cyst\", \"parent\": 14,\n\"ml\": 2.5}}`. `name`: the structure's name; `parent`: the label id of the organ a part belongs to (a kidney\ncyst's kidney), or null; `ml`: the structure's volume in mL, a number to a thousandth.\nClients should ignore file types they don't know."
+        "description": "Kind of file stored on the server.\n\n`label_table` is JSON with one entry per structure in the label map, keyed by its label id, e.g.\n`{\"1\": {\"name\": \"liver\", \"parent\": null, \"ml\": 1532.418, \"tissue\": \"liver\"}, \"116\": {\"name\": \"left kidney cyst\",\n\"parent\": 14, \"ml\": 2.5, \"tissue\": \"other\"}}`. `name`: the structure's name; `parent`: the label id of the organ\na part belongs to (a kidney cyst's kidney), or null; `ml`: the structure's volume in mL, a number to a\nthousandth; `tissue`: what it is made of, for grouping and colouring: `artery`, `vein`, `bone`, `muscle`, `nerve`,\n`brain`, an organ's own kind (`liver`, `kidney`, `heart`, `lung`, `gut`, ...) or `other`. The server's viewer groups\nby it: `artery` and `vein` as blood vessels, `bone` as bones, `muscle` as muscles, `nerve` and `brain` as the\nnervous system, `other` as other structures, the rest as internal organs. Clients should treat values they don't know as `other`.\nClients should ignore file types they don't know."
       },
       "HTTPValidationError": {
         "properties": {
