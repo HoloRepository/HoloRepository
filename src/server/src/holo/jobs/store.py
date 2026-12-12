@@ -29,6 +29,7 @@ FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
     "label-table": ("labels.json", FileType.label_table, None),
     "mesh-coloured": ("mesh-coloured.mz3", FileType.mz3, MeshStyle.coloured),
     "mesh-textured": ("mesh-textured.mz3", FileType.mz3, MeshStyle.textured),
+    "mesh-parts": (MESH_PARTS, FileType.mesh_parts, None),
 }
 LABEL_TABLE = FILES["label-table"][0]
 # Kinds also kept gzipped beside the file (".gz"), sent to clients that accept gzip: the label map is almost all zeros,
