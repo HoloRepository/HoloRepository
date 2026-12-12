@@ -36,10 +36,24 @@
             }
           },
           "400": {
-            "description": "The upload isn't a readable CT (the message says why)."
+            "description": "`unreadable_scan`: the upload isn't a readable CT (`detail` says why).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "413": {
-            "description": "The scan has more voxels than this server takes."
+            "description": "`scan_too_large`: the scan has more voxels than this server takes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -80,6 +94,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/JobStatus"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`job_not_found`: no job with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
                 }
               }
             }
@@ -157,7 +181,14 @@
             "description": "Successful Response"
           },
           "404": {
-            "description": "No completed record with that ID."
+            "description": "`record_not_found`: no completed record with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -194,10 +225,24 @@
             "description": "Successful Response"
           },
           "404": {
-            "description": "No record with that ID."
+            "description": "`record_not_found`: no record with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "409": {
-            "description": "The job is queued or running, or one of its files is in use. Try again later."
+            "description": "`job_not_finished`: the job is queued or running. `file_in_use`: one of its files is open; try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -236,6 +281,16 @@
             "description": "Successful Response",
             "content": {
               "application/octet-stream": {}
+            }
+          },
+          "404": {
+            "description": "`file_not_found`: no file with that ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorReply"
+                }
+              }
             }
           },
           "422": {
@@ -286,6 +341,40 @@
           "file_type"
         ],
         "title": "Body_create_job_new_job_post"
+      },
+      "ErrorCode": {
+        "type": "string",
+        "enum": [
+          "unreadable_scan",
+          "scan_too_large",
+          "job_not_found",
+          "record_not_found",
+          "file_not_found",
+          "job_not_finished",
+          "file_in_use"
+        ],
+        "title": "ErrorCode",
+        "description": "What went wrong, for clients to act on. Each value stays the same between versions; `detail` is for people and\nmay be reworded.\n\n`unreadable_scan` (400), `scan_too_large` (413), `job_not_found` (404, `GET /job-status`), `record_not_found`\n(404, renaming or deleting a record), `file_not_found` (404, `GET /files/{file_id}`), `job_not_finished` (409, a\nqueued or running job can't be deleted), `file_in_use` (409, one of the record's files is open: try again later)."
+      },
+      "ErrorReply": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail",
+            "description": "What went wrong, in words to show a person. May be reworded between versions."
+          },
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "What went wrong, for clients to check. Stays the same between versions."
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "code"
+        ],
+        "title": "ErrorReply",
+        "description": "The body of an error reply (4xx), except `422`: that is FastAPI's validation reply, whose `detail` is a list."
       },
       "FileRecord": {
         "properties": {

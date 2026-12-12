@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BeforeValidator
 
 from holo import viewer
@@ -11,6 +11,8 @@ from holo.ct_input import UploadError, read_upload
 from holo.jobs import pipeline, runner, store
 from holo.log import setup_logging
 from holo.models import (
+    ErrorCode,
+    ErrorReply,
     Job,
     JobStatus,
     Record,
@@ -54,6 +56,23 @@ def _split_addons(values: list[str]) -> list[str]:
 
 setup_logging()
 app = FastAPI(title="HoloRepository API", version="0.1.0", description=DESCRIPTION, lifespan=lifespan)
+
+
+class ApiError(HTTPException):
+    """An error reply with a `code` clients can check (`ErrorReply`), besides the `detail` for people."""
+
+    def __init__(self, status_code: int, code: ErrorCode, detail: str) -> None:
+        super().__init__(status_code, detail)
+        self.code = code
+
+
+@app.exception_handler(ApiError)
+async def _api_error(request: Request, error: ApiError) -> JSONResponse:
+    return JSONResponse(
+        {"detail": error.detail, "code": error.code}, status_code=error.status_code, headers=error.headers
+    )
+
+
 app.include_router(viewer.router)
 
 
@@ -64,8 +83,11 @@ app.include_router(viewer.router)
     "/new-job",
     tags=["jobs"],
     responses={
-        400: {"description": "The upload isn't a readable CT (the message says why)."},
-        413: {"description": "The scan has more voxels than this server takes."},
+        400: {
+            "model": ErrorReply,
+            "description": "`unreadable_scan`: the upload isn't a readable CT (`detail` says why).",
+        },
+        413: {"model": ErrorReply, "description": "`scan_too_large`: the scan has more voxels than this server takes."},
     },
 )
 def create_job(
@@ -92,11 +114,12 @@ def create_job(
     try:
         ct = read_upload(file.file, file_type)
     except UploadError as error:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
+        raise ApiError(status.HTTP_400_BAD_REQUEST, ErrorCode.unreadable_scan, str(error)) from error
     voxels, limit = math.prod(ct.GetSize()), max_voxels()
     if voxels > limit:
-        raise HTTPException(
+        raise ApiError(
             status.HTTP_413_CONTENT_TOO_LARGE,
+            ErrorCode.scan_too_large,
             f"The scan has {voxels:,} voxels, over this server's limit of {limit:,}.",
         )
     job_id, folder = store.new_job_folder()
@@ -105,7 +128,11 @@ def create_job(
     return Job(id=job_id)
 
 
-@app.get("/job-status", tags=["jobs"])
+@app.get(
+    "/job-status",
+    tags=["jobs"],
+    responses={404: {"model": ErrorReply, "description": "`job_not_found`: no job with that ID."}},
+)
 def get_job_status(job_id: str) -> JobStatus:
     """Get a processing job's status and, while it waits or runs, an estimate of when it will be done."""
     if (folder := store.folder(job_id)) and (saved := store.read_run(folder)):
@@ -113,7 +140,7 @@ def get_job_status(job_id: str) -> JobStatus:
         if saved.status in (Status.in_queue, Status.in_progress) and (where := runner.estimate(job_id)):
             found.queue_position, found.eta_seconds = where
         return found
-    raise HTTPException(status.HTTP_404_NOT_FOUND, f"No job {job_id}.")
+    raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.job_not_found, f"No job {job_id}.")
 
 
 # --- Records & files ---
@@ -129,12 +156,12 @@ def list_records() -> list[Record]:
     "/records/{id}",
     tags=["records"],
     status_code=status.HTTP_204_NO_CONTENT,
-    responses={404: {"description": "No completed record with that ID."}},
+    responses={404: {"model": ErrorReply, "description": "`record_not_found`: no completed record with that ID."}},
 )
 def rename_record(id: str, update: RecordRename) -> None:
     """Set a completed record's name. Returns 404 if the record isn't found and 422 for an invalid name."""
     if not store.rename_record(id, update.name):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No record {id}.")
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.record_not_found, f"No record {id}.")
 
 
 @app.delete(
@@ -142,8 +169,12 @@ def rename_record(id: str, update: RecordRename) -> None:
     tags=["records"],
     status_code=status.HTTP_204_NO_CONTENT,
     responses={
-        404: {"description": "No record with that ID."},
-        409: {"description": "The job is queued or running, or one of its files is in use. Try again later."},
+        404: {"model": ErrorReply, "description": "`record_not_found`: no record with that ID."},
+        409: {
+            "model": ErrorReply,
+            "description": "`job_not_finished`: the job is queued or running. `file_in_use`: one of its files is open; "
+            "try again later.",
+        },
     },
 )
 def delete_record(id: str) -> None:
@@ -152,25 +183,30 @@ def delete_record(id: str) -> None:
     try:
         found = runner.delete_record(id)
     except store.RecordInUse:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"A file of record {id} is in use. Try again later.") from None
+        raise ApiError(
+            status.HTTP_409_CONFLICT, ErrorCode.file_in_use, f"A file of record {id} is in use. Try again later."
+        ) from None
     if found is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No record {id}.")
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.record_not_found, f"No record {id}.")
     if found in (Status.in_queue, Status.in_progress):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Job {id} is queued or running.")
+        raise ApiError(status.HTTP_409_CONFLICT, ErrorCode.job_not_finished, f"Job {id} is queued or running.")
 
 
 @app.get(
     "/files/{file_id}",
     tags=["records"],
     response_class=FileResponse,
-    responses={200: {"content": {"application/octet-stream": {}}}},
+    responses={
+        200: {"content": {"application/octet-stream": {}}},
+        404: {"model": ErrorReply, "description": "`file_not_found`: no file with that ID."},
+    },
 )
 async def download_file(file_id: str, request: Request) -> FileResponse:
     """Download a file's raw bytes. The label map is sent gzip-encoded (`Content-Encoding: gzip`, about 50 times
     smaller) to clients whose `Accept-Encoding` includes `gzip`; HTTP libraries that send it unpack it themselves, so
     the bytes they hand over are the same either way."""
     if (path := store.file_path(file_id)) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No file {file_id}.")
+        raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.file_not_found, f"No file {file_id}.")
     vary = {"Vary": "Accept-Encoding"} if file_id.partition("-")[2] in store.GZIPPED else {}
     if "gzip" in request.headers.get("accept-encoding", "").lower() and (copy := store.gzipped_path(file_id)):
         return FileResponse(copy, media_type="application/octet-stream", filename=path.name,

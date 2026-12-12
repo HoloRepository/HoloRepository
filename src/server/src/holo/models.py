@@ -126,3 +126,28 @@ class Job(BaseModel):
     """A newly started job."""
 
     id: str = Field(description="Use with `GET /job-status`.")
+
+
+class ErrorCode(StrEnum):
+    """What went wrong, for clients to act on. Each value stays the same between versions; `detail` is for people and
+    may be reworded.
+
+    `unreadable_scan` (400), `scan_too_large` (413), `job_not_found` (404, `GET /job-status`), `record_not_found`
+    (404, renaming or deleting a record), `file_not_found` (404, `GET /files/{file_id}`), `job_not_finished` (409, a
+    queued or running job can't be deleted), `file_in_use` (409, one of the record's files is open: try again later).
+    """
+
+    unreadable_scan = "unreadable_scan"
+    scan_too_large = "scan_too_large"
+    job_not_found = "job_not_found"
+    record_not_found = "record_not_found"
+    file_not_found = "file_not_found"
+    job_not_finished = "job_not_finished"
+    file_in_use = "file_in_use"
+
+
+class ErrorReply(BaseModel):
+    """The body of an error reply (4xx), except `422`: that is FastAPI's validation reply, whose `detail` is a list."""
+
+    detail: str = Field(description="What went wrong, in words to show a person. May be reworded between versions.")
+    code: ErrorCode = Field(description="What went wrong, for clients to check. Stays the same between versions.")
