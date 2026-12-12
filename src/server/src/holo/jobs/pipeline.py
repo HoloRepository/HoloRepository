@@ -45,6 +45,7 @@ class Job:
     model: SegmentationModel
     addons: tuple[str, ...]  # names in ADDONS, as requested
     folder: Path  # $HOLO_DATA_DIR/jobs/<id>/
+    series: dict[str, Any] | None = None  # for a DICOM upload, the series used (ct_input.Series.record)
     # Set by the runner when the job passes its time limit; its thread can't be stopped, so it stops itself at the next
     # stage and writes nothing more. The lock makes "set it and record the failure" one step against the last write.
     abandoned: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
@@ -101,6 +102,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         model=job.model,
         voxels=math.prod(job.ct.GetSize()),
         ct=store.CTGeometry(size=job.ct.GetSize(), spacing=job.ct.GetSpacing()),
+        series=job.series,
         versions=_versions(),
         addons=outcome,
         status=Status.in_progress,

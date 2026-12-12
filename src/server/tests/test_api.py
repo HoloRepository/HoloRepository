@@ -483,6 +483,20 @@ def test_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
     assert not (tmp_path / "jobs").exists()
 
 
+def test_dicom_series_used_kept_in_run_json(server, tmp_path):
+    write_series(tmp_path / "scan", n=6, tags={"0008|103e": "Chest 1.5", "0018|0050": "1.5"})
+    job_id = server.post(zip_upload(tmp_path / "scan"), "dicom").json()["id"]
+    wait(server, job_id, "done")
+    run = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text())
+    assert (run["series"]["description"], run["series"]["thickness"], run["series"]["files"]) == ("Chest 1.5", 1.5, 6)
+
+
+def test_dicom_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    write_series(tmp_path / "scan", n=6)  # 5 x 4 x 6 = 120 voxels
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "119")
+    assert_error(server.post(zip_upload(tmp_path / "scan"), "dicom"), 413, "scan_too_large")
+
+
 def test_upload_over_size_limit_rejected_with_413(server, tmp_path, monkeypatch):
     monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
     response = server.post(io.BytesIO(bytes(2**20)))

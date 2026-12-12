@@ -1,5 +1,4 @@
 import json
-import math
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -9,7 +8,7 @@ from pydantic import BeforeValidator
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from holo import viewer
-from holo.ct_input import UploadError, UploadTooLarge, read_upload
+from holo.ct_input import ScanTooLarge, UploadError, UploadTooLarge, read_scan
 from holo.jobs import pipeline, runner, store
 from holo.log import setup_logging
 from holo.models import (
@@ -24,7 +23,7 @@ from holo.models import (
     Status,
     UploadType,
 )
-from holo.settings import max_upload_bytes, max_voxels
+from holo.settings import max_upload_bytes
 
 DESCRIPTION = """
 The API accepts one ZIP archive of DICOM files or one NIfTI file, segments it with a
@@ -174,21 +173,16 @@ def create_job(
     fails here; processing then runs in the background (poll `GET /job-status`).
     """
     try:
-        ct = read_upload(file.file, file_type)
+        ct, series = read_scan(file.file, file_type)
+    except ScanTooLarge as error:
+        raise ApiError(status.HTTP_413_CONTENT_TOO_LARGE, ErrorCode.scan_too_large, str(error)) from error
     except UploadTooLarge as error:
         raise ApiError(status.HTTP_413_CONTENT_TOO_LARGE, ErrorCode.upload_too_large, str(error)) from error
     except UploadError as error:
         raise ApiError(status.HTTP_400_BAD_REQUEST, ErrorCode.unreadable_scan, str(error)) from error
-    voxels, limit = math.prod(ct.GetSize()), max_voxels()
-    if voxels > limit:
-        raise ApiError(
-            status.HTTP_413_CONTENT_TOO_LARGE,
-            ErrorCode.scan_too_large,
-            f"The scan has {voxels:,} voxels, over this server's limit of {limit:,}.",
-        )
     job_id, folder = store.new_job_folder()
     store.write_run(folder, store.RunRecord(job=job_id, status=Status.in_queue))
-    runner.submit(pipeline.Job(job_id, ct, model, tuple(dict.fromkeys(addons)), folder))
+    runner.submit(pipeline.Job(job_id, ct, model, tuple(dict.fromkeys(addons)), folder, series and series.record()))
     return Job(id=job_id)
 
 

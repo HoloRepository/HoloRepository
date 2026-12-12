@@ -8,7 +8,17 @@ import numpy as np
 import pytest
 import SimpleITK as sitk
 
-from holo.ct_input import UploadError, UploadTooLarge, _copy_within, ras_affine, read_upload, write_ct
+from holo.ct_input import (
+    ScanTooLarge,
+    UploadError,
+    UploadTooLarge,
+    _copy_within,
+    ras_affine,
+    read_scan,
+    read_upload,
+    sharp_kernel,
+    write_ct,
+)
 from holo.models import UploadType
 
 ANGLE = np.radians(30)
@@ -18,8 +28,9 @@ OBLIQUE = (1, 0, 0, 0, np.cos(ANGLE), np.sin(ANGLE), 0, -np.sin(ANGLE), np.cos(A
 # ---------------------------------------------------------------- helpers
 
 
-def write_series(folder, n=6, uid="1.2.3", modality="CT", gaps=None, tilt=0.0, hu=-500):
-    """Write a synthetic axial CT series, one file per slice; slice i holds HU value hu + i."""
+def write_series(folder, n=6, uid="1.2.3", modality="CT", gaps=None, tilt=0.0, hu=-500, tags=None):
+    """Write a synthetic axial CT series, one file per slice; slice i holds HU value hu + i. `tags` adds or replaces
+    DICOM tags in every file."""
     folder.mkdir(parents=True, exist_ok=True)
     z = np.cumsum([0.0, *(gaps or [2.5] * (n - 1))])
     writer = sitk.ImageFileWriter()
@@ -27,7 +38,7 @@ def write_series(folder, n=6, uid="1.2.3", modality="CT", gaps=None, tilt=0.0, h
     for i, depth in enumerate(z):
         image = sitk.GetImageFromArray(np.full((4, 5), hu + i, np.int16))
         image.SetSpacing((0.7, 0.8))
-        tags = {
+        values = {
             "0008|0060": modality,
             "0020|000e": uid,
             "0008|0018": f"{uid}.{i}",
@@ -36,8 +47,9 @@ def write_series(folder, n=6, uid="1.2.3", modality="CT", gaps=None, tilt=0.0, h
             "0028|1053": "1",
             "0020|0037": "1\\0\\0\\0\\1\\0",
             "0020|0032": f"{-10 + tilt * depth}\\-20\\{depth}",
+            **(tags or {}),
         }
-        for key, value in tags.items():
+        for key, value in values.items():
             image.SetMetaData(key, value)
         writer.SetFileName(str(folder / f"{uid}-{i}.dcm"))
         writer.Execute(image)
@@ -318,3 +330,94 @@ def test_nifti_unpacking_over_limit_rejected(tmp_path, monkeypatch):
         read_upload(upload, UploadType.nifti)
     monkeypatch.setenv("HOLO_MAX_EXTRACTED_MB", "2")
     assert read_upload(upload, UploadType.nifti).GetSize() == (512, 1024, 2)
+
+
+# ---------------------------------------------------------------- choosing a series
+
+
+ORIGINAL, DERIVED, LOCALIZER = "ORIGINAL\\PRIMARY\\AXIAL", "DERIVED\\SECONDARY\\MPR", "ORIGINAL\\PRIMARY\\LOCALIZER"
+CORONAL = "1\\0\\0\\0\\0\\-1"
+
+
+def chosen(tmp_path):
+    """The HU of the first slice of the series read: tells the test series apart."""
+    return hu(read_upload(zip_upload(tmp_path / "scan"), UploadType.dicom))[0]
+
+
+@pytest.mark.parametrize(
+    ("better", "worse"),
+    [
+        ({"0008|0008": ORIGINAL}, {"0008|0008": DERIVED}),  # a reformat or a MIP
+        ({}, {"0008|0008": LOCALIZER}),
+        ({}, {"0020|0037": CORONAL}),
+        ({"0018|1210": "B30f"}, {"0018|1210": "B70f"}),  # Siemens soft tissue, bone
+        ({"0018|1210": "STANDARD"}, {"0018|1210": "LUNG"}),  # GE
+        ({"0018|0050": "1.25"}, {"0018|0050": "0.6"}),  # closest to 1.5 mm
+        ({"0018|0050": "0.6"}, {"0018|0050": "3"}),
+    ],
+)
+def test_better_series_chosen_over_one_with_more_files(tmp_path, better, worse):
+    write_series(tmp_path / "scan/a", n=25, uid="1.2.2", hu=100, tags=better)
+    write_series(tmp_path / "scan/b", n=40, uid="1.2.1", hu=200, tags=worse)
+    assert chosen(tmp_path) == 100
+
+
+def test_short_series_ranked_after_long_ones(tmp_path):
+    write_series(tmp_path / "scan/a", n=19, uid="1.2.1", hu=100, tags={"0018|0050": "1.5"})
+    write_series(tmp_path / "scan/b", n=20, uid="1.2.2", hu=200, tags={"0018|0050": "5"})
+    assert chosen(tmp_path) == 200
+
+
+def test_next_series_tried_when_the_best_is_rejected(tmp_path):
+    write_series(tmp_path / "scan/a", n=30, uid="1.2.1", hu=100, gaps=[2.5] * 14 + [5.0] + [2.5] * 14)  # missing slice
+    write_series(tmp_path / "scan/b", n=25, uid="1.2.2", hu=200, tags={"0018|0050": "5"})
+    assert chosen(tmp_path) == 200
+
+
+def test_best_series_reason_given_when_none_can_be_used(tmp_path):
+    gaps = [2.5] * 14 + [5.0] + [2.5] * 14
+    write_series(tmp_path / "scan/a", n=30, uid="1.2.1", gaps=gaps, tags={"0018|0050": "1.5"})
+    write_series(tmp_path / "scan/b", n=25, uid="1.2.2", tilt=0.035, tags={"0018|0050": "5"})
+    with pytest.raises(UploadError, match="unevenly spaced"):
+        chosen(tmp_path)
+
+
+def test_series_over_voxel_limit_skipped_for_one_that_fits(tmp_path, monkeypatch):
+    """5 x 4 pixels: 30 slices are 600 voxels, 25 are 500."""
+    write_series(tmp_path / "scan/a", n=30, uid="1.2.1", hu=100, tags={"0018|0050": "1.5"})
+    write_series(tmp_path / "scan/b", n=25, uid="1.2.2", hu=200, tags={"0018|0050": "3"})
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "500")
+    assert chosen(tmp_path) == 200
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "499")
+    with pytest.raises(ScanTooLarge, match="The scan has 600 voxels, over this server's limit of 499."):
+        chosen(tmp_path)
+
+
+def test_nifti_over_voxel_limit_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "59")
+    with pytest.raises(ScanTooLarge):
+        read_upload(nifti_upload(tmp_path, np.zeros((3, 4, 5), np.int16))[1], UploadType.nifti)
+
+
+def test_series_used_is_described(tmp_path):
+    tags = {"0018|1210": "B30f", "0018|0050": "1.5", "0008|103e": "Abdomen 1.5 B30f", "0020|0011": "4"}
+    write_series(tmp_path / "scan", n=20, uid="1.2.7", tags={**tags, "0008|0008": ORIGINAL})
+    _, series = read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)
+    assert series.record() == {
+        "uid": "1.2.7", "files": 20, "modality": "CT", "image_type": ORIGINAL, "axial": True, "kernel": "B30f",
+        "thickness": 1.5, "description": "Abdomen 1.5 B30f", "number": "4",
+    }  # fmt: skip
+    assert read_scan(nifti_upload(tmp_path, np.zeros((3, 4, 5), np.int16))[1], UploadType.nifti)[1] is None
+
+
+@pytest.mark.parametrize(
+    ("kernel", "sharp"),
+    [
+        *[(name, False) for name in ("B30f", "Br40", "Bv40", "I26f", "H30s", "Qr40", "STANDARD", "SOFT", "B", "C")],
+        *[(name, False) for name in ("FC08", "FC13", "DEFAULT", "", None)],
+        *[(name, True) for name in ("B70f", "Br64", "Bv56", "Bl57", "I70f", "Hr60", "BONE", "BONEPLUS", "LUNG")],
+        *[(name, True) for name in ("DETAIL", "D", "L", "YB", "FC51", "FC35")],
+    ],
+)
+def test_sharp_kernels(kernel, sharp):
+    assert sharp_kernel(kernel) is sharp

@@ -37,6 +37,7 @@ curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver ht
 ```
 
 - `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413` (`scan_too_large`), and an upload over an upload limit below `413` (`upload_too_large`).
+  A DICOM ZIP may hold a whole study: the server uses one series, ranked by its first file's tags. Localisers, non-CT series and series under 20 slices rank last; then original over derived (reformats, MIPs), axial over other planes, a soft-tissue kernel over a bone or lung one, slice thickness closest to 1.5 mm (the model's grid), the most files, the lowest series UID. A series that can't be used (over the voxel limit, a missing slice, a gantry tilt) gives way to the next; if none can, the reply gives the top series' reason. The series used (description, number, thickness, kernel) is kept in the job's `run.json`, as `series`.
 - `addons` (optional, repeat for each): TotalSegmentator models run after NV-Segment-CT, each adding structures to the label map. Skipped when its organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
 - Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request several add-ons.
 
