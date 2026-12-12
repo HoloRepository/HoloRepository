@@ -4,10 +4,11 @@ import json
 import logging
 import math
 import platform
+import threading
 import time
 import traceback
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,19 @@ class Job:
     model: SegmentationModel
     addons: tuple[str, ...]  # names in ADDONS, as requested
     folder: Path  # $HOLO_DATA_DIR/jobs/<id>/
+    # Set by the runner when the job passes its time limit; its thread can't be stopped, so it stops itself at the next
+    # stage and writes nothing more. The lock makes "set it and record the failure" one step against the last write.
+    abandoned: threading.Event = field(default_factory=threading.Event, compare=False, repr=False)
+    record_lock: threading.Lock = field(default_factory=threading.Lock, compare=False, repr=False)
+
+
+class Abandoned(Exception):
+    """The job passed its time limit; the runner has already recorded the failure."""
+
+
+def _go_on(job: Job) -> None:
+    if job.abandoned.is_set():
+        raise Abandoned(job.id)
 
 
 @dataclass(frozen=True)
@@ -98,8 +112,10 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         engine = loaded.engines[job.model]
         record.engine = engine.describe()
         segmentation = engine.segment(job.ct, timer, progress.inference if progress else None)
+        _go_on(job)
         label_map, ran = _run_addons(job, loaded, segmentation.labels, timer, outcome, progress)
         model_grid = _finer(segmentation.model_grid, label_map)
+        _go_on(job)
         with timer("post-processing"):
             from_addons = _written_by_addons(segmentation.labels, label_map)
             second = segmentation.second
@@ -111,6 +127,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             label_map, model_grid, record.height_check, record.warnings = _clean_up(
                 label_map, model_grid, second, model_grid_second, frozenset(from_addons), job.ct
             )
+        _go_on(job)
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
@@ -119,6 +136,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000  # mm³ to mL
             table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml, LABELS)
             (job.folder / store.LABEL_TABLE).write_text(json.dumps(table, indent=2), encoding="utf-8")
+        _go_on(job)
         with timer("meshing"):
             _mesh(label_map, job.folder, model_grid, from_addons | _split_organs(ran))
         record.status = Status.done
@@ -130,8 +148,10 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
     finally:
         record.seconds = round(time.perf_counter() - start, 2)
         record.timing = timer.report()
-        store.write_run(job.folder, record)
-        log.info("Job %s %s in %.1f s", job.id, record.status, record.seconds)
+        with job.record_lock:
+            if not job.abandoned.is_set():  # else the runner's failure record stays
+                store.write_run(job.folder, record)
+                log.info("Job %s %s in %.1f s", job.id, record.status, record.seconds)
 
 
 def _run_addons(

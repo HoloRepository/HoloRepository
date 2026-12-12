@@ -377,6 +377,36 @@ def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
         wait(server, job_id, "done")
 
 
+def test_job_past_its_time_limit_fails_and_the_next_runs(start_server, tmp_path, monkeypatch):
+    engine = Engine(hold=True)
+    monkeypatch.setattr(runner, "limit", lambda size, addons, rates: 30.0 if engine.release.is_set() else 0.3)
+    server = start_server(engine=engine)
+    stuck = server.post(nifti(tmp_path)).json()["id"]
+    failed = wait(server, stuck, "error")
+    assert failed.msg == "The job took longer than its time limit of 1 minute and was stopped."
+    engine.release.set()  # the next job runs while the stuck one's thread is still out there
+    wait(server, server.post(nifti(tmp_path)).json()["id"], "done")
+    thread = next((t for t in threading.enumerate() if t.name == f"job-{stuck[:8]}"), None)
+    if thread is not None:
+        thread.join(5)
+    assert wait(server, stuck, "error").msg == failed.msg  # its own record didn't overwrite the failure
+    assert not (folder_of(stuck, tmp_path) / "labels.nii").exists()  # it stopped at the next stage
+
+
+def test_time_limit_from_the_estimate():
+    rates = eta.Rates(inference=1.0, preparing=0.0, finishing=0.0)
+    assert runner.limit(1000, [], rates) == 3000  # 3x the estimate
+    assert runner.limit(10, [], rates) == 600  # at least 10 minutes
+
+
+@pytest.mark.parametrize(("size", "rates"), [(None, eta.Rates(1.0, 0.0, 0.0)), (1000, None)])
+def test_time_limit_without_an_estimate(monkeypatch, size, rates):
+    monkeypatch.delenv("HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN", raising=False)
+    assert runner.limit(size, [], rates) == 7200
+    monkeypatch.setenv("HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN", "30")
+    assert runner.limit(size, [], rates) == 1800
+
+
 @pytest.mark.parametrize("file_id", ["0" * 32 + "-ct", "..-ct", "{job}-run.json", "{job}"])
 def test_unknown_files_and_jobs_get_404(server, tmp_path, file_id):
     job_id = server.post(nifti(tmp_path)).json()["id"]

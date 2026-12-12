@@ -85,9 +85,12 @@ While a job waits or runs, `GET /job-status` also gives `queue_position` and `et
 | `HOLO_MAX_UPLOAD_MB` | `8192` | largest upload as sent; refused while it arrives, before it fills the disk |
 | `HOLO_MAX_EXTRACTED_MB` | `16384` | largest a ZIP's contents, or a `.nii.gz` image, may be once unpacked |
 | `HOLO_MAX_ZIP_FILES` | `50000` | most files a DICOM ZIP may hold |
+| `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN` | `120` | time limit for a job with no estimate (see below) |
 | `HOLO_TOTALSEG_LICENSE` | unset | your TotalSegmentator licence number, for the licensed add-ons (see Jobs) |
 
 The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. The upload limits are disk guards: one series is under 0.5 GB unpacked (200 M voxels of 2-byte pixels), but a whole study exported in one ZIP (several contrast phases at 0.6 mm, reformats) can pass 2 GB and 10,000 files, and the server picks one series from it. They stop a runaway upload or a ZIP bomb, which unpacks to terabytes, without refusing real studies. A new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
+
+Each job has a time limit: 3 × its own estimate (from this machine's learned speeds), at least 10 minutes. A job with no estimate yet (a device type with no measured speeds before its first job, or a scan whose size couldn't be worked out) gets `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN`, long enough for a large scan on a slow CPU. A job past its limit is marked failed (`error`, saying so) and the next job starts. Python can't stop the stuck job's thread: it stops itself at its next stage and writes nothing more, but until then it may hold device memory, so the next job can run short of it; restart the server if jobs keep failing this way.
 
 ## Tests
 
