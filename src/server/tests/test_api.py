@@ -20,6 +20,7 @@ from holo import devices, log
 from holo.devices import setup
 from holo.jobs import eta, pipeline, runner
 from holo.models import JobStatus, SegmentationModel
+from holo.processing.texturing import LABELS
 from holo.segmentation import labels
 from holo.segmentation.engines import Segmentation
 
@@ -216,7 +217,7 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     voxel_ml = np.prod(label_map.GetSpacing()) / 1000
     assert set(table) == {str(LIVER), str(SPLEEN)}
     for label_id, entry in table.items():
-        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml)[label_id]
+        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml, LABELS)[label_id]
 
 
 def test_run_json_records_the_job(server, tmp_path):

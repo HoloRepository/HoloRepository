@@ -118,9 +118,13 @@ A single file. Download it with `GET /files/{file_id}`.
 Kind of file stored on the server.
 
 `label_table` is JSON with one entry per structure in the label map, keyed by its label id, e.g.
-`{"1": {"name": "liver", "parent": null, "ml": 1532.418}, "116": {"name": "left kidney cyst", "parent": 14,
-"ml": 2.5}}`. `name`: the structure's name; `parent`: the label id of the organ a part belongs to (a kidney
-cyst's kidney), or null; `ml`: the structure's volume in mL, a number to a thousandth.
+`{"1": {"name": "liver", "parent": null, "ml": 1532.418, "tissue": "liver"}, "116": {"name": "left kidney cyst",
+"parent": 14, "ml": 2.5, "tissue": "other"}}`. `name`: the structure's name; `parent`: the label id of the organ
+a part belongs to (a kidney cyst's kidney), or null; `ml`: the structure's volume in mL, a number to a
+thousandth; `tissue`: what it is made of, for grouping and colouring: `artery`, `vein`, `bone`, `muscle`, `nerve`,
+`brain`, an organ's own kind (`liver`, `kidney`, `heart`, `lung`, `gut`, ...) or `other`. The server's viewer groups
+by it: `artery` and `vein` as blood vessels, `bone` as bones, `muscle` as muscles, `nerve` and `brain` as the
+nervous system, `other` as other structures, the rest as internal organs. Clients should treat values they don't know as `other`.
 Clients should ignore file types they don't know.
 
 Values: `nifti`, `nifti_segmented`, `label_table`, `mz3`

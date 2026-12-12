@@ -117,7 +117,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             store.gzip_copy(job.folder / store.FILES["labels"][0])  # what clients that accept gzip are sent
             ids, counts = np.unique(sitk.GetArrayViewFromImage(label_map), return_counts=True)
             voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000  # mm³ to mL
-            table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml)
+            table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml, LABELS)
             (job.folder / store.LABEL_TABLE).write_text(json.dumps(table, indent=2), encoding="utf-8")
         with timer("meshing"):
             _mesh(label_map, job.folder, model_grid, from_addons | _split_organs(ran))
