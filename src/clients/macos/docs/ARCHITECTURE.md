@@ -14,7 +14,7 @@ The app is a SwiftUI app with a web page in the middle of each window. The page 
 | `AppModel` | `Model/` | One per window. What the window shows, opening files (each goes straight into the list, or to its results if it was segmented) and sending scans. |
 | `ViewerController` | `Viewer/` | One per window. Owns the window's web view and is the only code that talks to the page. |
 | `ViewerSchemeHandler` | `Viewer/` | Serves the page, and the scan's files, over a private `holo://` address. |
-| `viewer.js` | `WebViewer/` | The page's code: loads scans and results into NiiVue and does what the app asks. |
+| `viewer.js` | `WebViewer/` | The page's code: loads scans and results into NiiVue and does what the app asks. Its logic that needs no page or NiiVue is in small files beside it (`labels.js`, `memory.js`, `meshParts.js`, `readout.js`, `downloads.js`), so it can be tested on its own. |
 | Views | `Views/` | Sidebar, toolbar, the panel on the right, the status bar, Settings, About and Help. |
 
 Each window has its own `AppModel` and `ViewerController`, and so its own web view: two windows can show two scans at once. The scan list and server jobs are shared, so a scan added or a job sent in one window shows in every window. When one window removes or renames something another shows, the other catches up (`AppModel.listsChanged`).
@@ -47,7 +47,7 @@ Each window has its own `AppModel` and `ViewerController`, and so its own web vi
 
 ## What is saved
 
-In the app's own folder (`~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/Library/Application Support/HoloRepository2027/`):
+In the app's own folder (`~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/Library/Application Support/HoloRepository2027/`, see `SavedLists`):
 
 - `recent-scans.json`: each Recent scan's name, details and a bookmark to its files. Never the scan itself.
 - `server-jobs.json`: each job's ids, names, status and server address.
@@ -57,5 +57,8 @@ Scans are never copied, and results are kept in memory only. Each scan is rememb
 ## Good to know
 
 - **NiiVue's own keys and double-clicks** that would change the view behind the app's back are turned off or narrowed at the top of `viewer.js`.
-- **The textures** in `WebViewer/textures/` and the tissue rules in `viewer.js` (`TISSUE_WORDS`) are copies of the server's, so results look the same on both. When the server's change, copy them again.
+- **The textures** in `WebViewer/textures/` and the tissue rules in `labels.js` (`TISSUE_WORDS`) are copies of the server's, so results look the same on both. When the server's change, copy them again.
+- **The tests** run inside the app (it is their host), so `@testable import HoloRepository` reaches its code. `SavedLists` then keeps the lists in a throwaway folder. Requests to the server go to `PretendServer`, a `URLProtocol` that answers for `127.0.0.1:59999` in place of a server. The app's own URL sessions (the upload's, and the page's downloads of results) put it in front of the network through `ServerClient.testProtocols`, which is always empty in the app. A few seams let the tests run without touching the user's setup: `AppModel.serverAddress` (the tests give their own instead of the one in Settings) and the `ServerJobs` waiting times, which the tests shorten.
+- **The page tests** (`ViewerPageTests`, `AppModelTests`) put a real `ViewerController` in a window that is never shown, and wait for the page to be ready. They read what the page sends back, so they check the page and NiiVue too. The page stopping is tested by calling the web view's `webViewWebContentProcessDidTerminate` as WebKit would. The page's own logic is also tested with Node in `WebViewerTests/` (`npm test`).
+- **Coverage:** GitHub fails the check when the tests run less than 80% of the app's logic (`scripts/check-coverage.sh`, counting `Model/`, `Server/` and `Viewer/`) or of the page's small JavaScript files (`WebViewerTests/package.json`). Every change comes with its tests.
 - **Updating NiiVue:** `scripts/update-niivue.sh` rebuilds `WebViewer/vendor/niivue/niivue.js`. The app uses NiiVue internals (`drawMesh3D`, `uiData`, `inRenderTile`, `canvasPos2frac`), so check those still exist after an update.

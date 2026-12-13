@@ -111,9 +111,11 @@ HoloRepository/           The app (Swift)
 WebViewer/                The viewer page: NiiVue and the code that drives it
   textures/               Tissue textures for the 3D models (from the server)
   vendor/                 NiiVue and dcm2niix, with their licences
+HoloRepositoryTests/      The app's tests, with a pretend server
+WebViewerTests/           Tests for the viewer page's JavaScript
 Config/                   App permissions (entitlements)
 docs/                     ARCHITECTURE.md (how the code fits together), screenshots, the icon artwork
-scripts/                  Icon and NiiVue update scripts
+scripts/                  Icon and NiiVue update scripts, and the coverage check
 ```
 
 ## Privacy
@@ -130,11 +132,52 @@ Results are downloaded from the server and kept in memory only, never saved on t
 - The organ names and the tissue textures for the 3D models come from the team's server (`src/server`). The textures were made by the team, with no third-party images (see `WebViewer/textures/CREDITS.md`).
 - The screenshots show a scan from the Colorectal-Liver-Metastases collection, used under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): Simpson, A. L., et al. (2023). *Preoperative CT and Survival Data for Patients Undergoing Resection of Colorectal Liver Metastases (Colorectal-Liver-Metastases)* (Version 2) [Data set]. The Cancer Imaging Archive. https://doi.org/10.7937/QXK2-QG03
 
-## Checks
+## Tests
 
-Every pull request that changes `src/clients/macos` is built on GitHub (`.github/workflows/macos-client.yml`), without code signing.
+The app's tests are in `HoloRepositoryTests/` and use Swift Testing. Run them in Xcode with **⌘U**, or:
+
+```bash
+xcodebuild test -project HoloRepository.xcodeproj -scheme HoloRepository -destination "platform=macOS"
+```
+
+They check:
+
+- telling scans apart by what their files hold, and finding a scan's server job again;
+- the list of scans: keeping it after a restart, following files that are moved or renamed, and treating files put in the Bin as deleted;
+- reading DICOM headers (every encoding the app reads, and broken or cut-off files) and grouping files into scans, with segmentation files skipped;
+- the requests sent to the server and how its replies and errors are read, against a pretend server inside the tests, so no server has to be running;
+- sending a scan and following its job: the upload, waiting, results, a server that stops answering, renaming and deleting jobs;
+- the upload: the form, and the ZIP of DICOM files, which Python's `zipfile` (what the server uses) must open with every file's bytes unchanged;
+- what each window does: opening scans (one, several, dropped, moved, gone), which scans can be segmented, removing and renaming;
+- the viewer page itself, run in a hidden web view: opening NIfTI and DICOM scans, server results and their organs, the view controls, drag and drop, and the page stopping while it opens a scan;
+- the files the page reads, and that it can't read anything outside its own folder;
+- the organ list's groups, their order, and search.
+
+The ZIP check needs Python 3 from python.org or Homebrew, and is skipped without it. The tests run inside the app's sandbox, where Xcode's own `/usr/bin/python3` won't start.
+
+The tests run inside the app, which then keeps its lists in a throwaway folder, so running them never changes your own lists of scans and jobs.
+
+The viewer page's own logic (organ names, tissues and colours, what is kept in memory, the readout under the viewer, downloads) is in small JavaScript files in `WebViewer/`, tested in `WebViewerTests/` with Node's built-in test runner. With Node 22.8 or later:
+
+```bash
+cd WebViewerTests && npm test
+```
+
+Every pull request that changes `src/clients/macos` is built and tested on GitHub (`.github/workflows/macos-client.yml`). The tests must run at least 80% of the app's logic (`Model/`, `Server/` and `Viewer/`) and of the page's JavaScript, or the check fails. The screens aren't counted. To see the app's numbers yourself (Xcode won't write over results from an earlier run, so they are removed first):
+
+```bash
+rm -rf build/Tests.xcresult
+```
+
+```bash
+xcodebuild test -project HoloRepository.xcodeproj -scheme HoloRepository -destination "platform=macOS" -enableCodeCoverage YES -resultBundlePath build/Tests.xcresult
+```
+
+```bash
+scripts/check-coverage.sh build/Tests.xcresult
+```
 
 ## Coming next
 
-- Unit tests, run by the same check.
-- The vessel add-ons the server is adding (lung, neck, coronary, pulmonary, abdominal and brain vessels).
+- A server status dot, your own names for scans, and a window listing every job on the server.
+- The add-ons the server is adding: blood vessels, heart chambers, brain regions, optic nerves and more.
