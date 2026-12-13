@@ -7,9 +7,26 @@ import WebKit
 /// `log stream --predicate 'subsystem == "uk.ac.ucl.holorepository2027"'`
 private let viewerLog = Logger(subsystem: "uk.ac.ucl.holorepository2027", category: "viewer")
 
+/// A line drawn with the Measure tool.
+struct Measurement: Identifiable, Hashable {
+    /// The page's number for it, which is how the page finds it.
+    let id: Int
+    let millimetres: Double
+    /// The view it was drawn in: "Axial", "Coronal" or "Sagittal".
+    let view: String
+
+    var title: String {
+        millimetres.formatted(.number.precision(.fractionLength(1))) + " mm"
+    }
+}
+
 /// The NiiVue view layouts. Raw values match NiiVue's `SLICE_TYPE` enum.
 enum SliceLayout: Int, CaseIterable, Identifiable {
     case axial = 0, coronal, sagittal, multiplanar, render
+
+    /// The order on screen and in the View menu: the single views first, then all of them together.
+    /// (The raw values can't be reordered: they are NiiVue's.)
+    static let allCases: [SliceLayout] = [.axial, .coronal, .sagittal, .render, .multiplanar]
 
     var id: Int { rawValue }
 
@@ -43,7 +60,8 @@ enum SliceLayout: Int, CaseIterable, Identifiable {
         }
     }
 
-    var shortcut: KeyEquivalent { KeyEquivalent(Character(String(rawValue + 1))) }
+    /// ⌘1 to ⌘5, in the order on screen.
+    var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
 }
 
 /// What a left-drag does in the viewer. Raw values are NiiVue `DRAG_MODE` names.
@@ -153,13 +171,20 @@ final class ViewerController {
     private(set) var status: Status = .starting
     private(set) var loadedScan: Scan?
     private(set) var locationText = ""
+    /// The slice the crosshair is on in each 2D view, and how many there are, by view title.
+    private(set) var sliceNumbers: [String: (number: Int, count: Int)] = [:]
     private(set) var windowCenter: Double?
     private(set) var windowWidth: Double?
     private(set) var volumeInfo = ""
+    /// The lowest and highest value in the scan, for the brightness and contrast sliders.
+    private(set) var valueRange: ClosedRange<Double>?
     /// True when the volume's values look like Hounsfield units, so CT presets make sense.
     private(set) var looksLikeCT = false
     private(set) var layout: SliceLayout = .multiplanar
     private(set) var tool: MouseTool = .crosshair
+
+    /// The lines drawn with the Measure tool, oldest first.
+    private(set) var measurements: [Measurement] = []
 
     // 3D
     private(set) var renderPreset: RenderPreset = .standard
@@ -217,7 +242,7 @@ final class ViewerController {
         config.setURLSchemeHandler(fileServer, forURLScheme: ViewerSchemeHandler.scheme)
         webView = ViewerWebView(frame: .zero, configuration: config)
         #if DEBUG
-        // Safari ▸ Develop ▸ <this Mac> ▸ HoloRepository2027 gives you the JS console.
+        // Safari ▸ Develop ▸ <this Mac> ▸ HoloRepository gives you the JS console.
         webView.isInspectable = true
         #endif
         // WKWebView copies its configuration, so register on the web view's own copy.
@@ -240,6 +265,7 @@ final class ViewerController {
         loadedScan = scan
         clearResult()
         locationText = "" // the old scan's position means nothing for this one
+        sliceNumbers = [:]
         status = .loading(scan.format == .dicom ? "Reading \(scan.imageFiles.count) DICOM files…" : "Reading NIfTI file…")
         volumeInfo = ""
         // Publishing replaces the previous load's files, so an older load still running can't read them.
@@ -266,9 +292,11 @@ final class ViewerController {
         clearResult()
         loadedResult = job
         locationText = ""
+        sliceNumbers = [:]
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         guard let ct = job.ctFile else {
             loadRunning = false
             status = .failed("The server didn't list this job's files. It may be a different version of the server.")
@@ -366,7 +394,9 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         locationText = ""
+        sliceNumbers = [:]
         call("window.holo.clearAll()", [:])
     }
 
@@ -393,8 +423,49 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         locationText = ""
+        sliceNumbers = [:]
         call("window.holo.clearAll()", [:])
+    }
+
+    /// "Slice 120 of 240" for the 2D view on screen; in All views, the slice in each view. Empty in 3D.
+    var sliceText: String {
+        func text(_ view: String) -> String? {
+            sliceNumbers[view].map { "\($0.number) of \($0.count)" }
+        }
+        switch layout {
+        case .axial: return text("axial").map { "Slice \($0)" } ?? ""
+        case .coronal: return text("coronal").map { "Slice \($0)" } ?? ""
+        case .sagittal: return text("sagittal").map { "Slice \($0)" } ?? ""
+        case .multiplanar:
+            guard let a = text("axial"), let c = text("coronal"), let s = text("sagittal") else { return "" }
+            return "Axial \(a) · Coronal \(c) · Sagittal \(s)"
+        case .render: return ""
+        }
+    }
+
+    /// A window level or width as it is worth showing: whole numbers on a CT, decimals for files
+    /// that store small values (some go from 0 to 1).
+    func windowNumber(_ value: Double) -> String {
+        let span = valueRange.map { $0.upperBound - $0.lowerBound } ?? 1000
+        let digits = span >= 100 ? 0 : span >= 1 ? 2 : 4
+        return value.formatted(.number.precision(.fractionLength(digits)).grouping(.never))
+    }
+
+    // MARK: - Measurements
+
+    func deleteMeasurement(_ measurement: Measurement) {
+        call("window.holo.deleteMeasurement(id)", ["id": measurement.id])
+    }
+
+    func deleteAllMeasurements() {
+        call("window.holo.clearMeasurements()", [:])
+    }
+
+    /// Moves the crosshair to the measurement, so the slice it was drawn on is shown.
+    func goTo(_ measurement: Measurement) {
+        call("window.holo.goToMeasurement(id)", ["id": measurement.id])
     }
 
     // MARK: - View controls
@@ -496,6 +567,11 @@ final class ViewerController {
             status = .ready
             volumeInfo = body["info"] as? String ?? ""
             looksLikeCT = body["looksLikeCT"] as? Bool ?? false
+            if let range = body["valueRange"] as? [Double], range.count == 2, range[0] < range[1] {
+                valueRange = range[0]...range[1]
+            } else {
+                valueRange = nil
+            }
             if loadedResult != nil {
                 organs = (body["organs"] as? [[String: Any]] ?? []).compactMap(Organ.init)
                 hidesOrgansIn3D = body["hidesIn3D"] as? Bool ?? false
@@ -510,8 +586,18 @@ final class ViewerController {
         case "renderPreset":
             // The page left Bone or Skin itself (the user dragged the brightness in the 3D view).
             renderPreset = RenderPreset(rawValue: body["value"] as? String ?? "") ?? .standard
+        case "measurements":
+            let items = body["items"] as? [[String: Any]] ?? []
+            measurements = items.compactMap { item in
+                guard let id = item["id"] as? Int else { return nil }
+                return Measurement(id: id, millimetres: item["distance"] as? Double ?? 0, view: item["view"] as? String ?? "")
+            }
         case "location":
             locationText = body["text"] as? String ?? ""
+            sliceNumbers = [:]
+            for (view, value) in body["slices"] as? [String: [Int]] ?? [:] where value.count == 2 {
+                sliceNumbers[view] = (value[0], value[1])
+            }
         case "window":
             windowCenter = body["center"] as? Double
             windowWidth = body["width"] as? Double
@@ -543,6 +629,7 @@ final class ViewerController {
         }
         loadRunning = false
         pageReady = false
+        measurements = []
         pageNumber += 1
         loadID += 1
         fileServer.unpublish(group: "scan")
@@ -553,7 +640,9 @@ final class ViewerController {
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
+        valueRange = nil
         locationText = ""
+        sliceNumbers = [:]
         pending = next
         webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
     }

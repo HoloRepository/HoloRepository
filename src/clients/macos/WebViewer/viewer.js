@@ -1,4 +1,4 @@
-// HoloRepository2027 – web viewer glue.
+// HoloRepository – web viewer glue.
 //
 // This page runs inside a WKWebView in the macOS app (and can be reused as-is in a
 // WebView2 control in the Windows WinUI 3 app). Native code drives it through the
@@ -67,7 +67,23 @@ const state = {
 }
 
 nv.onLocationChange = (data) => {
-  native({ type: 'location', text: describeLocation(data) })
+  native({ type: 'location', text: describeLocation(data), slices: sliceNumbers() })
+}
+
+/**
+ * Which slice the crosshair is on in each view, counted from 1, and how many there are:
+ * `{ axial: [12, 240], coronal: [...], sagittal: [...] }`. Null with no scan open.
+ */
+function sliceNumbers() {
+  const vol = nv.volumes[0]
+  const dims = vol?.dimsRAS // the scan's size turned to the patient's axes, as the views show it
+  const frac = nv.scene.crosshairPos
+  if (!dims || !frac) return null
+  const slice = (axis) => {
+    const count = dims[axis + 1]
+    return [Math.min(Math.max(Math.floor(frac[axis] * count), 0), count - 1) + 1, count]
+  }
+  return { sagittal: slice(0), coronal: slice(1), axial: slice(2) }
 }
 
 /**
@@ -135,6 +151,47 @@ function reportWindow() {
   const vol = nv.volumes[0]
   if (!vol) return
   native({ type: 'window', center: (vol.cal_max + vol.cal_min) / 2, width: vol.cal_max - vol.cal_min })
+}
+
+// ---- Measurements --------------------------------------------------------
+// NiiVue keeps the lines drawn with the Measure tool in `nv.document.completedMeasurements`. The app
+// lists them, so each can be deleted (or all at once), and the list is sent after every change.
+
+const SLICE_NAMES = ['Axial', 'Coronal', 'Sagittal']
+
+// Each line gets a number of its own, so the app finds the right one even if the list changed since
+// it was last sent (two quick deletes, say).
+let lastMeasurementID = 0
+const measurementID = (m) => (m.holoID ??= ++lastMeasurementID)
+const findMeasurement = (id) => nv.document.completedMeasurements.findIndex((m) => m.holoID === id)
+
+function reportMeasurements() {
+  native({
+    type: 'measurements',
+    items: nv.document.completedMeasurements.map((m) => ({
+      id: measurementID(m),
+      distance: m.distance,
+      view: SLICE_NAMES[m.sliceType] ?? '',
+    })),
+  })
+}
+
+// A click with the Measure tool, without dragging, makes NiiVue keep a line of no length. It is dropped,
+// so the list only has real lines.
+nv.onMeasurementCompleted = (measurement) => {
+  const lines = nv.document.completedMeasurements
+  if (!(measurement?.distance > 0.01) && lines.at(-1) === measurement) {
+    lines.pop()
+    nv.drawScene()
+    return
+  }
+  reportMeasurements()
+}
+
+function clearMeasurements() {
+  if (!nv.document.completedMeasurements.length) return
+  nv.clearMeasurements()
+  reportMeasurements()
 }
 
 // ---- Loading scans -------------------------------------------------------
@@ -219,6 +276,7 @@ async function dicomToNifti(urls, names, job) {
 }
 
 function clearVolumes() {
+  clearMeasurements() // they belong to the scan they were drawn on
   while (nv.volumes.length > 0) nv.removeVolumeByIndex(0)
   for (const mesh of [...nv.meshes]) nv.removeMesh(mesh)
   state.win2D = state.win3D = state.winLoaded = null
@@ -316,9 +374,11 @@ async function runLoad(job, key, name, format, urls, names) {
     job.send({
       type: 'loaded',
       looksLikeCT: state.looksLikeCT,
+      valueRange: [vol.global_min, vol.global_max],
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
     })
     reportWindow()
+    nv.createOnLocationChange()
     log(`Loaded ${name} (${format}) in ${seconds}s`)
   } catch (error) {
     if (error instanceof Superseded || job.id !== currentLoad) return // a newer load owns the screen
@@ -772,11 +832,13 @@ async function runResultLoad(job, files, style, options) {
     job.send({
       type: 'loaded',
       looksLikeCT: state.looksLikeCT,
+      valueRange: [vol.global_min, vol.global_max],
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
       organs: state.result.organs.map(({ id, name, parent, millilitres }) => ({ id, name, parent, millilitres })),
       hidesIn3D: state.result.parts !== null,
     })
     reportWindow()
+    nv.createOnLocationChange()
     log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? `, ${style} model` : ''}${state.result.parts ? `, ${state.result.parts.length} organ parts` : ''}`)
   } catch (error) {
     if (error instanceof Superseded || job.id !== currentLoad) return
@@ -794,8 +856,21 @@ const RENDER_PRESETS = {
   skin: { min: -450, max: 600 },
 }
 
+// The brightness and contrast sliders send a new window for every step they move. Re-uploading a big
+// scan takes a moment, so the scan is redrawn once per frame, with the latest window. The new window
+// is reported at once, so the sliders and the status bar don't lag behind.
+let viewFrame = 0
+function applyViewSoon() {
+  applyView({ redraw: false })
+  if (viewFrame) return
+  viewFrame = requestAnimationFrame(() => {
+    viewFrame = 0
+    nv.updateGLVolume()
+  })
+}
+
 /** Applies window, 3D preset and visibility for the current layout. */
-function applyView() {
+function applyView({ redraw = true } = {}) {
   const vol = nv.volumes[0]
   if (!vol) return
   const in3DOnly = state.layout === SLICE_TYPE.RENDER
@@ -808,7 +883,7 @@ function applyView() {
   }
   vol.cal_min = win.min
   vol.cal_max = win.max
-  nv.updateGLVolume()
+  if (redraw) nv.updateGLVolume()
   reportWindow()
 }
 
@@ -854,7 +929,7 @@ window.holo = {
   setWindow(center, width) {
     state.win2D = { min: center - width / 2, max: center + width / 2 }
     if (state.layout === SLICE_TYPE.RENDER) state.win3D = state.win2D
-    applyView()
+    applyViewSoon()
   },
 
   resetView() {
@@ -900,6 +975,27 @@ window.holo = {
     state.result.hidden = new Set(ids)
     applyLabelColours()
     applyOrganVisibilitySoon()
+  },
+
+  /** Deletes one measurement line, by the id the app was sent. */
+  deleteMeasurement(id) {
+    const index = findMeasurement(id)
+    if (index < 0) return
+    nv.document.completedMeasurements.splice(index, 1)
+    nv.drawScene()
+    reportMeasurements()
+  },
+
+  clearMeasurements,
+
+  /** Moves the crosshair to the middle of a measurement line, so the slice it is on is shown. */
+  goToMeasurement(id) {
+    const line = nv.document.completedMeasurements[findMeasurement(id)]
+    if (!line || !nv.volumes.length) return
+    const middle = [0, 1, 2].map((i) => (line.startMM[i] + line.endMM[i]) / 2)
+    nv.scene.crosshairPos = nv.mm2frac(middle)
+    nv.drawScene()
+    nv.createOnLocationChange()
   },
 
   /** Moves the crosshair into an organ, so every slice view shows it. */
