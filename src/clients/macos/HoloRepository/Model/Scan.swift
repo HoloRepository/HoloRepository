@@ -24,7 +24,7 @@ nonisolated struct Scan: Identifiable, Hashable, Sendable {
     let id: UUID
     var name: String
     var format: ScanFormat
-    /// "CT", "MR", … ("" when unknown, e.g. most NIfTI files).
+    /// The modality the DICOM files give, such as "CT" ("" when unknown, e.g. most NIfTI files).
     var modality: String
     /// Short human-readable description, e.g. "129 slices · 3 Jan 2002".
     var summary: String

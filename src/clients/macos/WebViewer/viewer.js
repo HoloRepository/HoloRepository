@@ -616,6 +616,7 @@ function findOrgans(vol, style) {
       name: labelName(id),
       parent: Number.isInteger(entry?.parent) ? entry.parent : null,
       rgb: labelColour(id, style),
+      tissue: tissueOf(entry?.name ?? ''), // which group the app lists it in
       // Only the server's own measurement, from the result's label table; none for older servers.
       millilitres: Number.isFinite(state.result?.labels?.[id]?.ml) ? state.result.labels[id].ml : null,
       mm: toMM(centre.get(id)),
@@ -664,14 +665,11 @@ function applyLabelOpacitySoon() {
 
 let tissueShader = null
 
-// Every triangle of each model, as read. Hiding organs draws a shorter list; this one stays whole.
-const allTriangles = new WeakMap()
-
 /**
  * Reads the server's table of where each organ is in the model (`GET /viewer/mesh-parts/{job}`):
  * one entry per label, `{label, first_vertex, vertex_count, first_face, face_count}`, in the order the
  * organs were joined. Returns null when the server has none (an older server, say), so the 3D model
- * then always shows every organ.
+ * then always shows every organ, all equally see-through.
  */
 async function fetchMeshParts(url) {
   try {
@@ -697,37 +695,82 @@ function partsFit(parts, triangles) {
   return next * 3 === triangles.length
 }
 
-// Rebuilding the model takes a moment for a big one, so quick clicks are drawn once, on the next frame.
-let organVisibilityFrame = 0
-function applyOrganVisibilitySoon() {
-  if (organVisibilityFrame) return
-  organVisibilityFrame = requestAnimationFrame(() => {
-    organVisibilityFrame = 0
-    applyOrganVisibility()
-  })
+/** The middle of an organ's corners in the model, which sorts see-through organs from far to near. */
+function partCentre(mesh, { first_face, face_count }) {
+  const sum = [0, 0, 0]
+  const corners = mesh.tris.subarray(first_face * 3, (first_face + face_count) * 3)
+  for (const corner of corners) for (let axis = 0; axis < 3; axis++) sum[axis] += mesh.pts[corner * 3 + axis]
+  return sum.map((total) => total / Math.max(corners.length, 1))
 }
 
-/** Draws the model without the hidden organs' faces. */
-function applyOrganVisibility() {
+/** How see-through an organ is in 3D, from 0 (gone) to 1 (solid). Missing means solid. */
+const organAlpha = (label) => state.result?.organAlpha.get(label) ?? 1
+
+/** The organs drawn in 3D: not hidden, and not slid all the way to clear. */
+const visibleParts = () => state.result.parts.filter(({ label }) => !state.result.hidden.has(label) && organAlpha(label) > 0)
+
+// One organ's triangles, from the model's vertex array, already bound.
+function drawPart({ first_face, face_count }) {
+  nv.gl.drawElements(nv.gl.TRIANGLES, face_count * 3, nv.gl.UNSIGNED_INT, first_face * 12) // 3 uint32 per face
+}
+
+// NiiVue has one opacity per model, and all organs share one model, so it is drawn organ by organ (as the
+// server's own viewer does): solid organs first, then the see-through ones from far to near, blended and
+// without writing depth so they don't hide each other. Their triangles aren't in depth order (folds of one
+// organ, organs wrapped round each other), so a surface at the back can land on top of one in front. The
+// front-most see-through surface is therefore found and drawn once more over the rest: without that, whole
+// sections seem to vanish as soon as an organ is a little less than solid. Hidden organs are left out.
+const drawWholeMeshes = nv.drawMesh3D.bind(nv)
+nv.drawMesh3D = (...args) => {
+  const [isDepthTest = true, globalAlpha = 1, mvp, , normal, is2D = false] = args
   const mesh = nv.meshes[0]
-  const result = state.result
-  const triangles = mesh && allTriangles.get(mesh)
-  if (!triangles || !result) return
-  let shown = triangles
-  // Both styles share the same geometry; the check keeps a mismatched model whole all the same.
-  if (result.parts && result.hidden.size && partsFit(result.parts, triangles)) {
-    const visible = result.parts.filter(({ label }) => !result.hidden.has(label))
-    shown = new Uint32Array(visible.reduce((sum, part) => sum + part.face_count * 3, 0))
-    let offset = 0
-    for (const { first_face, face_count } of visible) {
-      shown.set(triangles.subarray(first_face * 3, (first_face + face_count) * 3), offset)
-      offset += face_count * 3
-    }
+  // Without the server's table, or for NiiVue's other passes (x-ray, 2D), NiiVue draws the model itself.
+  if (!mesh || !state.result?.parts || !mvp || !isDepthTest || globalAlpha !== 1 || is2D) return drawWholeMeshes(...args)
+  if (!mesh.visible || mesh.opacity <= 0) return
+  const gl = nv.gl
+  const picking = nv.uiData.mouseDepthPicker // NiiVue finding the surface that was double-clicked
+  const shader = picking ? nv.pickingMeshShader : nv.meshShaders[mesh.meshShaderIndex]?.shader
+  if (!shader) return drawWholeMeshes(...args)
+  const alpha = (part) => (picking ? 1 : mesh.opacity * organAlpha(part.label))
+  const depth = ({ centre: [x, y, z] }) => mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14]
+  const visible = visibleParts()
+  const solid = visible.filter((part) => alpha(part) >= 1)
+  const clear = visible.filter((part) => alpha(part) < 1).sort((a, b) => depth(b) - depth(a))
+
+  shader.use(gl)
+  gl.uniformMatrix4fv(shader.uniforms.mvpMtx, false, mvp)
+  gl.uniformMatrix4fv(shader.uniforms.normMtx, false, normal)
+  gl.enable(gl.DEPTH_TEST)
+  gl.depthFunc(gl.LEQUAL)
+  gl.enable(gl.CULL_FACE)
+  gl.cullFace(gl.BACK)
+  gl.bindVertexArray(mesh.vao)
+
+  gl.disable(gl.BLEND)
+  gl.depthMask(true)
+  gl.uniform1f(shader.uniforms.opacity, 1)
+  solid.forEach(drawPart)
+
+  gl.enable(gl.BLEND)
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA) // the canvas stays opaque
+  const blend = (strength) => (part) => {
+    gl.uniform1f(shader.uniforms.opacity, strength(alpha(part)))
+    drawPart(part)
   }
-  if (mesh.tris === shown) return
-  mesh.tris = shown
-  mesh.updateMesh(nv.gl)
-  nv.drawScene()
+  gl.depthMask(false)
+  clear.forEach(blend((a) => a / 2))
+  gl.colorMask(false, false, false, false) // depth only: where the front-most see-through surface is
+  gl.depthMask(true)
+  clear.forEach(drawPart)
+  gl.colorMask(true, true, true, true)
+  gl.depthMask(false)
+  // Passes the depth test on that surface alone. With the half above, it ends up exactly as solid as its slider says.
+  clear.forEach(blend((a) => a / (2 - a)))
+
+  gl.disable(gl.BLEND)
+  gl.depthMask(true)
+  gl.bindVertexArray(nv.unusedVAO)
+  nv.readyForSync = true
 }
 
 /** Shows a downloaded model in the given style, replacing the one on screen. */
@@ -737,11 +780,9 @@ async function showMesh(buffer, style) {
   const mesh = await NVMesh.readMesh(buffer.slice(0), `${style}.mz3`, nv.gl)
   for (const old of [...nv.meshes]) nv.removeMesh(old)
   tissueShader.setTextured(style === 'textured')
-  allTriangles.set(mesh, mesh.tris)
   nv.addMesh(mesh)
   nv.setMeshShader(mesh.id, tissueShader.index)
   applyMeshOpacity()
-  applyOrganVisibility()
   if (style === 'textured') {
     tissueShader.loadTextures().catch((error) => log(`Tissue textures not loaded, so the model is drawn in flat colours: ${error}`))
   }
@@ -798,20 +839,22 @@ async function runResultLoad(job, files, style, options) {
       maxId: 0,
       labels: names, // the result's own names and volumes, or null (older servers)
       hidden: new Set(options.hidden ?? []),
+      organAlpha: new Map(Object.entries(options.organOpacity ?? {}).map(([id, alpha]) => [Number(id), alpha])),
       labelOpacity: options.labelOpacity ?? 0.5,
       meshOpacity: options.meshOpacity ?? 1,
-      parts: null, // where each organ is in the model, so organs can be hidden in 3D
+      parts: null, // where each organ is in the model, so organs can be hidden and faded one by one in 3D
     }
     if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], style || 'textured'))
     if (mesh) {
       await showMesh(mesh, style)
       job.check()
-      const triangles = allTriangles.get(nv.meshes[0])
-      if (parts && triangles && partsFit(parts, triangles)) {
+      const model = nv.meshes[0]
+      if (parts && model && partsFit(parts, model.tris)) {
+        for (const part of parts) part.centre = partCentre(model, part)
         state.result.parts = parts
-        applyOrganVisibility()
+        nv.drawScene()
       } else if (parts) {
-        log("The server's table of organs doesn't match its 3D model, so organs can't be hidden in 3D")
+        log("The server's table of organs doesn't match its 3D model, so organs can't be hidden or faded one by one in 3D")
       }
     }
     applyLabelColours()
@@ -834,7 +877,7 @@ async function runResultLoad(job, files, style, options) {
       looksLikeCT: state.looksLikeCT,
       valueRange: [vol.global_min, vol.global_max],
       info: `${x}×${y}×${z} voxels · ${sx.toFixed(2)}×${sy.toFixed(2)}×${sz.toFixed(2)} mm · loaded in ${seconds}s`,
-      organs: state.result.organs.map(({ id, name, parent, millilitres }) => ({ id, name, parent, millilitres })),
+      organs: state.result.organs.map(({ id, name, parent, millilitres, tissue }) => ({ id, name, parent, millilitres, tissue })),
       hidesIn3D: state.result.parts !== null,
     })
     reportWindow()
@@ -974,7 +1017,20 @@ window.holo = {
     if (!state.result) return
     state.result.hidden = new Set(ids)
     applyLabelColours()
-    applyOrganVisibilitySoon()
+    nv.drawScene()
+  },
+
+  /**
+   * Sets how solid these organs are in the 3D model, from 0 to 1 (a group's slider sends all its organs).
+   * The slices keep the one Slice colours setting. Needs the server's table of where each organ is in the model.
+   */
+  setOrganOpacity(ids, value) {
+    if (!state.result) return
+    for (const id of ids) {
+      if (value >= 1) state.result.organAlpha.delete(id)
+      else state.result.organAlpha.set(id, Math.max(0, value))
+    }
+    nv.drawScene()
   },
 
   /** Deletes one measurement line, by the id the app was sent. */

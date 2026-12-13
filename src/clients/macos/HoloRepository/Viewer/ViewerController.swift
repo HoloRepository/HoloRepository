@@ -146,14 +146,17 @@ struct Organ: Identifiable, Hashable {
     let parent: Int?
     /// Its volume as the server measured it. Nil when the server didn't say (older servers).
     let millilitres: Double?
+    /// Its tissue as the 3D model draws it ("bone", "artery", "liver", …), which picks its group in the list.
+    let tissue: String
 
-    /// From the page's description: `{ id, name, parent, millilitres }`.
+    /// From the page's description: `{ id, name, parent, millilitres, tissue }`.
     init?(_ object: [String: Any]) {
         guard let id = object["id"] as? Int, let name = object["name"] as? String else { return nil }
         self.id = id
         self.name = name
         parent = object["parent"] as? Int
         millilitres = object["millilitres"] as? Double
+        tissue = object["tissue"] as? String ?? "other"
     }
 }
 
@@ -197,8 +200,11 @@ final class ViewerController {
     private(set) var organs: [Organ] = []
     /// Organs hidden on the slices, and in the 3D model when `hidesOrgansIn3D`.
     private(set) var hiddenOrgans: Set<Int> = []
-    /// Whether the server said where each organ is in the 3D model, so hidden organs leave it too.
+    /// Whether the server said where each organ is in the 3D model, so hidden organs leave it too
+    /// and each organ can be made see-through on its own.
     private(set) var hidesOrgansIn3D = false
+    /// How solid each organ is in the 3D model, from 0 to 1. Organs not listed are solid.
+    private(set) var organOpacity: [Int: Double] = [:]
     /// The style of the model on screen; nil when the result has no model.
     private(set) var shownMeshStyle: MeshStyle?
     private(set) var labelOpacity = 0.5
@@ -349,23 +355,47 @@ final class ViewerController {
     }
 
     func setHidden(_ organ: Organ, _ hidden: Bool) {
-        if hidden { hiddenOrgans.insert(organ.id) } else { hiddenOrgans.remove(organ.id) }
-        sendHiddenOrgans()
+        setHidden([organ], hidden)
+    }
+
+    /// Hides or shows these organs (a group's tick box, or Hide All for what the search shows).
+    func setHidden(_ some: [Organ], _ hidden: Bool) {
+        let ids = some.map(\.id)
+        if hidden { hiddenOrgans.formUnion(ids) } else { hiddenOrgans.subtract(ids) }
+        sendHiddenOrgansSoon()
     }
 
     func setAllOrgansHidden(_ hidden: Bool) {
-        hiddenOrgans = hidden ? Set(organs.map(\.id)) : []
-        sendHiddenOrgans()
+        setHidden(organs, hidden)
     }
 
-    /// Hides every organ but this one.
-    func showOnly(_ organ: Organ) {
-        hiddenOrgans = Set(organs.map(\.id)).subtracting([organ.id])
-        sendHiddenOrgans()
+    /// Hides every organ but these (one organ, or a group).
+    func showOnly(_ some: [Organ]) {
+        hiddenOrgans = Set(organs.map(\.id)).subtracting(some.map(\.id))
+        sendHiddenOrgansSoon()
     }
 
-    private func sendHiddenOrgans() {
-        call("window.holo.setHiddenOrgans(ids)", ["ids": hiddenOrgans.sorted()])
+    // A mixed tick box sets its organs one by one; the page is told once, after the last.
+    @ObservationIgnored private var hiddenOrgansSendPending = false
+    private func sendHiddenOrgansSoon() {
+        guard !hiddenOrgansSendPending else { return }
+        hiddenOrgansSendPending = true
+        DispatchQueue.main.async { [self] in
+            hiddenOrgansSendPending = false
+            call("window.holo.setHiddenOrgans(ids)", ["ids": hiddenOrgans.sorted()])
+        }
+    }
+
+    /// How solid an organ is in the 3D model, from 0 to 1.
+    func opacity(of organ: Organ) -> Double {
+        organOpacity[organ.id] ?? 1
+    }
+
+    /// Makes these organs (one, or every organ in a group) this solid in the 3D model.
+    func setOpacity(_ some: [Organ], _ value: Double) {
+        let value = min(max(value, 0), 1)
+        for organ in some { organOpacity[organ.id] = value < 1 ? value : nil }
+        call("window.holo.setOrganOpacity(ids, value)", ["ids": some.map(\.id), "value": value])
     }
 
     /// Moves the crosshair into the organ, so the slice views show it.
@@ -377,6 +407,7 @@ final class ViewerController {
         loadedResult = nil
         organs = []
         hiddenOrgans = []
+        organOpacity = [:]
         hidesOrgansIn3D = false
         shownMeshStyle = nil
     }
