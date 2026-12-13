@@ -5,10 +5,8 @@ import Observation
 ///
 /// Nothing is copied. For each scan the app stores a macOS *security-scoped bookmark*:
 /// a small, secure reference to where the original files are, which lets this sandboxed
-/// app reopen them after a restart. The list is a small JSON file:
-///
-///     ~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/
-///         Library/Application Support/HoloRepository2027/recent-scans.json
+/// app reopen them after a restart. The list is a small JSON file, `recent-scans.json`, in
+/// the app's folder for saved lists (see `SavedLists`).
 ///
 /// If the original files are moved, renamed or deleted, or their drive isn't connected,
 /// the scan is shown as missing. Removing a scan only forgets the bookmark.
@@ -27,10 +25,7 @@ final class RecentScans {
     @ObservationIgnored private var accessed: [Scan.ID: [URL]] = [:]
 
     init(storeURL: URL? = nil) {
-        // Still "HoloRepository2027": the folder from before the app was renamed, so saved lists carry over.
-        let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storeURL = storeURL ?? folder.appending(path: "recent-scans.json")
+        self.storeURL = storeURL ?? SavedLists.folder.appending(path: "recent-scans.json")
         load()
     }
 

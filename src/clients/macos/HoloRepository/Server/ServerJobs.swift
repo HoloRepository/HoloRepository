@@ -110,12 +110,8 @@ nonisolated enum MeshStyle: String, Sendable {
 }
 
 /// Scans sent to the server and what became of them. The list is saved, so jobs that finish while
-/// the app is closed are still found:
-///
-///     ~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/
-///         Library/Application Support/HoloRepository2027/server-jobs.json
-///
-/// It holds only job ids, scan and job names and states, never any image data.
+/// the app is closed are still found. It is `server-jobs.json`, in the app's folder for saved lists
+/// (see `SavedLists`). It holds only job ids, scan and job names and states, never any image data.
 @Observable
 final class ServerJobs {
     private(set) var jobs: [ServerJob] = []
@@ -147,10 +143,7 @@ final class ServerJobs {
     static let longestRetryInterval: Duration = .seconds(60)
 
     init(storeURL: URL? = nil) {
-        // Still "HoloRepository2027": the folder from before the app was renamed, so saved lists carry over.
-        let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storeURL = storeURL ?? folder.appending(path: "server-jobs.json")
+        self.storeURL = storeURL ?? SavedLists.folder.appending(path: "server-jobs.json")
         UploadPackage.removeLeftovers()
         load()
         Self.current = self
