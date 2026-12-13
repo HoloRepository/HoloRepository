@@ -135,12 +135,13 @@ final class ServerJobs {
     /// The server's only model so far.
     static let model = "nv-segment-ct"
     static let modelTitle = "NV-Segment-CT"
+    // The tests shorten these three, so they don't wait as long as the app does.
     /// How often a waiting or running job's status is checked.
-    static let pollInterval: Duration = .seconds(2)
+    static var pollInterval: Duration = .seconds(2)
     /// How often a finished job's list of files is asked for again, when it couldn't be fetched.
-    static let resultsRetryInterval: Duration = .seconds(15)
+    static var resultsRetryInterval: Duration = .seconds(15)
     /// The longest wait between checks on a job whose server doesn't answer.
-    static let longestRetryInterval: Duration = .seconds(60)
+    static var longestRetryInterval: Duration = .seconds(60)
 
     init(storeURL: URL? = nil) {
         self.storeURL = storeURL ?? SavedLists.folder.appending(path: "server-jobs.json")
