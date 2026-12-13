@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Talks to the HoloRepository server (the team's FastAPI app in `src/server`).
 ///
@@ -50,6 +51,20 @@ nonisolated struct ServerClient: Sendable {
 
     init(baseURL: URL) {
         self.baseURL = baseURL
+    }
+
+    /// URL handlers put in front of the network in the app's own URL sessions (the upload's, and the viewer's
+    /// downloads of results). Always empty in the app; the tests put their pretend server here.
+    static var testProtocols: [AnyClass] {
+        get { testProtocolList.withLock { $0 } }
+        set { testProtocolList.withLock { $0 = newValue } }
+    }
+    private static let testProtocolList = Mutex<[AnyClass]>([])
+
+    /// A URL session configuration with `testProtocols` in front.
+    static func configuration(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+        configuration.protocolClasses = testProtocols + (configuration.protocolClasses ?? [])
+        return configuration
     }
 
     // MARK: - Requests
