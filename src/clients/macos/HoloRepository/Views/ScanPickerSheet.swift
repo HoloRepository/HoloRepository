@@ -10,7 +10,7 @@ struct ScanPickerSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Choose a scan to open").font(.title2.weight(.semibold))
-            Text("What you picked contains \(result.scans.count) scans. Open one now, or add them all to Recent scans.")
+            Text("What you picked contains \(result.scans.count) scans. Open one now, or add them all to Unsegmented Scans.")
                 .foregroundStyle(.secondary)
 
             List(result.scans, selection: $selection) { scan in
@@ -34,11 +34,11 @@ struct ScanPickerSheet: View {
             }
 
             HStack {
-                Button("Add All to Recent Scans") {
+                Button("Add All to Unsegmented Scans") {
                     model.addAllToRecents(result.scans)
                     dismiss()
                 }
-                .help("Remember where every scan listed here is, so you can reopen them quickly. Nothing is copied.")
+                .help("Put every scan listed here in Unsegmented Scans without opening them (those already segmented are under Segmented Scans). Nothing is copied.")
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -55,6 +55,6 @@ struct ScanPickerSheet: View {
     private func openScan(_ id: Scan.ID) {
         guard let scan = result.scans.first(where: { $0.id == id }) else { return }
         dismiss()
-        model.open(scan)
+        model.openPicked(scan)
     }
 }

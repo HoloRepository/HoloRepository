@@ -12,10 +12,17 @@
     /* A small border so the views never touch the control bar or window edges. */
     body { padding: 10px; box-sizing: border-box; }
     #gl { display: block; width: 100%; height: 100%; outline: none; }
+    /* The name of the organ under the pointer, in a server result. */
+    #organ-name {
+      position: fixed; pointer-events: none; white-space: nowrap; z-index: 1;
+      padding: 3px 7px; border-radius: 5px; background: rgba(28, 28, 30, 0.88); color: #f2f2f7;
+      font: 12px -apple-system, system-ui, sans-serif; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    }
   </style>
 </head>
 <body>
   <canvas id="gl"></canvas>
+  <div id="organ-name" hidden></div>
   <script src="boot.js"></script>
   <script type="module" src="viewer.js"></script>
 </body>

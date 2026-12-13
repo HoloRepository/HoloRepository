@@ -4,23 +4,37 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(ViewerController.self) private var viewer
-    @State private var showInspector = false
 
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 230, ideal: 270, max: 400)
+                // Wide enough for Open… to fit between the window buttons and the sidebar button.
+                .navigationSplitViewColumnWidth(min: 250, ideal: 250, max: 400)
+                // Open… in the sidebar's part of the toolbar, right after the window buttons.
+                .toolbar {
+                    ToolbarItem {
+                        OpenButton()
+                    }
+                }
         } detail: {
             ViewerPane()
-                .inspector(isPresented: $showInspector) {
+                .inspector(isPresented: $model.showInspector) {
                     InspectorView()
                         .inspectorColumnWidth(min: 270, ideal: 300, max: 400)
                 }
         }
-        .toolbar { MainToolbar(showInspector: $showInspector) }
+        .toolbar { MainToolbar() }
         .onChange(of: viewer.isShowingSomething) { _, showing in
-            if showing { showInspector = true }
+            if showing { model.showInspector = true }
+        }
+        .background { SharedListsWatcher() }
+        .onAppear {
+            if AppModel.showOpenPanelInNextWindow {
+                AppModel.showOpenPanelInNextWindow = false
+                // Once the window is on screen, so the panel opens in front of it.
+                DispatchQueue.main.async { model.showOpenPanel() }
+            }
         }
         .dropDestination(for: URL.self) { urls, _ in
             model.importItems(urls)
@@ -35,6 +49,20 @@ struct ContentView: View {
         .alert(item: $model.message) { message in
             Alert(title: Text(message.title), message: Text(message.detail))
         }
+    }
+}
+
+/// Tells the window when another window removed, renamed or added what it shows. A view of its own, so the
+/// lists changing (upload progress, status checks every few seconds) only redraws this, not the whole window.
+private struct SharedListsWatcher: View {
+    @Environment(AppModel.self) private var model
+    @Environment(RecentScans.self) private var recents
+    @Environment(ServerJobs.self) private var serverJobs
+
+    var body: some View {
+        Color.clear
+            .onChange(of: recents.scans.map { [$0.id.uuidString, $0.name, $0.contentID ?? ""] }) { model.listsChanged() }
+            .onChange(of: serverJobs.jobs.map { [$0.id.uuidString, $0.displayName] }) { model.listsChanged() }
     }
 }
 
@@ -93,9 +121,21 @@ private struct ViewerPane: View {
             } description: {
                 Text(message)
             } actions: {
-                Button("Try Again") { model.retrySelected() }
+                HStack {
+                    Button("Try Again") { model.retrySelected() }
+                    // The results need the server; the scan itself is on this Mac.
+                    if let job = viewer.loadedResult, model.localScan(for: job) != nil {
+                        Button("Show Scan from This Mac") { model.showOriginalScan(of: job) }
+                            .help("Show the scan as it is on this Mac, without the server")
+                    }
+                }
+                .fixedSize() // each button as wide as its own text, inside the box
             }
             .padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
+            // Results that can't be shown may be of a job deleted on the server: if so, it leaves the list.
+            .task(id: message) {
+                if let job = viewer.loadedResult { await model.resultsFailed(job) }
+            }
             .frame(maxWidth: 480)
         default:
             EmptyView()
@@ -114,10 +154,13 @@ private struct ScanNotFoundView: View {
         } description: {
             Text("“\(scan.name)” is no longer where it was. It may have been moved, renamed or deleted, or its drive isn't connected.")
         } actions: {
-            Button("Try Again") { model.retrySelected() }
-                .help("Look for the scan's files again, for example after reconnecting its drive")
-            Button("Remove from Recent Scans") { model.removeFromRecents(scan) }
-                .help("The scan's files are not touched.")
+            HStack {
+                Button("Try Again") { model.retrySelected() }
+                    .help("Look for the scan's files again, for example after reconnecting its drive")
+                Button("Remove from List") { model.removeFromRecents(scan) }
+                    .help("Remove from Unsegmented Scans. The scan's files are not touched.")
+            }
+            .fixedSize() // each button as wide as its own text, inside the box
         }
         .padding()
         .background(.regularMaterial, in: .rect(cornerRadius: 10))
@@ -186,45 +229,48 @@ private struct StatusBar: View {
     }
 }
 
+/// Opens a scan from this Mac.
+private struct OpenButton: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.showOpenPanel()
+        } label: {
+            Label("Open…", systemImage: "folder").labelStyle(.titleAndIcon)
+        }
+        .disabled(!model.canImport)
+        .help("Open a NIfTI file, DICOM files or a DICOM folder from this Mac (⌘O)")
+    }
+}
+
 private struct MainToolbar: ToolbarContent {
     @Environment(AppModel.self) private var model
-    @Binding var showInspector: Bool
+    /// Read so the Segment button is redrawn when the server changes: Show Results only counts jobs on it.
+    @AppStorage(ServerSettings.addressKey) private var serverAddress = ServerClient.defaultAddress
 
     var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button {
-                model.showOpenPanel()
-            } label: {
-                Label("Open…", systemImage: "folder").labelStyle(.titleAndIcon)
-            }
-            .disabled(!model.canImport)
-            .help("Open a NIfTI file, DICOM files or a DICOM folder from this Mac (⌘O)")
-        }
         ToolbarItemGroup(placement: .primaryAction) {
             if let scan = model.selectedScan {
                 let problem = model.whyCantSegment(scan)
+                // Sent before and done: the button shows those results rather than sending it again.
+                let done = model.existingJob(for: scan)?.state == .done
                 Button {
                     model.segmentSelectedScan()
                 } label: {
-                    Label("Segment", systemImage: "square.3.layers.3d").labelStyle(.titleAndIcon)
+                    Label(done ? "Show Results" : "Segment", systemImage: "square.3.layers.3d").labelStyle(.titleAndIcon)
                 }
-                .disabled(problem != nil)
-                .help(problem ?? "Send this scan to the HoloRepository server to find its organs (⇧⌘U)")
-            }
-            if let scan = model.selectedScan, !scan.isRecent {
-                Button {
-                    model.addToRecents(scan)
-                } label: {
-                    Label("Add to Recent", systemImage: "clock.arrow.circlepath").labelStyle(.titleAndIcon)
-                }
-                .help("Remember where this scan is so you can reopen it quickly. Nothing is copied. (⌘S)")
+                .disabled(!model.canSegmentOrShowResults(scan))
+                .id(serverAddress)
+                .help(done ? "This scan was already segmented: show its results from the server (⇧⌘U)"
+                           : problem ?? "Send this scan to the HoloRepository server to find its organs (⇧⌘U)")
             }
             Button {
-                showInspector.toggle()
+                model.showInspector.toggle()
             } label: {
-                Label(showInspector ? "Hide Panel" : "Show Panel", systemImage: "sidebar.right").labelStyle(.titleAndIcon)
+                Label(model.showInspector ? "Hide Panel" : "Show Panel", systemImage: "sidebar.right").labelStyle(.titleAndIcon)
             }
-            .help("Show or hide the panel with scan details and 3D options")
+            .help("Show or hide the panel with scan details and 3D options (⌥⌘I)")
         }
     }
 }
