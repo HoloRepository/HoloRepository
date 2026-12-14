@@ -18,19 +18,36 @@ import kotlinx.serialization.encoding.Encoder
 enum class ApiFileType(val value: String) {
     Nifti("nifti"),
     NiftiSegmented("nifti_segmented"),
-    /** JSON naming each label in the label map: `{"<id>": {"name", "parent", "ml"}}` (added after v0.1.0). */
+    /** JSON naming each label in the label map: `{"<id>": {"name", "parent", "ml", "tissue"}}`. */
     LabelTable("label_table"),
     Mz3("mz3"),
+    /** JSON: where each structure is in the textured mesh (`List<ApiMeshPart>`). Not in jobs meshed before it. */
+    MeshParts("mesh_parts"),
     Unknown(""),
 }
 
-/** How a mesh is coloured. Both styles of one record share the same geometry. */
+/** How a mesh is coloured. New results have only `textured`; older ones may also, or only, have `coloured`, which the
+ *  app doesn't use (it decodes as [Unknown]). */
 @Serializable(with = ApiMeshStyleSerializer::class)
 enum class ApiMeshStyle(val value: String) {
-    Coloured("coloured"),
     Textured("textured"),
     Unknown(""),
 }
+
+/** One structure's place in the record's textured mesh (an entry of the `mesh_parts` file): its vertices and faces
+ *  are these contiguous ranges, and its faces use only its own vertices. */
+@Serializable
+data class ApiMeshPart(
+    val label: Int,
+    @SerialName("first_vertex") val firstVertex: Int,
+    @SerialName("vertex_count") val vertexCount: Int,
+    @SerialName("first_face") val firstFace: Int,
+    @SerialName("face_count") val faceCount: Int,
+)
+
+/** The body of an error reply (4xx except 422). [code] stays the same between versions; [detail] is for people. */
+@Serializable
+data class ApiErrorReply(val detail: String? = null, val code: String? = null)
 
 /** A single file. Download it with `GET /files/{file_id}`. */
 @Serializable
@@ -50,19 +67,19 @@ data class ApiRecord(
      *  older server. */
     val name: String? = null,
 ) {
-    /** The mesh in flat colours, one per tissue. Every finished record has it. */
-    val colouredMesh: ApiFileRecord?
-        get() = files.firstOrNull { it.fileType == ApiFileType.Mz3 && it.meshStyle == ApiMeshStyle.Coloured }
-
-    /** The same mesh for the tissue shader (newer servers only). */
+    /** The mesh for the tissue shader: per vertex, ambient light in red and the tissue in green. Every new result has
+     *  it; a record without it can't be opened. */
     val texturedMesh: ApiFileRecord?
         get() = files.firstOrNull { it.fileType == ApiFileType.Mz3 && it.meshStyle == ApiMeshStyle.Textured }
 
-    /** The label map (`nifti_segmented`): which organ each voxel is. */
+    /** The label map (`nifti_segmented`): which organ each voxel is, drawn over the CT on the slices. */
     val labelMap: ApiFileRecord? get() = files.firstOrNull { it.fileType == ApiFileType.NiftiSegmented }
 
-    /** The label map's names (`label_table`), on newer servers. */
+    /** The structures' names, volumes and tissues (`label_table`). */
     val labelTable: ApiFileRecord? get() = files.firstOrNull { it.fileType == ApiFileType.LabelTable }
+
+    /** Where each structure is in the textured mesh (`mesh_parts`). Without it the whole model is shown. */
+    val meshParts: ApiFileRecord? get() = files.firstOrNull { it.fileType == ApiFileType.MeshParts }
 
     /** The CT itself (`nifti`). Can be hundreds of MB. */
     val ct: ApiFileRecord? get() = files.firstOrNull { it.fileType == ApiFileType.Nifti }

@@ -3,6 +3,7 @@ package uk.ac.ucl.holorepository.core.api
 import kotlinx.serialization.builtins.ListSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Decodes `records.json`, a `GET /records` response saved from a real HoloRepository server. */
@@ -18,12 +19,35 @@ class RecordsDecodingTest {
         val record = records.single()
         assertEquals("c8a2e42b515041e8a6668fb258a319cc", record.id)
         assertNull(record.name)
-        assertEquals(5, record.files.size)
+        assertEquals(6, record.files.size)
         assertEquals("c8a2e42b515041e8a6668fb258a319cc-ct", record.ct?.id)
         assertEquals("c8a2e42b515041e8a6668fb258a319cc-labels", record.labelMap?.id)
         assertEquals("c8a2e42b515041e8a6668fb258a319cc-label-table", record.labelTable?.id)
-        assertEquals("c8a2e42b515041e8a6668fb258a319cc-mesh-coloured", record.colouredMesh?.id)
         assertEquals("c8a2e42b515041e8a6668fb258a319cc-mesh-textured", record.texturedMesh?.id)
+        assertEquals("c8a2e42b515041e8a6668fb258a319cc-mesh-parts", record.meshParts?.id)
+        // The older coloured mesh isn't used: it decodes as an unknown style.
+        assertEquals(ApiMeshStyle.Unknown, record.files.single { it.id.endsWith("-mesh-coloured") }.meshStyle)
+    }
+
+    @Test fun decodesMeshParts() {
+        val text = checkNotNull(javaClass.classLoader?.getResource("mesh-parts.json")).readText()
+        val parts = HoloJson.decodeFromString(ListSerializer(ApiMeshPart.serializer()), text)
+        assertEquals(42, parts.size)
+        assertEquals(ApiMeshPart(label = 1, firstVertex = 0, vertexCount = 108048, firstFace = 0, faceCount = 216096), parts[0])
+        assertEquals(parts[0].vertexCount, parts[1].firstVertex)
+    }
+
+    @Test fun errorCodes() {
+        // Saved from the server: GET /files/nope.
+        val fileNotFound = checkNotNull(javaClass.classLoader?.getResource("error-file-not-found.json")).readText()
+        assertTrue(HoloServerError.of(404, fileNotFound, isFile = true) is HoloServerError.ScanDeleted)
+        assertTrue(HoloServerError.of(404, """{"detail": "No record x.", "code": "record_not_found"}""", isFile = false) is HoloServerError.ScanDeleted)
+        // A 404 without a code: not a HoloRepository server, or an older server's missing file.
+        assertTrue(HoloServerError.of(404, """{"detail": "Not Found"}""", isFile = false) is HoloServerError.NotAHoloRepositoryServer)
+        assertTrue(HoloServerError.of(404, "<html>", isFile = false) is HoloServerError.NotAHoloRepositoryServer)
+        assertTrue(HoloServerError.of(404, null, isFile = true) is HoloServerError.FileNotFound)
+        assertTrue(HoloServerError.of(409, """{"detail": "Busy", "code": "file_in_use"}""", isFile = false) is HoloServerError.UnexpectedStatus)
+        assertTrue(HoloServerError.of(500, null, isFile = true) is HoloServerError.UnexpectedStatus)
     }
 
     @Test fun titleUsesTheShortIdWithoutAName() {
@@ -43,6 +67,6 @@ class RecordsDecodingTest {
         assertEquals(ApiFileType.Unknown, record.files.first().fileType)
         assertNull(record.ct)
         assertNull(record.texturedMesh)
-        assertEquals(ApiMeshStyle.Unknown, record.files.last().meshStyle)
+        assertEquals(ApiMeshStyle.Unknown, record.files.single { it.id.endsWith("-mesh-textured") }.meshStyle)
     }
 }

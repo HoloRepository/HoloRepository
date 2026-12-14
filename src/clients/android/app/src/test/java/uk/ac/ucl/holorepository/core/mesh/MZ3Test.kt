@@ -74,10 +74,4 @@ class MZ3Test {
         rejects(noFaces)
         rejects(byteArrayOf(0x1F, 0x8B.toByte(), 1, 2, 3)) // broken gzip
     }
-
-    @Test fun gzipStreamPassesPlainBytesThrough() {
-        val plain = byteArrayOf(1, 2, 3, 4)
-        assertArrayEquals(plain, Gzip.maybeDecompressing(plain.inputStream()).readBytes())
-        assertArrayEquals(plain, Gzip.maybeDecompressing(gzip(plain).inputStream()).readBytes())
-    }
 }

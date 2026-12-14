@@ -5,6 +5,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -42,8 +44,8 @@ class ServerFileCacheTest {
 
     @Test fun fileNameIsServerThenId() {
         assertEquals(
-            "10_0_2_2-8000-1a2b-mesh-coloured.mz3",
-            ServerFileCache.fileName("1a2b-mesh-coloured", "mz3", "10_0_2_2-8000"),
+            "10_0_2_2-8000-1a2b-mesh-textured.mz3",
+            ServerFileCache.fileName("1a2b-mesh-textured", "mz3", "10_0_2_2-8000"),
         )
         assertEquals("s-rec-organs.json", ServerFileCache.fileName("rec-organs", "json", "s"))
     }
@@ -140,6 +142,57 @@ class ServerFileCacheTest {
         } catch (_: HoloServerError.FileNotFound) {
         }
         assertTrue(folder.root.listFiles()!!.isEmpty())
+    }
+
+    @Test fun deletedFileIsScanDeleted() = runBlocking {
+        // The server's reply to a file that's gone (saved from GET /files/nope).
+        val reply = checkNotNull(javaClass.classLoader?.getResource("error-file-not-found.json")).readBytes()
+        val address = serve(404, reply)
+        val cache = ServerFileCache(folder.root)
+        try {
+            cache.download(address, "gone", "nii").toList()
+            fail("Expected ScanDeleted")
+        } catch (_: HoloServerError.ScanDeleted) {
+        }
+        assertTrue(folder.root.listFiles()!!.isEmpty())
+    }
+
+    /** Serves [plain] gzipped (Content-Encoding: gzip) to requests that accept it, as the server does the label map. */
+    private fun serveGzip(plain: ByteArray, accepted: MutableList<String?>): ServerAddress {
+        val packed = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(plain) } }.toByteArray()
+        val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        http.createContext("/files/") { exchange ->
+            val encoding = exchange.requestHeaders.getFirst("Accept-Encoding")
+            accepted += encoding
+            val gzip = encoding?.contains("gzip") == true
+            if (gzip) exchange.responseHeaders.add("Content-Encoding", "gzip")
+            val body = if (gzip) packed else plain
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+            exchange.close()
+        }
+        http.start()
+        server = http
+        return address("http://127.0.0.1:${http.address.port}")
+    }
+
+    @Test fun keepGzipSavesTheCompressedFile() = runBlocking {
+        val plain = ByteArray(500_000) { if (it % 1000 == 0) 7 else 0 } // mostly zeros, like a label map
+        val accepted = mutableListOf<String?>()
+        val address = serveGzip(plain, accepted)
+        val cache = ServerFileCache(folder.root)
+
+        val events = cache.download(address, "labels", "nii.gz", keepGzip = true).toList()
+        val saved = cache.file((events.last() as Download.Done).name)!!.readBytes()
+        assertTrue(saved.size < plain.size / 10)
+        assertArrayEquals(plain, GZIPInputStream(saved.inputStream()).readBytes())
+        // The size is known, so the progress has a total.
+        assertEquals(saved.size.toLong(), events.filterIsInstance<Download.Progress>().last().total)
+
+        // Without it, OkHttp asks for gzip itself and unpacks it.
+        val unpacked = cache.download(address, "labels", "nii").toList()
+        assertArrayEquals(plain, cache.file((unpacked.last() as Download.Done).name)!!.readBytes())
+        assertEquals(listOf("gzip", "gzip"), accepted)
     }
 
     @Test fun stoppedDownloadLeavesNothing() = runBlocking {

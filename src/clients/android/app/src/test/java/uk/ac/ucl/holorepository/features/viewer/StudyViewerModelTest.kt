@@ -99,8 +99,10 @@ class StudyViewerModelTest {
     }
 
     @Test fun volumeTextAsIos() {
-        assertEquals("42.6 ml", volumeText(42.6))
-        assertEquals("1,580 ml", volumeText(1580.0))
-        assertEquals("0.11 ml", volumeText(0.114))
+        assertEquals("4.2 mL", volumeText(4.21))
+        assertEquals("10.0 mL", volumeText(9.96))
+        assertEquals("1,045 mL", volumeText(1044.657))
+        assertEquals("0.1 mL", volumeText(0.081))
+        assertEquals("< 0.1 mL", volumeText(0.049))
     }
 }

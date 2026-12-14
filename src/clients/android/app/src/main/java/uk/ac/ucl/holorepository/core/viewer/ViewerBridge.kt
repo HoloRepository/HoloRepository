@@ -82,12 +82,16 @@ class ViewerBridge(
             structures = structures.map { StructurePayload.of(it, meshNames[it.id]?.let(::serverPath), it.id in texturedIds) },
             visible = visibleIds,
             mesh = wholeMeshName?.let(::serverPath),
+            meshTextured = wholeMeshName?.let { true },
         )
         startLoading()
         send("HoloViewer.loadCase(${json.encodeToString(CasePayload.serializer(), payload)})")
     }
 
-    /** Shows one whole mesh with every organ in it (nothing to show, hide or tap), as iOS `loadServerMesh`. */
+    /**
+     * Shows the record's whole textured mesh with the tissue shader (nothing to show, hide or tap), as iOS
+     * `loadServerMesh`.
+     */
     fun loadServerMesh(caseId: String, meshName: String) =
         loadCase(caseId, structures = emptyList(), visibleIds = emptyList(), wholeMeshName = meshName)
 
@@ -253,6 +257,8 @@ private data class CasePayload(
     val structures: List<StructurePayload>,
     val visible: List<String>,
     val mesh: String?,
+    /** True when [mesh] is the textured style: the page draws it with the tissue shader. */
+    val meshTextured: Boolean? = null,
 )
 
 /**
@@ -267,7 +273,7 @@ private data class StructurePayload(
     val patientDescription: String?,
     val group: StructureGroup,
     val colorHex: String,
-    val volumeML: Double,
+    val volumeML: Double?,
     val mesh: String?,
     val textured: Boolean? = null,
 ) {

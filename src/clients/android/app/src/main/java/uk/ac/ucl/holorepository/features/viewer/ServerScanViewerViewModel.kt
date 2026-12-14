@@ -392,7 +392,8 @@ class ServerScanViewerViewModel(
                 val organs = (content.value as? ServerScanContent.Organs)?.organs
                 val labels = record.labelMap
                 val sent = if (organs != null && labels != null) {
-                    Triple(ctName, download(address, labels.id), organs.labelValues)
+                    // Kept gzipped (about 50 times smaller); NiiVue reads it as it is.
+                    Triple(ctName, download(address, labels.id, "nii.gz", keepGzip = true), organs.labelValues)
                 } else {
                     Triple(ctName, null, emptyMap())
                 }
@@ -408,9 +409,15 @@ class ServerScanViewerViewModel(
     }
 
     /** Downloads a server file once and returns its name in the cache. */
-    private suspend fun download(address: ServerAddress, id: String, onProgress: (Double?) -> Unit = {}): String {
+    private suspend fun download(
+        address: ServerAddress,
+        id: String,
+        extension: String = "nii",
+        keepGzip: Boolean = false,
+        onProgress: (Double?) -> Unit = {},
+    ): String {
         var name: String? = null
-        files.download(address, id, "nii").collect {
+        files.download(address, id, extension, keepGzip).collect {
             when (it) {
                 is ServerFileCache.Download.Progress -> onProgress(it.fraction)
                 is ServerFileCache.Download.Done -> name = it.name
@@ -437,6 +444,7 @@ class ServerScanViewerViewModel(
     private fun message(e: HoloServerError): String = if (isPatient) when (e) {
         is HoloServerError.Unreachable ->
             "We can't reach the hospital's computer right now. Check you're on the same Wi-Fi as your doctor's computer, then try again."
+        is HoloServerError.ScanDeleted -> "This scan has been deleted from the hospital's computer. Ask your doctor about it."
         is HoloServerError.FileNotFound -> "The 3D picture for this scan isn't available. Ask your doctor about it."
         else -> "Something went wrong getting your scan. Try again in a moment."
     } else when (e) {
