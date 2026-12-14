@@ -104,15 +104,18 @@ private struct StructureRow: View {
                         .foregroundStyle(isVisible ? .primary : .secondary)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: Theme.Spacing.s)
-                    Text(structure.volumeText)
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    if let volume = structure.volumeText {
+                        Text(volume)
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel("\(structure.name), \(structure.volumeSpoken), \(isVisible ? "shown" : "hidden")")
+            .accessibilityLabel([structure.name, structure.volumeSpoken, isVisible ? "shown" : "hidden"]
+                .compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint("Shows only this structure")
 
             Button(action: highlight) {
@@ -166,12 +169,17 @@ private struct OpacityRow: View {
 }
 
 private extension Structure {
-    /// e.g. "42.6 ml", "1,580 ml", "0.11 ml".
-    var volumeText: String {
-        "\(volumeML.formatted(.number.precision(.fractionLength(0...2)))) ml"
+    /// As the server's viewer and the macOS and Windows clients: "1,520 mL", "4.2 mL", "< 0.1 mL".
+    /// Nil when the server's label table has no volume for it.
+    var volumeText: String? {
+        volumeML.map { $0 < 0.05 ? "< 0.1 mL" : "\(Self.number($0)) mL" }
     }
 
-    var volumeSpoken: String {
-        "\(volumeML.formatted(.number.precision(.fractionLength(0...2)))) millilitres"
+    var volumeSpoken: String? {
+        volumeML.map { $0 < 0.05 ? "less than 0.1 millilitres" : "\(Self.number($0)) millilitres" }
+    }
+
+    private static func number(_ ml: Double) -> String {
+        ml.formatted(.number.precision(.fractionLength(ml < 10 ? 1 : 0)))
     }
 }

@@ -1,4 +1,4 @@
-"""Write coloured and textured mesh variants for a segmentation."""
+"""Write a segmentation's mesh (the textured style, which the coloured one is drawn from) and its parts table."""
 
 import gzip
 import json
@@ -12,7 +12,7 @@ import trimesh
 from holo.jobs import store
 from holo.models import MeshStyle
 from holo.processing.occlusion import Occlusion
-from holo.processing.texturing import LABELS, TISSUES, Tissue, VertexColours, colour_flat, textured
+from holo.processing.texturing import LABELS, Tissue, VertexColours, textured
 
 MZ3_MAGIC = 0x5A4D  # "MZ"
 MZ3_FACES, MZ3_VERTICES, MZ3_RGBA = 1, 2, 4  # header attribute bits
@@ -59,17 +59,17 @@ def write_mz3(geometry: bytes, colours: VertexColours, path: Path) -> None:
 def export_mesh_variants(
     meshes: dict[int, trimesh.Trimesh], out_dir: Path, occlusion: Occlusion | None = None
 ) -> dict[MeshStyle, Path]:
-    """Write one MZ3 per style and a shared table of per-label ranges.
+    """Write the textured MZ3 and the table of per-label ranges; nothing for a segmentation with no labels.
 
-    `occlusion` (from the label map) shades the textured style where tissue encloses the surface. Both files share the
-    same geometry so a viewer can switch between them without the camera moving; nothing is
-    written for a segmentation with no labels.
+    `occlusion` (from the label map) shades it where tissue encloses the surface. Each vertex carries its tissue, so a
+    viewer draws the coloured style from this same file (each tissue's colour): a second file of the same geometry
+    (`mesh-coloured.mz3`, written until December 2026) was 37 MB more per job on a 0.5 mm scan.
     """
     if not meshes:
         return {}
     geometry, parts = combine(meshes)
     packed = mz3_geometry(geometry)
-    paths = {style: out_dir / store.FILES[f"mesh-{style}"][0] for style in MeshStyle}
+    path = out_dir / store.FILES["mesh-textured"][0]
     order = [part["label"] for part in parts]
 
     def shade(label: int) -> VertexColours:
@@ -77,13 +77,7 @@ def export_mesh_variants(
         return textured(mesh, tissue, occlusion(mesh.vertices, mesh.vertex_normals) if occlusion else None)
 
     with ThreadPoolExecutor(WORKERS) as pool:
-        # the coloured file is written first, while the other threads shade the textured style
-        coloured = np.concatenate([colour_flat(meshes[i], TISSUES[LABELS.get(i, Tissue.other)].colour) for i in order])
-        writes = [pool.submit(write_mz3, packed, coloured, paths[MeshStyle.coloured])]
-        shaded = {i: pool.submit(shade, i) for i in order}
-        rgba = np.concatenate([shaded[i].result() for i in order])
-        writes.append(pool.submit(write_mz3, packed, rgba, paths[MeshStyle.textured]))
-        for write in writes:
-            write.result()
+        rgba = np.concatenate(list(pool.map(shade, order)))
+    write_mz3(packed, rgba, path)
     (out_dir / store.MESH_PARTS).write_text(json.dumps(parts, indent=2), encoding="utf-8")
-    return paths
+    return {MeshStyle.textured: path}

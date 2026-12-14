@@ -1,5 +1,6 @@
 import contextlib
 import gc
+import io
 import json
 import logging
 import math
@@ -20,6 +21,7 @@ from holo import devices, log
 from holo.devices import setup
 from holo.jobs import eta, pipeline, runner
 from holo.models import JobStatus, SegmentationModel
+from holo.processing.texturing import LABELS
 from holo.segmentation import labels
 from holo.segmentation.engines import Segmentation
 
@@ -93,6 +95,8 @@ class AddOn:
         handed = sitk.GetImageFromArray(array)
         handed.CopyInformation(image)
         return handed
+
+    second_labels = hand_back  # it fills no organ
 
     def run(self, ct, label_map):
         if self.behaviour == "fail":
@@ -193,7 +197,13 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     job_id = response.json()["id"]
     assert wait(server, job_id, "done").msg is None
     folder = folder_of(job_id, tmp_path)
-    assert sorted(p.name for p in folder.iterdir()) == ["ct.nii", "labels.json", "labels.nii", "run.json"]
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "ct.nii",
+        "labels.json",
+        "labels.nii",
+        "labels.nii.gz",
+        "run.json",
+    ]
     assert server.meshed == [folder]
 
     ct, label_map = sitk.ReadImage(str(folder / "ct.nii")), sitk.ReadImage(str(folder / "labels.nii"))
@@ -208,7 +218,7 @@ def test_nifti_job_runs_to_done(server, tmp_path):
     voxel_ml = np.prod(label_map.GetSpacing()) / 1000
     assert set(table) == {str(LIVER), str(SPLEEN)}
     for label_id, entry in table.items():
-        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml)[label_id]
+        assert entry == labels.table_for({int(label_id): (array == int(label_id)).sum()}, voxel_ml, LABELS)[label_id]
 
 
 def test_run_json_records_the_job(server, tmp_path):
@@ -229,6 +239,8 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
     job_id = server.post(nifti(tmp_path)).json()["id"]
     wait(server, job_id, "done")
     (folder_of(job_id, tmp_path) / "mesh-coloured.mz3").write_bytes(b"mesh")  # meshing is a stand-in here
+    parts = [{"label": 1, "first_vertex": 0, "vertex_count": 3, "first_face": 0, "face_count": 1}]
+    (folder_of(job_id, tmp_path) / "mesh-parts.json").write_text(json.dumps(parts), encoding="utf-8")
 
     assert server.client.get("/job-status", params={"job_id": job_id}).json() == {
         "status": "done",
@@ -242,12 +254,64 @@ def test_done_job_listed_with_downloadable_files(server, tmp_path):
         (f"{job_id}-labels", "nifti_segmented", None),
         (f"{job_id}-label-table", "label_table", None),
         (f"{job_id}-mesh-coloured", "mz3", "coloured"),
+        (f"{job_id}-mesh-parts", "mesh_parts", None),
     ]
+    assert server.client.get(f"/files/{job_id}-mesh-parts").json() == parts
     table = server.client.get(f"/files/{job_id}-label-table").json()
     assert table == json.loads((folder_of(job_id, tmp_path) / "labels.json").read_text(encoding="utf-8"))
     assert server.client.get(f"/files/{job_id}-mesh-coloured").content == b"mesh"
     ct = server.client.get(f"/files/{job_id}-ct").content
     assert ct == (folder_of(job_id, tmp_path) / "ct.nii").read_bytes()
+
+
+def test_the_label_map_is_sent_gzipped_to_clients_that_accept_it(server, tmp_path):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(server, job_id, "done")
+    folder = folder_of(job_id, tmp_path)
+    url = f"/files/{job_id}-labels"
+
+    gzipped = server.client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert gzipped.headers["content-encoding"] == "gzip" and gzipped.headers["vary"] == "Accept-Encoding"
+    assert int(gzipped.headers["content-length"]) == (folder / "labels.nii.gz").stat().st_size
+    assert gzipped.content == (folder / "labels.nii").read_bytes()  # unpacked by the client: the same bytes
+    plain = server.client.get(url, headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers and plain.content == (folder / "labels.nii").read_bytes()
+    (folder / "labels.nii.gz").unlink()  # a job from before the copy was kept: sent as it is
+    assert "content-encoding" not in server.client.get(url, headers={"Accept-Encoding": "gzip"}).headers
+    ct = server.client.get(f"/files/{job_id}-ct", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in ct.headers and "vary" not in ct.headers
+
+
+@pytest.mark.parametrize(
+    ("header", "taken"),
+    [
+        ("gzip", True),
+        ("gzip, deflate, br", True),
+        ("GZIP;Q=0.5", True),
+        ("x-gzip", True),
+        ("*", True),
+        ("identity", False),
+        ("", False),
+        ("gzip;q=0, identity", False),
+        ("gzip; q=0.000", False),
+        ("*;q=0", False),
+        ("gzip;q=0, *", False),  # listed: its own weight counts, not the wildcard's
+        ("*;q=0, gzip;q=1", True),
+        ("gzip;q=nonsense", False),
+    ],
+)
+def test_gzip_is_sent_only_when_the_header_takes_it(header, taken):
+    from holo.main import accepts_gzip
+
+    assert accepts_gzip(header) is taken
+
+
+def test_a_client_refusing_gzip_gets_the_plain_label_map(server, tmp_path):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(server, job_id, "done")
+    plain = server.client.get(f"/files/{job_id}-labels", headers={"Accept-Encoding": "gzip;q=0, identity"})
+    assert "content-encoding" not in plain.headers
+    assert plain.content == (folder_of(job_id, tmp_path) / "labels.nii").read_bytes()
 
 
 def test_record_name_is_trimmed_and_persists_across_restart(start_server, tmp_path, monkeypatch):
@@ -290,10 +354,10 @@ def test_delete_removes_record_and_files(server, tmp_path):
     folder = folder_of(job_id, tmp_path)
     folder.mkdir(parents=True)
     (folder / "run.json").write_text(json.dumps({"status": "done"}), encoding="utf-8")
-    for name in ("ct.nii", "labels.nii", "labels.json", "mesh-coloured.mz3", "mesh-textured.mz3"):
+    for name in ("ct.nii", "labels.nii", "labels.json", "mesh-coloured.mz3", "mesh-textured.mz3", "mesh-parts.json"):
         (folder / name).write_bytes(b"scan output")
     (record,) = server.client.get("/records").json()
-    assert len(record["files"]) == 5
+    assert len(record["files"]) == 6
 
     response = server.client.delete(f"/records/{job_id}")
     assert response.status_code == 204
@@ -301,9 +365,9 @@ def test_delete_removes_record_and_files(server, tmp_path):
     assert not folder.exists()
     assert server.client.get("/records").json() == []
     for file in record["files"]:
-        assert server.client.get(f"/files/{file['id']}").status_code == 404
-    assert server.client.delete(f"/records/{job_id}").status_code == 404
-    assert server.client.patch(f"/records/{job_id}", json={"name": "Missing scan"}).status_code == 404
+        assert_error(server.client.get(f"/files/{file['id']}"), 404, "file_not_found")
+    assert_error(server.client.delete(f"/records/{job_id}"), 404, "record_not_found")
+    assert_error(server.client.patch(f"/records/{job_id}", json={"name": "Missing scan"}), 404, "record_not_found")
 
 
 def test_record_with_an_open_file_is_kept_whole(server, tmp_path, monkeypatch):
@@ -320,7 +384,7 @@ def test_record_with_an_open_file_is_kept_whole(server, tmp_path, monkeypatch):
         return rename(self, target)
 
     monkeypatch.setattr(Path, "rename", in_use)
-    assert server.client.delete(f"/records/{job_id}").status_code == 409
+    assert_error(server.client.delete(f"/records/{job_id}"), 409, "file_in_use")
     assert (folder / "ct.nii").read_bytes() == b"scan output"
     assert [record["id"] for record in server.client.get("/records").json()] == [job_id]
 
@@ -338,19 +402,49 @@ def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
         assert engine.halfway.wait(5)
         queued = server.post(nifti(tmp_path)).json()["id"]
         for job_id in (running, queued):
-            assert server.client.delete(f"/records/{job_id}").status_code == 409
+            assert_error(server.client.delete(f"/records/{job_id}"), 409, "job_not_finished")
     finally:
         engine.release.set()
     for job_id in (running, queued):
         wait(server, job_id, "done")
 
 
+def test_job_past_its_time_limit_fails_and_the_next_runs(start_server, tmp_path, monkeypatch):
+    engine = Engine(hold=True)
+    monkeypatch.setattr(runner, "limit", lambda size, addons, rates: 30.0 if engine.release.is_set() else 0.3)
+    server = start_server(engine=engine)
+    stuck = server.post(nifti(tmp_path)).json()["id"]
+    failed = wait(server, stuck, "error")
+    assert failed.msg == "The job took longer than its time limit of 1 minute and was stopped."
+    engine.release.set()  # the next job runs while the stuck one's thread is still out there
+    wait(server, server.post(nifti(tmp_path)).json()["id"], "done")
+    thread = next((t for t in threading.enumerate() if t.name == f"job-{stuck[:8]}"), None)
+    if thread is not None:
+        thread.join(5)
+    assert wait(server, stuck, "error").msg == failed.msg  # its own record didn't overwrite the failure
+    assert not (folder_of(stuck, tmp_path) / "labels.nii").exists()  # it stopped at the next stage
+
+
+def test_time_limit_from_the_estimate():
+    rates = eta.Rates(inference=1.0, preparing=0.0, finishing=0.0)
+    assert runner.limit(1000, [], rates) == 3000  # 3x the estimate
+    assert runner.limit(10, [], rates) == 600  # at least 10 minutes
+
+
+@pytest.mark.parametrize(("size", "rates"), [(None, eta.Rates(1.0, 0.0, 0.0)), (1000, None)])
+def test_time_limit_without_an_estimate(monkeypatch, size, rates):
+    monkeypatch.delenv("HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN", raising=False)
+    assert runner.limit(size, [], rates) == 7200
+    monkeypatch.setenv("HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN", "30")
+    assert runner.limit(size, [], rates) == 1800
+
+
 @pytest.mark.parametrize("file_id", ["0" * 32 + "-ct", "..-ct", "{job}-run.json", "{job}"])
 def test_unknown_files_and_jobs_get_404(server, tmp_path, file_id):
     job_id = server.post(nifti(tmp_path)).json()["id"]
     wait(server, job_id, "done")
-    assert server.client.get(f"/files/{file_id.format(job=job_id)}").status_code == 404
-    assert server.client.get("/job-status", params={"job_id": "0" * 32}).status_code == 404
+    assert_error(server.client.get(f"/files/{file_id.format(job=job_id)}"), 404, "file_not_found")
+    assert_error(server.client.get("/job-status", params={"job_id": "0" * 32}), 404, "job_not_found")
 
 
 def test_status_after_restart_comes_from_run_json(start_server, tmp_path):
@@ -409,16 +503,70 @@ def bad_uploads(tmp_path):
 def test_bad_upload_rejected_with_400(server, tmp_path, case):
     upload, file_type = bad_uploads(tmp_path)[case]
     response = server.post(upload, file_type)
-    assert response.status_code == 400 and response.json()["detail"]
+    assert_error(response, 400, "unreadable_scan")
     assert not (tmp_path / "jobs").exists()
 
 
 def test_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
     monkeypatch.setenv("HOLO_MAX_VOXELS", "479")
     response = server.post(nifti(tmp_path))
-    assert response.status_code == 413
+    assert_error(response, 413, "scan_too_large")
     assert response.json()["detail"] == "The scan has 480 voxels, over this server's limit of 479."
     assert not (tmp_path / "jobs").exists()
+
+
+def test_dicom_series_used_kept_in_run_json(server, tmp_path):
+    write_series(tmp_path / "scan", n=6, tags={"0008|103e": "Chest 1.5", "0018|0050": "1.5"})
+    job_id = server.post(zip_upload(tmp_path / "scan"), "dicom").json()["id"]
+    wait(server, job_id, "done")
+    run = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text())
+    assert (run["series"]["description"], run["series"]["thickness"], run["series"]["files"]) == ("Chest 1.5", 1.5, 6)
+
+
+def test_read_corrections_kept_in_run_json_warnings(server, tmp_path):
+    write_series(tmp_path / "scan", n=5, gaps=[2.5, 2.5, 5.0, 2.5])
+    job_id = server.post(zip_upload(tmp_path / "scan"), "dicom").json()["id"]
+    wait(server, job_id, "done")
+    run = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text())
+    assert run["warnings"][0].startswith("1 missing or unevenly spaced slice filled in by interpolation")
+
+
+def test_dicom_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    write_series(tmp_path / "scan", n=6)  # 5 x 4 x 6 = 120 voxels
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "119")
+    assert_error(server.post(zip_upload(tmp_path / "scan"), "dicom"), 413, "scan_too_large")
+
+
+def test_upload_over_size_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    response = server.post(io.BytesIO(bytes(2**20)))
+    assert_error(response, 413, "upload_too_large")
+    assert response.json()["detail"] == "The upload is over this server's limit of 1 MB."
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_without_length_cut_off_at_size_limit(server, tmp_path, monkeypatch):
+    """A chunked upload has no Content-Length: refused once the limit has arrived."""
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    pieces = (bytes(2**18) for _ in range(8))  # 2 MB
+    response = server.client.post(
+        "/new-job", content=pieces, headers={"content-type": "multipart/form-data; boundary=x"}
+    )
+    assert_error(response, 413, "upload_too_large")
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_under_size_limit_accepted(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    assert server.post(nifti(tmp_path)).status_code == 200
+
+
+def test_zip_over_file_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    write_series(tmp_path / "s", n=6)
+    monkeypatch.setenv("HOLO_MAX_ZIP_FILES", "5")
+    response = server.post(zip_upload(tmp_path / "s"), "dicom")
+    assert_error(response, 413, "upload_too_large")
+    assert response.json()["detail"] == "The ZIP has 6 files, over this server's limit of 5"
 
 
 @pytest.mark.parametrize(
@@ -749,3 +897,10 @@ def test_contract_is_regenerated():
     from holo import main
 
     assert json.loads(OPENAPI.read_text(encoding="utf-8")) == main.app.openapi()
+
+
+def assert_error(response, status_code: int, code: str) -> None:
+    """An error reply as the contract has it: the status, a `detail` for people and a `code` for clients."""
+    assert response.status_code == status_code
+    body = response.json()
+    assert body["code"] == code and isinstance(body["detail"], str) and body["detail"]

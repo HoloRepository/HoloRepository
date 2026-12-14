@@ -35,8 +35,8 @@ jobs:
       - name: Build
         run: >
           xcodebuild build
-          -project HoloRepository2027.xcodeproj
-          -scheme HoloRepository2027
+          -project HoloRepository.xcodeproj
+          -scheme HoloRepository
           -configuration Debug
           -destination "platform=macOS"
           -derivedDataPath build

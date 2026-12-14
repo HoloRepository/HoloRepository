@@ -18,7 +18,7 @@ The app only reads from the server. It doesn't upload scans or run segmentation:
 ### Doctor
 - **Scans:** the server's finished scans, newest first, with search by name or scan ID and pull to refresh.
 - **Viewer:** one large view that switches between **Axial**, **Coronal**, **Sagittal** and **3D**.
-- **3D model:** the server's organ surfaces, split into one piece per organ and drawn with the server's tissue textures (liver, bone, vessels and so on look as they do in the server's viewer and the desktop apps). Turn the model by dragging and zoom by pinching. Tap an organ to see its name.
+- **3D model:** the server's organ surfaces, cut into one piece per organ and drawn with the server's tissue textures (liver, bone, vessels and so on look as they do in the server's viewer and the desktop apps). Turn the model by dragging and zoom by pinching. Tap an organ to see its name.
 - **Slices:** the CT with each organ coloured in. The colours match the 3D model. Move through the scan with the slider, and tap to move the crosshair and see the name of the structure under it. The CT is downloaded the first time a slice view is opened, with progress shown.
 - **Structures:**
   - every structure the server found, in groups (lesions, organs, vessels, bones, muscles)
@@ -108,7 +108,7 @@ The app uses two routes of the server's API (`src/server/API contract.md`):
    - `label_table`: each structure's name, its group and its volume in mL
    - `nifti`: the CT itself. It can be hundreds of MB, so it is only downloaded when a slice view is first opened.
 
-The server sends every organ in one 3D model. The app splits it into one piece per organ using the label map, as the Windows app does. It names each piece from the label table, or from a bundled copy of the server's labels if a scan has none.
+The server sends every organ in one textured 3D model, with a list of where each organ is in it (`mesh_parts`). The app cuts it into one piece per organ with that list and names each piece from the scan's label table, which also gives its volume and what it's made of (for the groups). Scans made before the server wrote that list open as one whole model.
 
 The textured model stores, for each point, which tissue it is (liver, bone, artery…). The viewer draws it with the server viewer's own tissue shader and textures (`holo_tissue.js` and `Resources/Viewer/textures`, bundled, so nothing is downloaded). Each organ's colour in the list and on the slices is its tissue's average texture colour, so the slices match the 3D model. Lesions are always drawn in flat pink. With an older server, or if the textures can't load, the organs are drawn in flat colours.
 
@@ -138,7 +138,7 @@ Set these in the Xcode scheme, or use `xcrun simctl launch <device> uk.ac.ucl.ho
 ```
 HoloRepository/
 ├── App/            app entry, role and server address, opening links
-├── Core/           theme, models, server API and file cache, organ splitting, scan links, saved data, viewer bridge
+├── Core/           theme, models, server API and file cache, organ cutting, scan links, saved data, viewer bridge
 ├── Features/       role picker, doctor (scans, viewer, structures, pins), patient (My scans, guided view), QR, settings
 ├── Components/     shared views such as the "Coming soon" page
 └── Resources/      assets, the bundled server labels, the NiiVue viewer

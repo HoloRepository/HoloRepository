@@ -17,9 +17,10 @@
 //               {type: "measured", measurement}       a distance was measured on a slice (see setMeasurements)
 //               {type: "pinTapped", id}               a pin's marker was tapped
 //
-// case = { id, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh? }
-//   case.mesh:      one whole mesh, e.g. the server's coloured mesh with every organ in it, drawn in its own colours.
-//                   It isn't a structure, so it can't be hidden, faded or tapped on its own.
+// case = { id, structures: [{ id, name, group, colorHex, volumeML, mesh? }], visible: [ids], mesh?, meshTextured? }
+//   case.mesh:      one whole mesh, e.g. the server's mesh with every organ in it, drawn in its own colours (with the
+//                   tissue shader when case.meshTextured is true). It isn't a structure, so it can't be hidden, faded
+//                   or tapped on its own.
 //   structure.mesh: that structure's own mesh, for when meshes come one per organ: shown, hidden, faded and tapped.
 //   structure.textured: true when that mesh is the server's textured style (tissue data in its vertex colours): it is
 //                   drawn with the server's tissue shader and textures (holo_tissue.js) instead of in colorHex.
@@ -48,7 +49,7 @@
   var loadCount = 0;
   var structures = {}; // structure id -> { structure, mesh }
   var visible = {};
-  var opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1 };
+  var opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1, nervousSystem: 1, other: 1 };
   var caseStructures = []; // the last case's structures, with or without meshes
   var view = "3d";
   var highlighted = null; // structure id
@@ -196,22 +197,27 @@
     if (load !== loadCount) { return false; } // a newer case was loaded meanwhile
     var byName = {};
     withMeshes.forEach(function (s) { byName[fileName(s.mesh)] = s; });
+    var texturedMeshes = [];
     nv.meshes.forEach(function (mesh) {
       var structure = byName[mesh.name];
-      if (structure) { structures[structure.id] = { structure: structure, mesh: mesh }; }
+      if (structure) {
+        structures[structure.id] = { structure: structure, mesh: mesh };
+        if (structure.textured) { texturedMeshes.push(mesh); }
+      } else if (viewerCase.mesh && viewerCase.meshTextured && mesh.name === fileName(viewerCase.mesh)) {
+        texturedMeshes.push(mesh);
+      }
     });
-    applyTissueShader(withMeshes);
+    applyTissueShader(texturedMeshes);
     return true;
   }
 
-  // Draws the textured structures with the server's tissue shader; the textures load once, in the background.
-  function applyTissueShader(withMeshes) {
-    var textured = withMeshes.filter(function (s) { return s.textured && structures[s.id]; });
-    if (textured.length === 0 || !window.HoloTissue) { return; }
+  // Draws the textured meshes with the server's tissue shader; the textures load once, in the background.
+  function applyTissueShader(texturedMeshes) {
+    if (texturedMeshes.length === 0 || !window.HoloTissue) { return; }
     try {
       if (!tissueShader) { tissueShader = window.HoloTissue.addTissueShader(nv); }
       tissueShader.setTextured(true);
-      textured.forEach(function (s) { nv.setMeshShader(structures[s.id].mesh.id, tissueShader.index); });
+      texturedMeshes.forEach(function (mesh) { nv.setMeshShader(mesh.id, tissueShader.index); });
       tissueShader.loadTextures().catch(function (error) {
         // The shader then draws each tissue in its flat colour.
         console.warn("Tissue textures not loaded: " + (error && error.message ? error.message : error));
@@ -492,7 +498,7 @@
       visible = {};
       (viewerCase.visible || viewerCase.structures.map(function (s) { return s.id; }))
         .forEach(function (id) { visible[id] = true; });
-      opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1 };
+      opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1, nervousSystem: 1, other: 1 };
       caseStructures = viewerCase.structures;
       highlighted = null;
       labelValues = {};
