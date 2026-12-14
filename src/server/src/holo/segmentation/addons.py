@@ -85,29 +85,41 @@ _RUNS: dict[str, tuple[sitk.Image, sitk.Image]] | None = None  # task → (the C
 # The last label map's structure boxes (find_objects): an add-on's volume check, crop and reach each needed them, and
 # each search went over the whole scan (about 1 s on a 0.5 mm one, cream). Kept with the map, checked by identity.
 _BOXES: tuple[sitk.Image, list[tuple[slice, ...] | None]] | None = None
-# The last reach mask (main organs, reach_mm) → [Z, Y, X] bool. The airway wall's is the lung vessels' (the lungs,
-# 15 mm), worked out again on the map the vessels left: 4.8 s on a 0.5 mm chest CT (cream). Let go of with the job.
+# Inside `sharing_runs`, each reach is measured from the main organs as the base model found them (`_BASE`, the map
+# before any add-on), not as earlier add-ons left them: the lung vessels carve the lobes, and the airway wall's reach
+# measured from what was left would lose the hilum. So one job's reach is the same whichever add-ons ran before, and
+# the last one (main organs, reach_mm → [Z, Y, X] bool) is kept for the next add-on of the same organs: the airway
+# wall's is the lung vessels', 4.8 s on a 0.5 mm chest CT (cream). Decided 2026-12-14. Let go of with the job.
+_BASE: sitk.Image | None = None
 _NEAR: tuple[tuple[frozenset[int], float], np.ndarray] | None = None
 
 
+_BASE_BOXES: list[tuple[slice, ...] | None] | None = None  # the base map's, kept beside the last map's
+
+
 def boxes_of(label_map: sitk.Image) -> list[tuple[slice, ...] | None]:
-    """`ndimage.find_objects` of the map ([Z, Y, X]; index = id - 1), found once per map."""
-    global _BOXES
+    """`ndimage.find_objects` of the map ([Z, Y, X]; index = id - 1), found once per map (the base map's kept too)."""
+    global _BOXES, _BASE_BOXES
+    if label_map is _BASE and _BASE is not None:
+        if _BASE_BOXES is None:
+            _BASE_BOXES = ndimage.find_objects(sitk.GetArrayViewFromImage(label_map))
+        return _BASE_BOXES
     if _BOXES is None or _BOXES[0] is not label_map:
         _BOXES = (label_map, ndimage.find_objects(sitk.GetArrayViewFromImage(label_map)))
     return _BOXES[1]
 
 
 @contextmanager
-def sharing_runs() -> Iterator[None]:
-    """Each task's model runs once per CT inside (the pipeline: one job's add-ons); its labels, and the last map's
-    boxes, are let go after."""
-    global _RUNS, _BOXES, _NEAR
-    _RUNS = {}
+def sharing_runs(base: sitk.Image | None = None) -> Iterator[None]:
+    """Each task's model runs once per CT inside (the pipeline: one job's add-ons), and each reach is measured from
+    `base` (the map before any add-on; None: from the map each add-on is given); its labels, the last map's boxes and
+    the last reach are let go after."""
+    global _RUNS, _BOXES, _NEAR, _BASE, _BASE_BOXES
+    _RUNS, _BASE = {}, base
     try:
         yield
     finally:
-        _RUNS = _BOXES = _NEAR = None  # the last map's boxes hold the map: let go of it with the job
+        _RUNS = _BOXES = _NEAR = _BASE = _BASE_BOXES = None  # the boxes hold their maps: let go of them with the job
 
 
 class AddOn(ABC):
@@ -295,12 +307,16 @@ class TotalSegmentatorAddOn(AddOn):
         return tuple(slice(min(b[a].start for b in found), max(b[a].stop for b in found)) for a in range(3))
 
     def near_main(self, label_map: sitk.Image) -> np.ndarray:
-        """[Z, Y, X] bool: within `reach_mm` of the main organs' main pieces (all False when there are none)."""
+        """[Z, Y, X] bool: within `reach_mm` of the main organs' main pieces (all False when there are none). Inside
+        `sharing_runs` with a base map, measured on that map (same grid), whatever `label_map` earlier add-ons left."""
         assert self.reach_mm is not None
         global _NEAR
         key = (self.main_ids, self.reach_mm)
-        if _RUNS is not None and _NEAR is not None and _NEAR[0] == key:
+        sharing = _RUNS is not None and _BASE is not None  # measured on the base map, so kept for the next one
+        if sharing and _NEAR is not None and _NEAR[0] == key:
             return _NEAR[1]  # an add-on of the same organs and reach just worked it out, in this job
+        if sharing:
+            label_map = _BASE
         shape = sitk.GetArrayViewFromImage(label_map).shape
         near = np.zeros(shape, bool)
         if (found := self.main_pieces(label_map, self.main_ids)) is None:
@@ -325,7 +341,7 @@ class TotalSegmentatorAddOn(AddOn):
         distance = sitk.SignedMaurerDistanceMap(organs, insideIsPositive=False, squaredDistance=False,
                                                 useImageSpacing=True)  # fmt: skip
         near[box] = sitk.GetArrayViewFromImage(distance) <= self.reach_mm
-        if _RUNS is not None:
+        if sharing:
             _NEAR = (key, near)
         return near
 

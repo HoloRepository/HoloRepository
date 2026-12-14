@@ -766,9 +766,31 @@ def test_the_map_handed_back_in_boxes_matches_the_whole_map_handed_back():
 def test_the_airway_wall_reuses_the_lung_vessels_reach_in_a_job_only():
     m = base_map()
     m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")
+    base = image(m)
     lungs, wall = ready(LungVesselsAddOn), ready(AirwayWallAddOn)
-    with sharing_runs():
-        near = lungs.near_main(image(m))
+    with sharing_runs(base):
+        near = lungs.near_main(base)
         assert wall.near_main(image(m)) is near
     assert wall.near_main(image(m)) is not near
     np.testing.assert_array_equal(wall.near_main(image(m)), near)
+    with sharing_runs():  # no base map: each measured on its own map, none kept
+        assert wall.near_main(image(m)) is not wall.near_main(image(m))
+
+
+def test_a_reach_is_measured_on_the_base_map_whatever_ran_before():
+    """The lung vessels carve the lobes: at 1 mm across, vessels moving the lung's edge from x = 19 to x = 17 would
+    leave a wall piece at x = 34 17 mm away. Measured on the base map, the reach is the same as when the airway wall
+    runs alone: the lungs as the base model found them."""
+    m = base_map()
+    m[2:10, 20:40, :20] = labels.id_of("right lung lower lobe")  # x 0-19
+    base = image(m)
+    carved = m.copy()
+    carved[2:10, 20:40, 18:20] = labels.id_of("lung veins")  # the edge, now vessels: lobes end at x = 17
+    lungs, wall = ready(LungVesselsAddOn), ready(AirwayWallAddOn)
+    alone = wall.near_main(base)
+    assert alone[5, 30, 34] and not wall.near_main(image(carved))[5, 30, 34]  # 15 mm from x = 19, 17 from x = 17
+    with sharing_runs(base):
+        lungs.near_main(base)
+        np.testing.assert_array_equal(wall.near_main(image(carved)), alone)
+    with sharing_runs(base):  # the wall first, on the carved map: the same
+        np.testing.assert_array_equal(wall.near_main(image(carved)), alone)
