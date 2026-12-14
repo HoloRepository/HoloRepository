@@ -144,7 +144,8 @@ def _run_addons(
 ) -> tuple[sitk.Image, list[AddOn]]:
     """Record the outcome of each requested add-on in ADDONS order and continue even if one fails; the merged map and
     the add-ons that ran."""
-    with sharing_runs():  # add-ons of one model (venous sinuses, brain regions) run it once
+    # add-ons of one model (venous sinuses, brain regions) run it once; each reach is measured on the base map
+    with sharing_runs(label_map):
         return _run_each_addon(job, loaded, label_map, timer, outcome, progress)
 
 
