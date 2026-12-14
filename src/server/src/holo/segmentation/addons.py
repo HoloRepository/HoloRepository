@@ -203,6 +203,8 @@ class TotalSegmentatorAddOn(AddOn):
         # geometry (one empty voxel when nothing was near); None before a merge. Read by `second_labels`, after the
         # merge, in the same job.
         self.reach: sitk.Image | None = None
+        # Whether the last merge filled the organ it `fills` (it does only when its own structures were written)
+        self.filled = False
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -317,9 +319,9 @@ class TotalSegmentatorAddOn(AddOn):
         return absorbed[lut]
 
     def second_lut(self, size: int) -> np.ndarray:
-        """`second_labels` as a lookup table: handed back, and the organ it `fills` to background."""
+        """`second_labels` as a lookup table: handed back, and the organ it `fills` to background (if it did)."""
         lut = self.hand_back_lut(size)
-        if self.fills is not None:
+        if self.filled:
             lut[lut == labels.id_of(self.fills)] = 0
         return lut
 
@@ -355,6 +357,7 @@ class TotalSegmentatorAddOn(AddOn):
             for own_id in set(self.absorbed_ids.values()):
                 absorbed = merged == own_id
                 merged[absorbed & ~touching(absorbed, near)] = 0
+        written = False  # any of its own structures, past the filters
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
             if value > len(boxes) or (box := boxes[value - 1]) is None:
                 continue
@@ -365,8 +368,13 @@ class TotalSegmentatorAddOn(AddOn):
             elif self.protected_ids:
                 mask &= ~np.isin(region, list(self.protected_ids))
             mask = without_specks(mask, min_voxels) if self.drops_specks else mask
-            region[mask if near is None else touching(mask, near[box])] = shared_id
-        if self.fills is not None:
+            kept = mask if near is None else touching(mask, near[box])
+            region[kept] = shared_id
+            written = written or bool(kept.any())
+        # Only around structures it found: with none, what it absorbed (the appendage, as left atrium) would be the
+        # nearest structure everywhere and take the whole heart; the base heart stays instead
+        self.filled = self.fills is not None and written
+        if self.filled:
             fill_nearest(merged, labels.id_of(self.fills), self.outputs.values(), label_map.GetSpacing()[::-1])
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
