@@ -413,6 +413,47 @@ def test_pieces_far_from_the_organ_are_dropped_own_and_absorbed(predict):
     assert merged[3, 25, 0] == arteries
 
 
+def test_second_labels_keep_what_the_merge_took_over_only_within_its_reach(predict):
+    """The height check gives dropped pieces their second labels: a "pulmonary vein" there becomes lung veins, which
+    the distance rule leaves alone (an add-on label), so it is kept only within the reach, on either grid."""
+    pv, veins, spleen = (labels.id_of(n) for n in ("pulmonary vein", "lung veins", "spleen"))
+    m = base_map()
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")  # z 4-20 mm, y 20-40 mm
+    predict.output[3, 25, 0] = 4  # a lung vein the add-on writes: lung veins are in the map, so exempt
+    addon = ready(LungVesselsAddOn)
+    assert sitk.GetArrayFromImage(addon.run(image(m), image(m)))[3, 25, 0] == veins
+    second = np.zeros_like(m)
+    second[11, 25, 5] = pv  # 4 mm below the lung: near
+    second[19, 2, 2] = pv  # 20 mm below it, 18 mm to its side: far (the pelvis, on a real scan)
+    second[15, 5, 5] = spleen  # not the add-on's: left alone
+    given = sitk.GetArrayFromImage(addon.second_labels(image(second)))
+    assert (given[11, 25, 5], given[19, 2, 2], given[15, 5, 5]) == (veins, 0, spleen)
+    finer = np.zeros((40, 80, 80), np.uint16)  # the model grid: half the spacing, voxel 2i on voxel i's centre
+    finer[22, 50, 10], finer[38, 4, 4] = pv, pv
+    fine = image(finer)
+    fine.SetSpacing(tuple(s / 2 for s in SPACING))
+    given = sitk.GetArrayFromImage(addon.second_labels(fine))
+    assert (given[22, 50, 10], given[38, 4, 4]) == (veins, 0)
+
+
+def test_second_labels_lose_taken_over_structures_when_nothing_was_near(predict):
+    m = base_map()
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")
+    addon = ready(LungVesselsAddOn)
+    addon.run(image(m), image(m))
+    addon.reach = addons._cropped(np.zeros(m.shape, bool), image(m))  # as when the merge found no main pieces
+    second = np.zeros_like(m)
+    second[11, 25, 5] = labels.id_of("pulmonary vein")
+    assert sitk.GetArrayFromImage(addon.second_labels(image(second)))[11, 25, 5] == 0
+
+
+def test_second_labels_of_an_addon_that_takes_nothing_over_are_only_handed_back(predict):
+    m = base_map()
+    m[10, 20, 0] = LEFT_CYST
+    addon = ready(KidneyAddOn)
+    assert sitk.GetArrayFromImage(addon.second_labels(image(m)))[10, 20, 0] == ID["left kidney"]
+
+
 def test_coronary_pieces_more_than_10_mm_from_the_heart_are_left_to_the_base_map(predict):
     heart, coronary = labels.id_of("heart"), labels.id_of("coronary arteries")
     value = next(iter(CoronaryArteriesAddOn.outputs))
@@ -567,11 +608,38 @@ def test_the_heart_beyond_the_chambers_goes_to_the_nearest_one(predict):
     assert not (merged == HEART).any()
 
 
+def test_the_heart_stays_whole_when_no_chamber_survives(predict):
+    """With no chamber written (none found, or all dropped as specks or out of reach), the appendage it absorbs (as
+    left atrium) is the only structure: filling would give it the whole heart. The base heart stays instead, and its
+    second labels keep it."""
+    m = heart_map()
+    m[0, 0, 20] = labels.id_of("left atrial appendage")
+    predict.output[19, 39, 0] = 2  # a lone left atrium far from the heart: out of reach, so nothing is written
+    chambers = ready(HeartChambersAddOn)
+    merged = sitk.GetArrayFromImage(chambers.run(image(m), image(m)))
+    assert merged[0, 0, 20] == CHAMBER["left atrium"]  # the appendage still joins the atrium
+    assert (merged[0:4, 1:20, 20:40] == HEART).all() and merged[19, 39, 0] == m[19, 39, 0]
+    assert not chambers.filled
+    second = sitk.GetArrayFromImage(chambers.second_labels(image(m)))
+    assert second[1, 5, 25] == HEART  # still in the map: a dropped piece may be given it
+
+
+def test_the_heart_is_filled_once_a_chamber_survives(predict):
+    m = heart_map()
+    m[0, 0, 20] = labels.id_of("left atrial appendage")
+    predict.output[0:4, 2:20, 30:40] = 3  # left ventricle
+    chambers = ready(HeartChambersAddOn)
+    merged = sitk.GetArrayFromImage(chambers.run(image(m), image(m)))
+    assert chambers.filled and not (merged == HEART).any()
+
+
 def test_second_labels_have_no_plain_heart_once_the_chambers_ran():
     """The height check gives a dropped piece its second label: never the heart the chambers replaced."""
     m = heart_map()
     m[0, 0, 20] = CHAMBER["left ventricle"]
-    second = sitk.GetArrayFromImage(HeartChambersAddOn().second_labels(image(m)))
+    chambers = HeartChambersAddOn()
+    chambers.filled = True  # as after a merge that found chambers
+    second = sitk.GetArrayFromImage(chambers.second_labels(image(m)))
     np.testing.assert_array_equal(second, np.where(np.isin(m, list(labels.family(HEART))), 0, m))
     np.testing.assert_array_equal(sitk.GetArrayFromImage(LiverAddOn().second_labels(image(m))), m)  # fills nothing
 
@@ -582,6 +650,7 @@ def test_second_labels_of_several_add_ons_in_one_pass_match_one_by_one():
     m[0, 1, 20] = labels.id_of("left atrial appendage")
     m[5, 5, 25] = labels.id_of("pulmonary vein")
     ran = [ready(KidneyAddOn), ready(LiverAddOn), ready(HeartChambersAddOn), ready(LungVesselsAddOn)]
+    ran[2].filled = True  # as after a merge that found chambers
     one_by_one = image(m)
     for addon in ran:
         one_by_one = addon.hand_back(one_by_one)
