@@ -66,14 +66,13 @@ enum SliceLayout: Int, CaseIterable, Identifiable {
 
 /// What a left-drag does in the viewer. Raw values are NiiVue `DRAG_MODE` names.
 enum MouseTool: String, CaseIterable, Identifiable {
-    case crosshair, windowing, pan, measurement
+    case crosshair, pan, measurement
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .crosshair: "Point"
-        case .windowing: "Contrast"
         case .pan: "Pan"
         case .measurement: "Measure"
         }
@@ -82,7 +81,6 @@ enum MouseTool: String, CaseIterable, Identifiable {
     var help: String {
         switch self {
         case .crosshair: "Click to move the crosshair and read the value under it"
-        case .windowing: "Drag to change brightness (level) and contrast (width)"
         case .pan: "Drag to move the image. Scroll or pinch to zoom."
         case .measurement: "Drag across the image to measure a distance in mm"
         }
@@ -91,13 +89,12 @@ enum MouseTool: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .crosshair: "scope"
-        case .windowing: "circle.lefthalf.filled"
         case .pan: "hand.draw"
         case .measurement: "ruler"
         }
     }
 
-    /// ⌥⌘1 to ⌥⌘4, in the order on screen.
+    /// ⌥⌘1 to ⌥⌘3, in the order on screen.
     var shortcut: KeyEquivalent { KeyEquivalent(Character(String(Self.allCases.firstIndex(of: self)! + 1))) }
 }
 
@@ -264,6 +261,9 @@ final class ViewerController {
     /// Goes up each time an organ is clicked in the 3D model, so the list scrolls to it (even the same one again).
     private(set) var organClicks = 0
 
+    /// True when the page couldn't start (WebGL can't be used, say). Opening something, or Try Again, starts it again.
+    private(set) var startFailed = false
+
     /// True while a scan or a server result is shown, or being opened.
     var isShowingSomething: Bool { loadedScan != nil || loadedResult != nil }
 
@@ -285,6 +285,8 @@ final class ViewerController {
     /// so a slow scan can never show up after the user has moved on.
     @ObservationIgnored private var loadID = 0
     @ObservationIgnored private var navigationGuard: NavigationGuard?
+    /// How many times the page was kept from going elsewhere or loading again. The tests wait on it.
+    @ObservationIgnored fileprivate(set) var navigationsRefused = 0
     /// True once the viewer page has said it's ready. Until then nothing is sent to it: its
     /// functions don't exist yet. Everything the page needs is sent again when it's ready.
     @ObservationIgnored private var pageReady = false
@@ -297,7 +299,11 @@ final class ViewerController {
     /// sets the status) just before WebKit reports the crash.
     @ObservationIgnored private var loadRunning = false
 
-    init() {
+    /// How long the page may take to say it's ready before the viewer says it couldn't start.
+    @ObservationIgnored private let startTimeout: Duration
+
+    init(startTimeout: Duration = .seconds(30)) {
+        self.startTimeout = startTimeout
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(fileServer, forURLScheme: ViewerSchemeHandler.scheme)
         webView = ViewerWebView(frame: .zero, configuration: config)
@@ -309,7 +315,36 @@ final class ViewerController {
         webView.configuration.userContentController.add(WeakMessageHandler(self), name: "holo")
         navigationGuard = NavigationGuard(self)
         webView.navigationDelegate = navigationGuard
+        loadPage()
+    }
+
+    /// Loads the viewer page, and says so if it hasn't started after `startTimeout` (an error before it could
+    /// tell the app, say). Without this the window would show "Starting viewer…" for ever.
+    private func loadPage() {
         webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
+        let page = pageNumber
+        Task { [weak self, startTimeout] in
+            try? await Task.sleep(for: startTimeout)
+            guard let self, !pageReady, page == pageNumber, !startFailed else { return }
+            pageFailedToStart("It didn't start in time.")
+        }
+    }
+
+    private func pageFailedToStart(_ reason: String) {
+        viewerLog.error("Viewer page couldn't start: \(reason, privacy: .public)")
+        startFailed = true
+        status = .failed("The viewer couldn't start. \(reason) Click Try Again to start it again.")
+    }
+
+    /// Starts the page again if it couldn't start. Returns whether it did.
+    @discardableResult
+    func startAgainIfFailed() -> Bool {
+        guard startFailed, !pageReady else { return false }
+        startFailed = false
+        pageNumber += 1
+        status = .starting
+        loadPage()
+        return true
     }
 
     // MARK: - Scans
@@ -318,6 +353,7 @@ final class ViewerController {
         guard pageReady else {
             pending = .scan(scan) // viewer page not ready yet; load once it is
             errorAfterRestart = nil // the user has moved on from the scan that stopped the page
+            startAgainIfFailed()
             return
         }
         loadID += 1
@@ -345,6 +381,7 @@ final class ViewerController {
         guard pageReady else {
             pending = .result(job)
             errorAfterRestart = nil
+            startAgainIfFailed()
             return
         }
         loadID += 1
@@ -489,7 +526,14 @@ final class ViewerController {
     /// Takes the previous scan off screen and shows that this one is being opened, while the app
     /// checks its files are still there (which can take a moment on a network drive).
     func showOpening(_ scan: Scan, message: String? = nil) {
-        guard pageReady else { return }
+        guard pageReady else {
+            // Restarting: what the page showed before isn't wanted any more. The caller loads this scan next.
+            pending = nil
+            errorAfterRestart = nil
+            loadedScan = scan
+            clearResult()
+            return
+        }
         loadID += 1 // drops any load still running
         loadRunning = false
         fileServer.unpublish(group: "scan")
@@ -538,7 +582,8 @@ final class ViewerController {
         fileServer.unpublish(group: "scan")
         loadedScan = nil
         clearResult()
-        status = pageReady ? .idle : .starting
+        // A page that couldn't start keeps saying so, with Try Again, rather than "Starting viewer…" for ever.
+        if pageReady { status = .idle } else if !startFailed { status = .starting }
         volumeInfo = ""
         windowCenter = nil
         windowWidth = nil
@@ -663,14 +708,24 @@ final class ViewerController {
         return (nsError.userInfo["WKJavaScriptExceptionMessage"] as? String) ?? error.localizedDescription
     }
 
-    fileprivate func handle(_ body: [String: Any]) {
+    /// A message from the page. Not private, so the tests can send messages the page sends only now and then.
+    func handle(_ body: [String: Any]) {
         let type = body["type"] as? String
         if ["progress", "loaded", "error"].contains(type), (body["id"] as? Int) != loadID {
             return // from a load that was replaced or closed
         }
+        // While the page starts (again), the old page may still send what it saw; only the new page's word counts.
+        guard pageReady || ["ready", "startFailed", "log"].contains(type) else { return }
         switch type {
         case "ready":
+            if pageReady {
+                // The page was loaded again without the app asking (it shouldn't be: see NavigationGuard). What it
+                // showed is gone, so it is opened again, as after the page stops.
+                viewerLog.error("Viewer page loaded again; reopening what it showed")
+                forgetPage(mayBeTheLoad: false)
+            }
             pageReady = true
+            startFailed = false
             status = .idle
             setLayout(layout)
             setTool(tool)
@@ -731,6 +786,19 @@ final class ViewerController {
         case "window":
             windowCenter = body["center"] as? Double
             windowWidth = body["width"] as? Double
+        case "contextLost":
+            // The page can't draw any more (WebKit's graphics process stopped, say): start it again. Not while it is
+            // starting already. Lost again soon after the last restart, what it shows is likely the cause, so it
+            // isn't opened again (as for a page that stops while opening), or this would never end.
+            guard pageReady else { break }
+            let again = lastContextRestart.map { ContinuousClock.now - $0 < Self.contextRestartWindow } ?? false
+            viewerLog.error("Viewer page lost its drawing context; reloading it")
+            lastContextRestart = .now
+            forgetPage(giveUp: again)
+            loadPage()
+        case "startFailed":
+            guard !pageReady else { break }
+            pageFailedToStart("(\(body["message"] as? String ?? "Unknown error"))")
         case "log":
             viewerLog.notice("\(String(describing: body["message"] ?? ""), privacy: .public)")
         default:
@@ -739,6 +807,11 @@ final class ViewerController {
     }
 
     // MARK: - Viewer page crashes
+
+    /// When the page last lost its drawing context and was started again.
+    @ObservationIgnored private var lastContextRestart: ContinuousClock.Instant?
+    /// A second loss within this long of the last restart isn't followed by opening the scan again.
+    static let contextRestartWindow: Duration = .seconds(30)
 
     /// WebKit runs the page in a separate process. If that process stops (for example it ran out
     /// of memory on a very large scan), the view goes blank. Reload the page, and the scan that
@@ -749,12 +822,30 @@ final class ViewerController {
     /// instead, and can try again.
     fileprivate func pageProcessEnded() {
         viewerLog.error("Viewer page stopped; reloading it")
-        var next: Pending? = loadedScan.map { .scan($0) } ?? loadedResult.map { .result($0) }
-        if loadRunning, next != nil {
+        forgetPage()
+        loadPage()
+    }
+
+    /// Forgets everything about the page that was there, and keeps what it showed to open again once the new
+    /// page is ready. Unless `mayBeTheLoad` is false, a page that stopped while opening something isn't asked
+    /// to open it again (see `pageProcessEnded`).
+    /// With `giveUp`, what the page showed isn't opened again either way.
+    private func forgetPage(mayBeTheLoad: Bool = true, giveUp: Bool = false) {
+        // What was asked for while the page was restarting comes first: it is what the user chose last.
+        var next: Pending? = pending ?? loadedScan.map { .scan($0) } ?? loadedResult.map { .result($0) }
+        let opening = mayBeTheLoad && loadRunning
+        if giveUp || opening, next != nil {
             next = nil
-            errorAfterRestart = loadedResult != nil
-                ? "The viewer stopped while opening these results. They may be too large to show on this Mac."
-                : "The viewer stopped while opening this scan. The scan may be too large to show on this Mac."
+            let results = loadedResult != nil
+            if opening {
+                errorAfterRestart = results
+                    ? "The viewer stopped while opening these results. They may be too large to show on this Mac."
+                    : "The viewer stopped while opening this scan. The scan may be too large to show on this Mac."
+            } else {
+                errorAfterRestart = results
+                    ? "The viewer stopped drawing twice in a short time, so these results weren't opened again. They may be too large to show on this Mac."
+                    : "The viewer stopped drawing twice in a short time, so this scan wasn't opened again. It may be too large to show on this Mac."
+            }
             loadedScan = nil
         }
         loadRunning = false
@@ -774,7 +865,6 @@ final class ViewerController {
         locationText = ""
         sliceNumbers = [:]
         pending = next
-        webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
     }
 }
 
@@ -819,8 +909,11 @@ private final class NavigationGuard: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-        // Only the app's own page may be shown, never a dropped file or a link.
-        decisionHandler(navigationAction.request.url?.scheme == ViewerSchemeHandler.scheme ? .allow : .cancel)
+        // Only the app's own page may be shown, never a dropped file or a link. Nor loaded again (Reload): that
+        // would empty the viewer. The app loads it again itself after the page stops, which isn't a reload.
+        let allowed = navigationAction.request.url?.scheme == ViewerSchemeHandler.scheme && navigationAction.navigationType != .reload
+        if !allowed { controller?.navigationsRefused += 1 }
+        decisionHandler(allowed ? .allow : .cancel)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

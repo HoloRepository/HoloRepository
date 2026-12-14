@@ -11,7 +11,9 @@ import { scanFileError, ReceivedBytes } from './downloads.js'
 import { findOrgans, labelEntry, labelName, organTitle, readLabelTable } from './labels.js'
 import { KeptInMemory } from './memory.js'
 import { partCentre, partsFit, readMeshParts } from './meshParts.js'
+import { guardPage, startPage } from './pageGuards.js'
 import { locationText, sliceNumbers } from './readout.js'
+import { dragModesFor, zoomOnScroll } from './tools.js'
 
 // ---- Native bridge -------------------------------------------------------
 // macOS: window.webkit.messageHandlers.holo   Windows (WebView2): window.chrome.webview
@@ -76,15 +78,9 @@ nv.onLocationChange = (data) => {
   native({ type: 'location', text, slices: sliceNumbers(nv.volumes[0]?.dimsRAS, nv.scene.crosshairPos) })
 }
 
-// Zoom in 2D: pinch on a trackpad (any tool), or scroll with the Pan tool. NiiVue only zooms
-// on scroll when its *right*-button mode is Pan, but here the right button always adjusts
-// brightness, so for this one scroll event NiiVue is told Pan is active.
-document.getElementById('gl').addEventListener('wheel', (event) => {
-  if (!(event.ctrlKey || state.tool === 'pan') || state.layout === SLICE_TYPE.RENDER) return
-  const previous = nv.opts.dragMode
-  nv.opts.dragMode = DRAG_MODE.pan
-  setTimeout(() => { nv.opts.dragMode = previous }) // after NiiVue has handled this event
-}, { capture: true })
+// Zoom in 2D: pinch on a trackpad (any tool), or scroll with the Pan tool (see `zoomOnScroll`).
+zoomOnScroll(document.getElementById('gl'), nv.opts, DRAG_MODE,
+  (event) => (event.ctrlKey || state.tool === 'pan') && state.layout !== SLICE_TYPE.RENDER)
 
 // Trackpad pinch arrives in WebKit as gesture events: zoom the 2D views, or the 3D view.
 let pinchStart = 1
@@ -1054,8 +1050,9 @@ window.holo = {
   setTool(mode) {
     state.tool = mode
     // Left-drag does the chosen tool; right-drag always adjusts window/level.
-    nv.opts.dragModePrimary = DRAG_MODE[mode] ?? DRAG_MODE.crosshair
-    nv.setDragMode(DRAG_MODE.windowing)
+    const modes = dragModesFor(mode, DRAG_MODE)
+    nv.opts.dragModePrimary = modes.primary
+    nv.setDragMode(modes.secondary)
   },
 
   setWindow(center, width) {
@@ -1158,7 +1155,9 @@ window.holo = {
   },
 }
 
-await nv.attachTo('gl')
-nv.setSliceType(SLICE_TYPE.MULTIPLANAR)
-window.holo.setTool('crosshair')
-native({ type: 'ready' })
+guardPage(document, document.getElementById('gl'), native)
+await startPage(async () => {
+  await nv.attachTo('gl') // fails if WebGL2 can't be used
+  nv.setSliceType(SLICE_TYPE.MULTIPLANAR)
+  window.holo.setTool('crosshair')
+}, native)
