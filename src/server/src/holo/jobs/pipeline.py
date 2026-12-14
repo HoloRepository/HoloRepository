@@ -114,6 +114,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
         with timer("writing labels"):
             label_map = sitk.Cast(label_map, sitk.sitkUInt16)
             sitk.WriteImage(label_map, str(job.folder / store.FILES["labels"][0]), useCompression=False)
+            store.gzip_copy(job.folder / store.FILES["labels"][0])  # what clients that accept gzip are sent
             ids, counts = np.unique(sitk.GetArrayViewFromImage(label_map), return_counts=True)
             voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000  # mm³ to mL
             table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml)

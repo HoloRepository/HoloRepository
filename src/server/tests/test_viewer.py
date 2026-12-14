@@ -128,7 +128,9 @@ const $ = element, document = { querySelector: element };
 const hiddenLabels = new Set(), organAlpha = new Map(), statuses = [];
 const fetch = async () => ({ ok: true, json: async () => ({}) });
 const hasFile = () => true, clearMeshHover = () => {}, renderRecords = () => {}, renderOrgans = () => {};
-const applyMode = () => {}, setStatus = (text) => statuses.push(text), loadRecords = async () => [];
+const applyMode = () => {}, loadRecords = async () => [];
+const statusKinds = [];
+const setStatus = (text, kind = "") => { statuses.push(text); statusKinds.push(kind); };
 const failure = async () => "failed";
 let loading = Promise.resolve();
 """
@@ -169,3 +171,37 @@ result = { volumes: nv.volumes.map((v) => v.url), current };
 """
     )
     assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
+
+
+def test_a_mesh_that_fails_to_load_leaves_the_slices_and_says_so():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh")
+        + """
+NVMesh = { async loadFromUrl() { throw new Error("bad mz3"); } };
+await show({ id: "a" });
+result = { volumes: nv.volumes.map((v) => v.url), mode, status: statuses.at(-1), kind: statusKinds.at(-1) };
+"""
+    )
+    assert run_in_node(script) == {
+        "volumes": ["/files/a-ct", "/files/a-labels"],
+        "mode": "slices",
+        "status": "The 3D model couldn't be loaded (bad mz3): showing slices.",
+        "kind": "error",
+    }
+
+
+def test_the_mesh_shows_before_the_slices_download():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh")
+        + """
+const order = [];
+NVMesh = { async loadFromUrl({ url }) { order.push(url); return { url, pts: [] }; } };
+const loadVolumes = nv.loadVolumes.bind(nv);
+nv.loadVolumes = async (volumes) => { order.push(nv.meshes.length ? "volumes, mesh up" : "volumes, no mesh"); await loadVolumes(volumes); };
+await show({ id: "a" });
+result = { order, mode, status: statuses.at(-1) };
+"""
+    )
+    assert run_in_node(script) == {"order": ["/files/a-mesh-textured", "volumes, mesh up"], "mode": "3d", "status": ""}

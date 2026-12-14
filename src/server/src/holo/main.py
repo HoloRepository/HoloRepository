@@ -2,7 +2,7 @@ import math
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BeforeValidator
 
@@ -165,8 +165,33 @@ def delete_record(id: str) -> None:
     response_class=FileResponse,
     responses={200: {"content": {"application/octet-stream": {}}}},
 )
-async def download_file(file_id: str) -> FileResponse:
-    """Download a file's raw bytes."""
+async def download_file(file_id: str, request: Request) -> FileResponse:
+    """Download a file's raw bytes. The label map is sent gzip-encoded (`Content-Encoding: gzip`, about 50 times
+    smaller) to clients whose `Accept-Encoding` includes `gzip`; HTTP libraries that send it unpack it themselves, so
+    the bytes they hand over are the same either way."""
     if (path := store.file_path(file_id)) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No file {file_id}.")
-    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
+    vary = {"Vary": "Accept-Encoding"} if file_id.partition("-")[2] in store.GZIPPED else {}
+    if accepts_gzip(request.headers.get("accept-encoding", "")) and (copy := store.gzipped_path(file_id)):
+        return FileResponse(copy, media_type="application/octet-stream", filename=path.name,
+                            headers={"Content-Encoding": "gzip", **vary})  # fmt: skip
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name, headers=vary)
+
+
+def accepts_gzip(header: str) -> bool:
+    """Whether an `Accept-Encoding` header (RFC 9110 12.5.3) takes gzip: listed (or as x-gzip) with a weight above 0,
+    or not listed and `*` is, with a weight above 0. `gzip;q=0` refuses it."""
+    weights = {}
+    for item in header.lower().split(","):
+        coding, *params = (part.strip() for part in item.split(";"))
+        weight = 1.0
+        for param in params:
+            name, _, value = param.partition("=")
+            if name.strip() == "q":
+                try:
+                    weight = float(value)
+                except ValueError:
+                    weight = 0.0  # malformed: not taken as consent
+        if coding:
+            weights["gzip" if coding == "x-gzip" else coding] = weight
+    return weights.get("gzip", weights.get("*", 0.0)) > 0

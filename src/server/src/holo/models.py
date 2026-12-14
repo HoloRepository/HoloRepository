@@ -37,7 +37,8 @@ class FileType(StrEnum):
 
 
 class MeshStyle(StrEnum):
-    """How a mesh is coloured. Both styles of one record share the same geometry."""
+    """How a mesh is coloured. Results list a `textured` mesh, which carries each vertex's tissue, so clients draw
+    either style from it. Older results may also list a `coloured` one, or have only that."""
 
     coloured = "coloured"
     textured = "textured"
@@ -80,8 +81,8 @@ class FileRecord(BaseModel):
     file_type: FileType
     mesh_style: MeshStyle | None = Field(
         default=None,
-        description="Set for `mz3` files only. Show one style at a time and switch "
-        "between them to toggle colours and textures.",
+        description="Set for `mz3` files only. New results have only `textured`; older ones may also, or only, have "
+        "`coloured`, with the same geometry.",
     )
 
 

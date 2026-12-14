@@ -962,8 +962,8 @@ function applyMode() {
   const slices = mode === "slices";
   $("meshOpacity").parentElement.hidden = slices;
   $("labelOpacity").parentElement.hidden = !slices;
-  if (!nv.volumes.length) return;
-  nv.setOpacity(0, slices ? 1 : 0);
+  if (!nv.volumes.length && !nv.meshes.length) return;
+  if (nv.volumes[0]) nv.setOpacity(0, slices ? 1 : 0);  // the CT loads after the mesh
   if (nv.volumes[1]) nv.setOpacity(1, slices ? Number($("labelOpacity").value) : 0);
   // NiiVue draws meshes on 2D slices too, where they would cover the CT
   if (nv.meshes[0]) nv.setMeshProperty(nv.meshes[0].id, "opacity", slices ? 0 : Number($("meshOpacity").value));
@@ -983,6 +983,8 @@ function show(record) {
   return loading;
 }
 
+// The mesh first (tens of MB) so the 3D view shows quickly, then the CT and labels for the slices (the CT is hundreds of
+// MB on a fine scan, and isn't compressed).
 async function load(record) {
   const stale = () => current !== record.id;
   parts = [];
@@ -992,40 +994,60 @@ async function load(record) {
   setStatus("Loading result…", "busy");
   const has = (kind) => hasFile(record, kind);
   for (const m of [...nv.meshes]) nv.removeMesh(m);
+  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);  // the last result's slices aren't this one's
+  const json = (url, empty) => fetch(url).then((r) => (r.ok ? r.json() : empty)).catch(() => empty);
+  const textured = has("mesh-textured");
+  const [foundNames, foundParts] = await Promise.all([
+    has("labels") ? json(`/viewer/labels/${record.id}`, {}) : {},
+    textured ? json(`/viewer/mesh-parts/${record.id}`, []) : [],
+  ]);
+  if (stale()) return;
+  names = foundNames;
+  parts = Array.isArray(foundParts) ? foundParts : [];
+  // a mesh that fails to download or parse leaves the slices to show: they're loaded all the same
+  let meshed = false, meshFailed = null;
+  if (textured) {
+    try {
+      meshed = await loadMesh(record, stale);
+    } catch (e) {
+      meshFailed = `The 3D model couldn't be loaded (${e.message ?? e}): showing slices.`;
+    }
+  }
+  if (stale()) return;
+  renderOrgans();
+  document.querySelector('[data-mode="3d"]').disabled = !meshed;
+  mode = meshed ? preferredMode : "slices";
+  if (meshed) {
+    applyMode();
+    setStatus("Loading slices…", "busy");
+  } else if (meshFailed) {
+    setStatus(`${meshFailed} Loading them…`, "error");
+  }
   const volumes = [{ url: `/files/${record.id}-ct`, name: "ct.nii", colormap: "gray", cal_min: -160, cal_max: 240 }];
   if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", colormap: "random" });
   await nv.loadVolumes(volumes);
   if (stale()) return;
-  names = {};
   if (nv.volumes[1]) {
     // NiiVue's "random" map gives neighbouring ids distinct colours; an overlay is transparent below cal_min, so
     // the background (0) stays clear. (A colormapLabel LUT tinted the whole background in NiiVue 0.69.)
     Object.assign(nv.volumes[1], { cal_min: 0.5, cal_max: 255 });
     nv.updateGLVolume();
-    const found = await fetch(`/viewer/labels/${record.id}`).then((r) => (r.ok ? r.json() : {}));
-    if (stale()) return;
-    names = found;
   }
-  const meshed = has("mesh-textured");
-  if (meshed) {
-    const foundParts = await fetch(`/viewer/mesh-parts/${record.id}`)
-      .then((r) => (r.ok ? r.json() : []))
-      .catch(() => []);
-    if (stale()) return;
-    parts = Array.isArray(foundParts) ? foundParts : [];
-    const mesh = await NVMesh.loadFromUrl({
-      url: `/files/${record.id}-mesh-textured`, name: "mesh-textured.mz3", gl: nv.gl,
-    });
-    if (stale()) return;
-    for (const part of parts) part.centre = partCentre(mesh.pts, part);
-    nv.addMesh(mesh);
-    nv.setMeshShader(mesh.id, SOFT_SHADER);
-  }
-  renderOrgans();
-  document.querySelector('[data-mode="3d"]').disabled = !meshed;
-  mode = meshed ? preferredMode : "slices";
   applyMode();
-  setStatus(meshed ? "" : "No textured mesh for this result. Showing slices.");
+  if (meshFailed) setStatus(meshFailed, "error");
+  else setStatus(meshed ? "" : "No textured mesh for this result. Showing slices.");
+}
+
+// The result's textured mesh; false if a newer result was chosen meanwhile.
+async function loadMesh(record, stale) {
+  const mesh = await NVMesh.loadFromUrl({
+    url: `/files/${record.id}-mesh-textured`, name: "mesh-textured.mz3", gl: nv.gl,
+  });
+  if (stale()) return false;
+  for (const part of parts) part.centre = partCentre(mesh.pts, part);
+  nv.addMesh(mesh);
+  nv.setMeshShader(mesh.id, SOFT_SHADER);
+  return true;
 }
 
 let lastRecords = [];

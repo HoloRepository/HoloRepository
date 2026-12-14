@@ -1,6 +1,7 @@
 """Per-vertex colouring for the two mesh styles.
 
-The coloured style is one flat colour per tissue. The textured style draws each tissue's own texture (a procedural
+The coloured style is one flat colour per tissue, drawn by the viewer from the textured mesh's tissue index. The
+textured style draws each tissue's own texture (a procedural
 material baked in Blender, see tools/make_textures.py), but MZ3 and NiiVue have no UVs or image textures and vertices
 sit about 1 mm apart, too coarse to carry that detail. So its vertices only say what to draw: red is how much ambient
 light reaches the vertex (occlusion by surrounding tissue, see occlusion.py, and its own creases), green the tissue's
@@ -145,11 +146,6 @@ LABELS: dict[int, Tissue] = {
     i: tissue for i, label in labels.BY_ID.items() if (tissue := tissue_of(label.name)) is not Tissue.other
 }
 TISSUE_INDEX = {tissue: i for i, tissue in enumerate(Tissue)}
-
-
-def colour_flat(mesh: trimesh.Trimesh, colour: RGB) -> VertexColours:
-    """Give every vertex of `mesh` the same colour."""
-    return np.tile(np.array([*colour, 255], dtype=np.uint8), (len(mesh.vertices), 1))
 
 
 CREASE_DARKENING = 0.3  # how dark the deepest creases get, 0-1
