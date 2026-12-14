@@ -15,7 +15,7 @@ import Foundation
 enum APIFileType: String, Decodable, Hashable, Sendable {
     case nifti
     case niftiSegmented = "nifti_segmented"
-    /// JSON naming each label in the label map: `{"<id>": {"name", "parent", "ml"}}` (added after v0.1.0).
+    /// JSON naming each label in the label map: `{"<id>": {"name", "parent", "ml", "tissue"}}` (added after v0.1.0; `tissue` later).
     case labelTable = "label_table"
     case mz3
     case unknown

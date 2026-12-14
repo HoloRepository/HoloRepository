@@ -10,7 +10,7 @@ import Foundation
 /// A server scan split into organs: the structures for the viewer and each one's mesh in `ServerFileCache`.
 nonisolated struct ServerOrgans: Codable, Sendable {
     /// Bumped when the split or the structure details change, so older cached results are rebuilt.
-    static let version = 3
+    static let version = 4
 
     let version: Int
     let studyModel: StudyModel
@@ -49,11 +49,14 @@ nonisolated enum ServerTissue {
 nonisolated enum ServerLabelCatalogue {
     struct Entry: Decodable, Sendable {
         let name: String
-        /// Volume in mL; in a record's label table only.
+        /// Volume in mL, measured by the server; in a record's label table only.
         let ml: Double?
+        /// What the structure is made of (`artery`, `vein`, `bone`, `muscle`, an organ's kind, `other`, ...), which
+        /// the server groups by; in newer label tables only.
+        var tissue: String? = nil
     }
 
-    /// Reads a label table, `{"<value>": {"name": …, "ml": …}}`. Nil if it isn't one.
+    /// Reads a label table, `{"<value>": {"name", "parent", "ml", "tissue"}}`. Nil if it isn't one.
     static func table(from data: Data) -> [Int: Entry]? {
         guard let table = try? JSONDecoder().decode([String: Entry].self, from: data) else { return nil }
         return Dictionary(table.compactMap { key, entry in Int(key).map { ($0, entry) } }, uniquingKeysWith: { a, _ in a })
@@ -66,15 +69,25 @@ nonisolated enum ServerLabelCatalogue {
         return table(from: data) ?? [:]
     }()
 
-    /// The app's group for a label name. Lesions are checked first, so "bone lesion" is a lesion, not a bone.
-    static func group(for name: String) -> StructureGroup {
+    /// The app's group for a structure. Lesions are checked first, by name, so "bone lesion" is a lesion, not a bone.
+    /// Then the label table's `tissue`, as the server's viewer groups (`artery`/`vein` vessels, `bone`, `muscle`,
+    /// anything else an organ). Without it, the name's words, as the server's `tissue_of` in
+    /// `src/server/src/holo/processing/texturing.py` (keep them in step).
+    static func group(for name: String, tissue: String? = nil) -> StructureGroup {
         let n = name.lowercased()
         func has(_ words: [String]) -> Bool { words.contains { n.contains($0) } }
         if has(["tumor", "tumour", "cancer", "mass", "cyst", "lesion"]) { return .lesions }
-        if has(["aorta", "vena", "artery", "vein", "vessel", "brachiocephalic trunk"]) { return .vessels }
-        if has(["gluteus", "autochthon", "iliopsoas"]) { return .muscles }
+        switch tissue {
+        case "artery", "vein": return .vessels
+        case "bone": return .bones
+        case "muscle": return .muscles
+        case .some: return .organs
+        case nil: break
+        }
+        if has(["artery", "arteries", "aorta", "trunk", "vein", "vena", "venous", "vessel"]) { return .vessels }
         if has(["vertebrae", "rib", "bone", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull",
-                "sternum", "costal cartilages"]) { return .bones }
+                "sternum", "cartilage", "hyoid", "zygomatic", "styloid", "hard palate"]) { return .bones }
+        if has(["gluteus", "autochthon", "iliopsoas", "soft palate"]) { return .muscles }
         return .organs
     }
 
@@ -158,7 +171,7 @@ extension ServerFileCache {
                   let file = fileName(forFileID: "\(recordID)-organ-\(label)\(textured ? "-textured" : "")",
                                       extension: "mz3", server: server) else { continue }
             let name = entry.name
-            let group = ServerLabelCatalogue.group(for: name)
+            let group = ServerLabelCatalogue.group(for: name, tissue: entry.tissue)
             let tissue = textured && group != .lesions ? ServerTissue.index(of: piece) : nil
             try MZ3.write(piece, colours: tissue != nil).write(to: directory.appending(path: file), options: .atomic)
             if tissue != nil { texturedIDs.append(name) }
