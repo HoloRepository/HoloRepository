@@ -47,6 +47,22 @@ def test_pieces_under_a_fifth_of_the_largest_are_removed(small_voxels, kept):
     np.testing.assert_array_equal(clean(array), expected)
 
 
+def test_an_organ_is_judged_with_its_parts():
+    """What's left of the heart once an add-on wrote its chambers is a shell in pieces, each joined to the chambers: all
+    kept. A scrap of heart away from them is still dropped."""
+    heart, atrium, ventricle = (labels.id_of(n) for n in ("heart", "left atrium", "left ventricle"))
+    array = np.zeros((30, 12, 12), np.uint16)
+    array[0:10, 0:10, 0:5] = atrium
+    array[0:10, 0:10, 5:10] = ventricle
+    array[0:10, 0:10, 10] = heart  # 100 voxels: a fifth of nothing on its own, the shell of a 1100-voxel heart
+    array[0:2, 0:10, 11] = heart  # touches the shell: one piece with it
+    array[0:10, 10, 0:3] = heart  # 30 voxels, apart from the shell but on the chambers
+    array[25, 0:2, 0:2] = heart  # 4 voxels away from them all: stray
+    expected = array.copy()
+    expected[25, 0:2, 0:2] = 0
+    np.testing.assert_array_equal(clean(array), expected)
+
+
 def test_pieces_touching_at_a_corner_are_one_piece():
     array = np.zeros((20, 20, 20), np.uint16)
     array[0:10, 0:10, 0:10] = LIVER
@@ -537,6 +553,14 @@ def test_a_major_organ_is_missing_only_when_the_scan_covers_its_range(start, sto
     image = image_of(array)
     image.SetOrigin((0.0, 0.0, start * 10.0))
     assert missing_organs(image, scale) == (["liver"] if covered else [])
+
+
+def test_an_organ_split_into_parts_is_not_missing():
+    array = spine_map()
+    scale = spine_scale(image_of(array))
+    assert isinstance(scale, SpineScale)
+    array[array == LIVER] = labels.id_of("hepatic vessel")  # all of the liver now its part
+    assert missing_organs(image_of(array), scale) == []
 
 
 def test_an_organ_under_1_mL_is_missing():

@@ -14,7 +14,7 @@ Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automaticall
 
 Always repeat the same extra, or uv swaps torch back to the CPU build.
 
-Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 1.8 GB of model files downloaded on first start (NV-Segment-CT and the free TotalSegmentator add-ons, 237 MB each; each licensed add-on adds its own once a licence is set).
+Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 2 GB of model files downloaded on first start (NV-Segment-CT and the free TotalSegmentator add-ons, 237 MB each; each licensed add-on adds its own once a licence is set).
 
 ## Run
 
@@ -49,10 +49,15 @@ curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver ht
 | `coronary_arteries` | coronary arteries | the heart | TotalSegmentator licence |
 | `abdominal_arteries` | celiac trunk, superior mesenteric artery, renal arteries | a kidney | TotalSegmentator licence |
 | `venous_sinuses` | the brain's venous sinuses | the brain | TotalSegmentator licence |
+| `heart_chambers` | myocardium, left and right atria and ventricles (parts of the heart), pulmonary artery | the heart | TotalSegmentator licence |
+| `brain_regions` | 15 brain regions: lobes, cerebellum, brainstem, ventricles, deep nuclei and others (parts of the brain) | the brain | TotalSegmentator licence |
+| `larynx` | larynx air, thyroid and cricoid cartilage, hyoid; zygomatic arches and styloid processes (parts of the skull) | a cervical vertebra | free |
+| `airway_wall` | the bronchi's wall (the trachea's stays trachea) | a lung lobe | free |
+| `head_glands` | eyes and lenses, optic nerves, parotid and submandibular glands, pharynx, nasal cavities, auditory canals, soft and hard palate | the skull | free |
 
-Each vessel add-on keeps only its model's vessels (the lung model's airways and the neck model's bones are left out: the base map has those). Every add-on leaves out its pieces under 0.05 mL: specks, about 100 per scan from the lung model. In the viewer they are under **Vessel add-ons**, a dropdown: its box ticks every vessel add-on (all but `kidney`), and opening it picks single ones.
+Each vessel add-on keeps only its model's vessels; the lung and neck models' other structures are the `airway_wall` and `larynx` add-ons, and the brain model's regions `brain_regions`. Add-ons of one model share its run: with both ticked, the second takes only its merge. Every add-on leaves out its pieces under 0.05 mL (specks, about 100 per scan from the lung model), except kidney cysts. The last five add-ons write only over their organ (the chambers inside the heart) and empty space, so no neighbouring organ loses voxels to them; the base heart beyond the chambers (where the two models' outlines differ) joins the nearest chamber or the pulmonary artery within 10 mm (further away, a stray scrap, it goes), so no plain heart is left; a structure that is part of an organ is listed with it as its `parent` in `labels.json`. In the viewer they are under **Circulatory system add-ons** (Cardiac anatomy, the heart chambers add-on, and every vessel add-on) and **Other structure add-ons**, two dropdowns: each one's box ticks all its add-ons, and opening it picks single ones. In the organ list, the heart's parts are one **Heart** group, like the lung lobes: its box shows or hides them all.
 
-The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and the three models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
+The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and their four models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
 
 Each job writes to `jobs/<id>/` in the data folder:
 
@@ -61,7 +66,9 @@ Each job writes to `jobs/<id>/` in the data folder:
 | `ct.nii` | the CT as read (Int16 HU, original grid) |
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
 | `labels.json` | `{"<id>": {"name", "parent", "ml"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL); listed in `/records` as `label_table` |
-| `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred 2 mm and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`); not written when there are no labels |
+| `mesh-coloured.mz3` | every label resampled to a 1 mm grid, blurred (1.5 mm, more on thick slices) and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs, each structure in its tissue's colour (`src/holo/processing/texturing.py`). Vessels and nerves are blurred 0.75 mm and keep every voxel, so thin branches stay joined. Not written when there are no labels |
+| `mesh-textured.mz3` | the same geometry, shaded with each tissue's texture and darkened where other tissue encloses the surface |
+| `mesh-parts.json` | which label each range of the meshes' vertices and faces belongs to, so a viewer can show or hide single structures |
 | `run.json` | status, versions, model settings, add-on outcomes, label clean-up, `warnings` (a result that may be incomplete: the height check skipped, a major organ missing though the scan covers it), time and memory per stage; on failure the error and traceback |
 
 Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.

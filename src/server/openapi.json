@@ -469,14 +469,19 @@
         "enum": [
           "kidney",
           "liver",
+          "heart_chambers",
           "lung_vessels",
+          "airway_wall",
           "neck_vessels",
+          "larynx",
           "coronary_arteries",
           "abdominal_arteries",
-          "venous_sinuses"
+          "venous_sinuses",
+          "brain_regions",
+          "head_glands"
         ],
         "title": "SegmentationAddon",
-        "description": "Optional add-on run after the base model, each a TotalSegmentator model: kidney cysts (`kidney`), liver vessels\n(`liver`), lung arteries and veins (`lung_vessels`), internal carotid arteries and jugular veins\n(`neck_vessels`), coronary arteries, the celiac trunk, superior mesenteric and renal arteries\n(`abdominal_arteries`), and the brain's venous sinuses. The last three need a TotalSegmentator licence on the\nserver; without one, they are reported as unavailable."
+        "description": "Optional add-on run after the base model, each a TotalSegmentator model: kidney cysts (`kidney`), liver vessels\n(`liver`), lung arteries and veins (`lung_vessels`), internal carotid arteries and jugular veins\n(`neck_vessels`), coronary arteries, the celiac trunk, superior mesenteric and renal arteries\n(`abdominal_arteries`), the brain's venous sinuses; and other structures: the heart's chambers and pulmonary artery\n(`heart_chambers`), brain regions (`brain_regions`), the larynx, hyoid and cartilages (`larynx`), the airway wall\n(`airway_wall`), and the eyes, optic nerves, salivary glands and head cavities (`head_glands`). The coronary and\nabdominal arteries, venous sinuses, heart chambers and brain regions need a TotalSegmentator licence on the server;\nwithout one, they are reported as unavailable."
       },
       "SegmentationModel": {
         "type": "string",

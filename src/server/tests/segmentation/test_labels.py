@@ -65,3 +65,13 @@ def test_unknown_name_or_id_raises():
         labels.name_of(9999)
     with pytest.raises(KeyError):
         labels.table_for({9999: 1}, voxel_ml=1.0)
+
+
+def test_family_and_ancestors():
+    heart, eye, lens = (labels.id_of(n) for n in ("heart", "left eye", "left eye lens"))
+    chambers = {
+        labels.id_of(n) for n in ("myocardium", "left atrium", "left ventricle", "right atrium", "right ventricle")
+    }
+    assert labels.family(heart) == {heart, *chambers}
+    assert labels.family(eye) == {eye, lens} and labels.ancestors(lens) == (eye,) and labels.ancestors(eye) == ()
+    assert labels.family(labels.id_of("aorta")) == {labels.id_of("aorta")}

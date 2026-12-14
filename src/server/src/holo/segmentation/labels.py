@@ -23,6 +23,22 @@ def _load() -> tuple[dict[int, Label], dict[str, int]]:
 BY_ID, BY_NAME = _load()
 
 
+def family(*label_ids: int) -> frozenset[int]:
+    """The labels and every label inside them: their parts, and their parts' parts (the heart and its chambers)."""
+    found = set(label_ids)
+    while grown := {i for i, label in BY_ID.items() if label.parent in found} - found:
+        found |= grown
+    return frozenset(found)
+
+
+def ancestors(label_id: int) -> tuple[int, ...]:
+    """The organs the label is a part of, nearest first (a lens: its eye)."""
+    chain = []
+    while (label_id := BY_ID[label_id].parent) is not None:
+        chain.append(label_id)
+    return tuple(chain)
+
+
 def id_of(name: str) -> int:
     if name not in BY_NAME:
         raise KeyError(f"Unknown label name '{name}'")
