@@ -95,8 +95,8 @@ BONES = (
 # splenic vein isn't spleen), gallbladder before bladder, then organs. Names come from segmentation/labels.json.
 KEYWORDS: list[tuple[tuple[str, ...], Tissue]] = [
     (("tumor", "cyst", "mass", "lesion", "cancer"), Tissue.other),
-    (("artery", "aorta", "trunk"), Tissue.artery),
-    (("vein", "vena", "vessel"), Tissue.vein),
+    (("artery", "arteries", "aorta", "trunk"), Tissue.artery),
+    (("vein", "vena", "venous", "vessel"), Tissue.vein),
     (("liver", "hepatic"), Tissue.liver),
     (("kidney",), Tissue.kidney),
     (("spleen",), Tissue.spleen),

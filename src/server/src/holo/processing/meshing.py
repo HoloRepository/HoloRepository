@@ -13,15 +13,30 @@ from skimage.measure import marching_cubes
 
 GRID_MM = 1.0  # each label is resampled to this isotropic grid before meshing
 MIN_SIGMA_MM = 1.5  # then blurred by this much, or 0.4 of the coarsest spacing: 2 mm rounds off 5 mm slices' ramps
+# Vessels (thin labels) are blurred less, and never inside their own voxels: 1.5 mm drops anything under ~3.5 mm across
+# below the 0.5 level, which cut the lung vessels into 100-330 pieces and lost half their volume (TotalSegmentator scans,
+# cream). Meshed as thin, s0470's lung arteries keep the label map's 11 pieces and 82% of its volume (was 330 and 29%).
+THIN_SIGMA_MM = 0.75
+KEPT = 0.55  # thin labels: the fine grid's inside voxels stay at least this, above the 0.5 level
+# Slices further apart than this: thin labels' kept voxels are smoothed first (THIN_SIGMA_MM in-plane, 0.4 of each
+# spacing across), else each slice's outline shows as a step. A 5 mm MSD liver: hepatic vessels without steps, in 29
+# pieces and 39 mL against 16 and 44 mL kept exactly (the label map: 51 mL).
+THICK_SLICE_MM = 3.0
 PAD = 4  # voxels around a label's crop: room for the blur to fall to 0
 WORKERS = 8  # labels meshed at once: scipy, scikit-image and numpy release the GIL for most of the work
 
 
-def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64]) -> trimesh.Trimesh | None:
-    """The surface of `mask` ([X, Y, Z], True inside) in RAS mm, `affine` mapping voxel index → RAS; None if empty."""
+def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64], thin: bool = False) -> trimesh.Trimesh | None:
+    """The surface of `mask` ([X, Y, Z], True inside) in RAS mm, `affine` mapping voxel index → RAS; None if empty.
+
+    `thin` (vessels): pieces touching only at corners or edges are bridged first, the blur is THIN_SIGMA_MM (or what
+    thick slices need), and it only rounds the outside: every voxel inside stays inside, so narrow branches stay joined
+    and keep their width."""
 
     if not mask.any():
         return None
+    if thin:
+        mask = bridge_corners(mask)
 
     # padding to close off surfaces that are close to endges (wide enough for the blur below)
     padded = np.pad(mask, pad_width=PAD, constant_values=False).astype(np.float32)
@@ -33,7 +48,16 @@ def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64]) -> tri
     # Something too thin to survive that is meshed on its own grid, unblurred
     spacing = np.linalg.norm(affine[:3, :3], axis=0)
     fine = ndimage.zoom(padded, spacing / GRID_MM, order=1, grid_mode=True, mode="grid-constant")
-    fine = ndimage.gaussian_filter(fine, sigma=max(MIN_SIGMA_MM, 0.4 * spacing.max()) / GRID_MM)
+    sigma = max(THIN_SIGMA_MM if thin else MIN_SIGMA_MM, 0.4 * spacing.max())
+    blurred = ndimage.gaussian_filter(fine, sigma=sigma / GRID_MM)
+    if thin:  # every voxel inside stays inside: exactly, or smoothed first on thick slices
+        if spacing.max() > THICK_SLICE_MM:
+            smoothed = ndimage.gaussian_filter(fine, sigma=np.maximum(THIN_SIGMA_MM, 0.4 * spacing) / GRID_MM)
+            kept = np.minimum(smoothed, KEPT)
+        else:
+            kept = np.where(fine >= 0.5, KEPT, 0).astype(np.float32)
+        blurred = np.maximum(blurred, kept)
+    fine = blurred
     if fine.max() > 0.5:
         vertices, faces, _, _ = marching_cubes(fine, level=0.5, allow_degenerate=False)
         # grid_mode zoom: the fine grid's voxel centres sit at (i + 0.5) / zoom - 0.5 in the padded grid
@@ -59,10 +83,23 @@ def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64]) -> tri
     return mesh
 
 
+def bridge_corners(mask: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
+    """`mask` plus the background voxels next to two of its face-connected pieces: where a thin vessel's voxels meet
+    only at a corner or an edge (or one voxel apart), the surface at the 0.5 level would split there."""
+    pieces, count = ndimage.label(mask)  # face connectivity, as marching cubes joins voxels
+    highest = ndimage.maximum_filter(pieces, size=3)
+    lowest = ndimage.minimum_filter(np.where(mask, pieces, count + 1), size=3)
+    return mask | (~mask & (highest > 0) & (lowest <= count) & (highest != lowest))
+
+
 def mesh_labels(
-    data: npt.NDArray[np.integer], affine: npt.NDArray[np.float64], only: Collection[int] | None = None
+    data: npt.NDArray[np.integer],
+    affine: npt.NDArray[np.float64],
+    only: Collection[int] | None = None,
+    thin: Collection[int] = (),
 ) -> dict[int, trimesh.Trimesh]:
     """Mesh each label value of `data` ([X, Y, Z], 0 = background) separately, `affine` mapping voxel index → RAS.
+    Labels in `thin` (vessels) are meshed as `meshing(thin=True)`.
 
     Returns a mesh per non-zero label (or per label in `only`), keyed by label value, so each structure can
     get its own colour or texture. Labels with no voxels are left out.
@@ -78,7 +115,7 @@ def mesh_labels(
         box = boxes[label]
         crop_affine = affine.copy()
         crop_affine[:3, 3] = apply_affine(affine, [axis.start for axis in box])  # the crop's first voxel
-        return meshing(data[box] == label, crop_affine)
+        return meshing(data[box] == label, crop_affine, thin=label in thin)
 
     # largest crops first, so a big organ doesn't start last and leave the other threads idle
     by_size = sorted(boxes, key=lambda label: -math.prod(axis.stop - axis.start for axis in boxes[label]))

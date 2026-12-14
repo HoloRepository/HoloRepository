@@ -34,3 +34,16 @@ def test_thick_slices_mesh_from_the_model_grid_except_addon_labels(tmp_path, mon
     # RAS flips x: the liver sits at x -24..-36 (model grid), the vessel's y at -25..-35 (CT grid)
     assert -36 < meshed[LIVER].centroid[0] < -24
     assert -35 < meshed[VESSEL].centroid[1] < -25 and -12 < meshed[VESSEL].centroid[0] < -2
+
+
+def test_vessels_are_meshed_as_thin(tmp_path, monkeypatch):
+    ct = np.zeros((20, 20, 20), np.uint16)
+    ct[2:8, 2:8, 2:8] = LIVER
+    ct[12:18, 12:18, 12:18] = VESSEL
+    calls = []
+    monkeypatch.setattr(pipeline, "mesh_labels", lambda data, affine, only=None, thin=(): calls.append(set(thin)) or {})
+    monkeypatch.setattr(pipeline, "export_mesh_variants", lambda meshes, folder, occlusion=None: {})
+
+    pipeline._mesh(image(ct, (1.0, 1.0, 1.0)), tmp_path)
+
+    assert calls == [{VESSEL}]

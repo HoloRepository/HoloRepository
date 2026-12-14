@@ -94,6 +94,9 @@ class AddOn:
         handed.CopyInformation(image)
         return handed
 
+    def second_labels(self, image):  # the liver add-on takes nothing over: its second labels are only handed back
+        return self.hand_back(image)
+
     def run(self, ct, label_map):
         if self.behaviour == "fail":
             raise ValueError("nnU-Net crashed")
