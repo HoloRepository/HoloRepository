@@ -166,12 +166,16 @@ private struct OpacityRow: View {
 }
 
 private extension Structure {
-    /// e.g. "42.6 ml", "1,580 ml", "0.11 ml".
+    /// As the server's viewer and the macOS and Windows clients: "1,520 mL", "4.2 mL", "< 0.1 mL".
     var volumeText: String {
-        "\(volumeML.formatted(.number.precision(.fractionLength(0...2)))) ml"
+        volumeML < 0.05 ? "< 0.1 mL" : "\(volumeNumber) mL"
     }
 
     var volumeSpoken: String {
-        "\(volumeML.formatted(.number.precision(.fractionLength(0...2)))) millilitres"
+        volumeML < 0.05 ? "less than 0.1 millilitres" : "\(volumeNumber) millilitres"
+    }
+
+    private var volumeNumber: String {
+        volumeML.formatted(.number.precision(.fractionLength(volumeML < 10 ? 1 : 0)))
     }
 }
