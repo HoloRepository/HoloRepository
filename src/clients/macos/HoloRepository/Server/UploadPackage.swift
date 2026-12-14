@@ -80,7 +80,8 @@ nonisolated struct UploadPackage: Sendable {
 
     /// Writes the whole body to `out`, reading the files as it goes. Returns when done, or throws when a
     /// file can't be read, changed size since `make`, or the upload was stopped (the stream was closed).
-    fileprivate func write(to out: OutputStream) throws {
+    /// Not private, so the tests can check the body it writes.
+    func write(to out: OutputStream) throws {
         let writer = StreamWriter(out)
         for part in parts {
             switch part {
@@ -315,7 +316,7 @@ nonisolated final class UploadSender: NSObject, URLSessionDataDelegate, @uncheck
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         var request = request
         request.setValue(String(package.length), forHTTPHeaderField: "Content-Length")
-        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        let session = URLSession(configuration: ServerClient.configuration(.ephemeral), delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let task = session.uploadTask(withStreamedRequest: request)
         lock.withLock { self.task = task }

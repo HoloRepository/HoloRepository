@@ -110,12 +110,8 @@ nonisolated enum MeshStyle: String, Sendable {
 }
 
 /// Scans sent to the server and what became of them. The list is saved, so jobs that finish while
-/// the app is closed are still found:
-///
-///     ~/Library/Containers/uk.ac.ucl.holorepository2027.macos/Data/
-///         Library/Application Support/HoloRepository2027/server-jobs.json
-///
-/// It holds only job ids, scan and job names and states, never any image data.
+/// the app is closed are still found. It is `server-jobs.json`, in the app's folder for saved lists
+/// (see `SavedLists`). It holds only job ids, scan and job names and states, never any image data.
 @Observable
 final class ServerJobs {
     private(set) var jobs: [ServerJob] = []
@@ -139,18 +135,16 @@ final class ServerJobs {
     /// The server's only model so far.
     static let model = "nv-segment-ct"
     static let modelTitle = "NV-Segment-CT"
+    // The tests shorten these three, so they don't wait as long as the app does.
     /// How often a waiting or running job's status is checked.
-    static let pollInterval: Duration = .seconds(2)
+    static var pollInterval: Duration = .seconds(2)
     /// How often a finished job's list of files is asked for again, when it couldn't be fetched.
-    static let resultsRetryInterval: Duration = .seconds(15)
+    static var resultsRetryInterval: Duration = .seconds(15)
     /// The longest wait between checks on a job whose server doesn't answer.
-    static let longestRetryInterval: Duration = .seconds(60)
+    static var longestRetryInterval: Duration = .seconds(60)
 
     init(storeURL: URL? = nil) {
-        // Still "HoloRepository2027": the folder from before the app was renamed, so saved lists carry over.
-        let folder = URL.applicationSupportDirectory.appending(path: "HoloRepository2027", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        self.storeURL = storeURL ?? folder.appending(path: "server-jobs.json")
+        self.storeURL = storeURL ?? SavedLists.folder.appending(path: "server-jobs.json")
         UploadPackage.removeLeftovers()
         load()
         Self.current = self

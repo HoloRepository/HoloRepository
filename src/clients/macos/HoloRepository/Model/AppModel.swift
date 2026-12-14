@@ -125,8 +125,11 @@ final class AppModel {
 
     /// The server set in Settings.
     private var currentServer: URL? {
-        ServerClient(address: UserDefaults.standard.string(forKey: ServerSettings.addressKey) ?? ServerClient.defaultAddress)?.baseURL
+        ServerClient(address: serverAddress() ?? ServerClient.defaultAddress)?.baseURL
     }
+
+    /// The server address set in Settings. The tests give their own, so they never change the user's settings.
+    @ObservationIgnored var serverAddress: () -> String? = { UserDefaults.standard.string(forKey: ServerSettings.addressKey) }
 
     /// The finished job a scan was segmented in on the server set in Settings, matched like `existingJob`.
     /// Such a scan is shown under Segmented Scans only: its results hold the same CT, and Show Without

@@ -31,7 +31,6 @@ jobs:
         run: xcodebuild -version
 
       # No signing: the runner has no certificate, and the build is only checked, not shipped.
-      # There is no test target yet; once there is one, add `xcodebuild test` here.
       - name: Build
         run: >
           xcodebuild build
@@ -41,3 +40,37 @@ jobs:
           -destination "platform=macOS"
           -derivedDataPath build
           CODE_SIGNING_ALLOWED=NO
+
+      # The viewer page's own JavaScript, with Node's built-in test runner (no packages to install). Fails if the
+      # tests run less than 80% of it.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Viewer page tests
+        working-directory: src/clients/macos/WebViewerTests
+        run: npm test
+
+      # The upload test opens the app's ZIP with Python's zipfile, as the server does. The tests run inside
+      # the app's sandbox, where Xcode's /usr/bin/python3 won't start, so they use Homebrew's.
+      - name: Python for the upload test
+        run: test -x /opt/homebrew/bin/python3 || brew install python
+
+      # Signed "to run locally" (no certificate needed), so the tests run in the app's sandbox, as on a Mac.
+      # HOLO_REQUIRE_PYTHON makes the Python check fail rather than be skipped if Python can't be found.
+      - name: Test
+        env:
+          TEST_RUNNER_HOLO_TEST_PYTHON: /opt/homebrew/bin/python3
+          TEST_RUNNER_HOLO_REQUIRE_PYTHON: "1"
+        run: >
+          xcodebuild test
+          -project HoloRepository.xcodeproj
+          -scheme HoloRepository
+          -destination "platform=macOS"
+          -derivedDataPath build
+          -enableCodeCoverage YES
+          -resultBundlePath build/Tests.xcresult
+
+      # The tests must run at least 80% of the app's logic (Model, Server and Viewer). Screens aren't counted.
+      - name: Coverage
+        run: scripts/check-coverage.sh build/Tests.xcresult 80

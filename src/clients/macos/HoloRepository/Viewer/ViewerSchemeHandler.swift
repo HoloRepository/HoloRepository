@@ -181,7 +181,7 @@ final class ViewerSchemeHandler: NSObject, WKURLSchemeHandler {
     private lazy var session = URLSession(configuration: Self.configuration, delegate: self, delegateQueue: .main)
 
     private static var configuration: URLSessionConfiguration {
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = ServerClient.configuration(.ephemeral)
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 30 // between pieces of data, not for the whole file
