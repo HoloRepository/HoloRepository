@@ -89,6 +89,11 @@ class AddOn(ABC):
         back to, so it can't bring a replaced structure back."""
         return image
 
+    def second_labels(self, image: sitk.Image) -> sitk.Image:
+        """The model's second labels (`image`, on any grid) as the last `run` left the base map: handed back, and the
+        structures it took over kept only where its merge kept them (with `reach_mm`, near its main organs)."""
+        return self.hand_back(image)
+
 
 class TotalSegmentatorAddOn(AddOn):
     """An add-on backed by one TotalSegmentator task, run with that task's own settings."""
@@ -145,6 +150,9 @@ class TotalSegmentatorAddOn(AddOn):
     def __init__(self) -> None:
         self.device: Device | None = None
         self._predictors: dict[str, nnUNetPredictor] = {}  # per torch device: the model, loaded on first use
+        # The last merge's reach (`reach_mm`): its main organs plus the reach, cropped to its box, with that box's
+        # geometry; None when nothing was near. Read by `second_labels`, after the merge, in the same job.
+        self.reach: sitk.Image | None = None
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -246,6 +254,7 @@ class TotalSegmentatorAddOn(AddOn):
         min_voxels = MIN_PIECE_ML * 1000 / float(np.prod(label_map.GetSpacing()))
         near = None if self.reach_mm is None else self.near_main(label_map)
         if near is not None:  # absorbed base pieces far from the organ go: the base model's false positives
+            self.reach = _cropped(near, label_map) if self.absorbed_ids else None
             for own_id in set(self.absorbed_ids.values()):
                 absorbed = merged == own_id
                 merged[absorbed & ~touching(absorbed, near)] = 0
@@ -256,6 +265,28 @@ class TotalSegmentatorAddOn(AddOn):
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
+
+    def second_labels(self, image: sitk.Image) -> sitk.Image:
+        handed = self.hand_back(image)
+        if self.reach_mm is None or not self.absorbed_ids:
+            return handed
+        array = sitk.GetArrayFromImage(handed)
+        for own_id in set(self.absorbed_ids.values()):  # the base model's second labels hold none of its own
+            absorbed = array == own_id
+            if not (boxes := ndimage.find_objects(absorbed.astype(np.uint8))):
+                continue
+            box = boxes[0]
+            near = np.zeros(absorbed[box].shape, bool)
+            if self.reach is not None:  # the reach on this grid, over these voxels' box only
+                region = handed[tuple(slice(b.start, b.stop) for b in reversed(box))]
+                near = sitk.GetArrayFromImage(  # a copy: a view would outlive the resampled image
+                    sitk.Resample(self.reach, region, sitk.Transform(), sitk.sitkNearestNeighbor, 0)
+                ).astype(bool)
+            mask = absorbed[box]
+            array[box][mask & ~touching(mask, near)] = 0
+        result = sitk.GetImageFromArray(array)
+        result.CopyInformation(image)
+        return result
 
     def predict(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
         """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU."""
@@ -360,6 +391,16 @@ class TotalSegmentatorAddOn(AddOn):
             "task": self.task,
             "task_id": self.task_id,
         }
+
+
+def _cropped(mask: np.ndarray, grid: sitk.Image) -> sitk.Image | None:
+    """`mask` ([Z, Y, X] bool on `grid`) cropped to its box, as a uint8 image with that box's geometry; None if empty."""
+    if not (boxes := ndimage.find_objects(mask.astype(np.uint8))):
+        return None
+    box = boxes[0]
+    image = sitk.GetImageFromArray(mask[box].astype(np.uint8))
+    image.CopyInformation(grid[tuple(slice(b.start, b.stop) for b in reversed(box))])
+    return image
 
 
 def touching(mask: np.ndarray, region: np.ndarray) -> np.ndarray:
