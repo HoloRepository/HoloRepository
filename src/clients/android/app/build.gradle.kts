@@ -48,9 +48,10 @@ abstract class CopyViewerAssets : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val viewerDir: DirectoryProperty
 
-    @get:InputFile
+    // Optional: the iOS app no longer has it (every server result has its own label table).
+    @get:InputFiles
     @get:PathSensitive(PathSensitivity.NAME_ONLY)
-    abstract val serverLabels: RegularFileProperty
+    abstract val serverLabels: ConfigurableFileCollection
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -77,7 +78,7 @@ androidComponents {
     onVariants { variant ->
         val copyViewer = tasks.register<CopyViewerAssets>("copy${variant.name.replaceFirstChar { it.uppercase() }}ViewerAssets") {
             viewerDir.set(iosResources.dir("Viewer"))
-            serverLabels.set(iosResources.file("Server/server_labels.json"))
+            serverLabels.from(iosResources.file("Server/server_labels.json").asFile.takeIf { it.exists() })
         }
         variant.sources.assets?.addGeneratedSourceDirectory(copyViewer, CopyViewerAssets::outputDir)
     }
