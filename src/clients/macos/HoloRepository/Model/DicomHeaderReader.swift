@@ -144,10 +144,11 @@ nonisolated private struct ByteReader {
         offset += 4
         let length: UInt32
         var isSequence = false
+        var vr = ""
 
         if explicit && tag.group != 0xFFFE {
             guard offset + 2 <= bytes.count else { return nil }
-            let vr = String(decoding: bytes[offset..<offset + 2], as: UTF8.self)
+            vr = String(decoding: bytes[offset..<offset + 2], as: UTF8.self)
             offset += 2
             if Self.longVRs.contains(vr) {
                 offset += 2 // reserved
@@ -167,8 +168,9 @@ nonisolated private struct ByteReader {
         }
 
         if length == Self.undefinedLength {
-            // Undefined length: a sequence (or encapsulated data) ended by a delimiter.
-            guard skipUndefinedLength(explicit: explicit) else { return nil }
+            // Undefined length: a sequence (or encapsulated data) ended by a delimiter. Inside a UN one (a private
+            // sequence the writer didn't know), the elements are always Implicit VR (DICOM PS3.5 6.2.2).
+            guard skipUndefinedLength(explicit: explicit && vr != "UN") else { return nil }
             return Element(value: nil)
         }
         let end = offset + Int(length)

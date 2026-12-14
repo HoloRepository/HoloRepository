@@ -9,4 +9,11 @@ struct SavedListsTests {
         #expect(SavedLists.folder.path.hasPrefix(URL.temporaryDirectory.path))
         #expect(!SavedLists.folder.path.contains("Application Support"))
     }
+
+    @Test func testsAreNoticedHoweverTheyAreRun() {
+        #expect(SavedLists.runningTests(["XCTestConfigurationFilePath": "/x"], testingLoaded: false))
+        #expect(SavedLists.runningTests(["XCTestBundlePath": "/x"], testingLoaded: false))
+        #expect(SavedLists.runningTests([:], testingLoaded: true))
+        #expect(!SavedLists.runningTests(["HOME": "/Users/someone"], testingLoaded: false))
+    }
 }

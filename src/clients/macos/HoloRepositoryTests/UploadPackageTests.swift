@@ -103,8 +103,36 @@ struct UploadPackageTests {
         #expect(reports.value.count == 4) // 0 %, 1 %, 50 %, 100 %
     }
 
+    @Test func anUploadThatEndsBeforeItIsWaitedForStillEnds() async throws {
+        let folder = try TestFolder()
+        let package = try UploadPackage.make(format: .nifti, files: [try folder.write(Data.pattern(1000), to: "scan.nii")],
+                                             model: "nv-segment-ct", addons: [])
+        let sender = UploadSender(package) { _ in }
+        // Stopped at once: URLSession can report the end before `send` waits for it.
+        let task = URLSession.shared.dataTask(with: PretendServer.address)
+        sender.urlSession(.shared, task: task, didCompleteWithError: URLError(.cancelled))
+        let ended = Shared(false)
+        // A server that would take a minute to answer: only the end already reported can end it sooner.
+        try await PretendServer.run({ _ in .json("{}", delay: 60) }) {
+            Task {
+                var request = URLRequest(url: PretendServer.address.appending(path: "new-job"))
+                request.httpMethod = "POST"
+                _ = try? await sender.send(request)
+                ended.value = true
+            }
+            #expect(await waitUntil(5) { ended.value })
+        }
+    }
+
     @Test func aScanWithNoFilesIsntSent() {
         #expect(throws: ServerError.self) { try UploadPackage.make(format: .dicom, files: [], model: "m", addons: []) }
+    }
+
+    @Test func aScanWithTooManyFilesForAZipIsntSent() {
+        // 65,535 is already too many: in a ZIP's last record, it means "see the larger record" to some readers.
+        let files = (0..<65_535).map { URL(fileURLWithPath: "/nowhere/\($0).dcm") } // counted before they are read
+        let error = #expect(throws: ServerError.self) { try UploadPackage.make(format: .dicom, files: files, model: "m", addons: []) }
+        #expect(error?.message == "The scan has too many files to send in one piece (65,535 or more).")
     }
 
     // MARK: - The ZIP
