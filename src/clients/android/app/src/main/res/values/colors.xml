@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window behind the app while it starts: Theme.swift's background token (ui/theme/Color.kt). -->
+    <color name="window_background">#FFF7F9FC</color>
+</resources>

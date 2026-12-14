@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using HoloRepository.App.Services;
 using HoloRepository.Core.Imaging;
@@ -13,6 +14,7 @@ public sealed class ServerScanRow(ApiRecord record)
 {
     public ApiRecord Record => record;
     public string Title => RemoteSegmentationService.ScanTitle(record);
+    public string MoreName => $"More options for {Title}";
 
     public string Detail
     {
@@ -147,6 +149,105 @@ public sealed partial class ServerPage : Page
             Progress.Visibility = Visibility.Collapsed;
         }
         if (opened) WindowHelper.Main?.Navigate("viewer");
+    }
+
+    // ---- Rename and delete -------------------------------------------------------------------
+
+    /// <summary>Gives a scan a name on the server, which everyone who uses the server sees.</summary>
+    private async void RenameScan_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not ServerScanRow row) return;
+        var box = new TextBox
+        {
+            Text = row.Record.Name ?? string.Empty,
+            PlaceholderText = row.Title,
+            MaxLength = HoloRepositoryApiClient.MaxRecordName,
+            Header = "Name",
+        };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Rename scan",
+            Content = new StackPanel
+            {
+                Spacing = 12,
+                MinWidth = 400,
+                Children =
+                {
+                    new TextBlock { Text = "Everyone who uses this server will see the new name.", TextWrapping = TextWrapping.Wrap },
+                    box,
+                },
+            },
+            PrimaryButtonText = "Rename",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        void Check() => dialog.IsPrimaryButtonEnabled = box.Text.Trim() is { Length: > 0 } name && name != row.Record.Name;
+        box.TextChanged += (_, _) => Check();
+        box.Loaded += (_, _) => box.SelectAll();
+        Check();
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        string name = box.Text.Trim();
+        await ChangeScanAsync(row, "Could not rename the scan", server => server.RenameScanAsync(row.Record, name),
+            $"Renamed to {name}.");
+    }
+
+    /// <summary>Deletes a scan and the organs found on it from the server, after asking.</summary>
+    private async void DeleteScan_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is not ServerScanRow row) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = $"Delete {row.Title}?",
+            Content = new TextBlock
+            {
+                Text = "This deletes the scan and the organs found on it from the HoloRepository server, for everyone who uses it. " +
+                       "It can't be undone. If it's open in this app, it stays open until you close the app.",
+                TextWrapping = TextWrapping.Wrap,
+                MaxWidth = 440,
+            },
+            PrimaryButtonText = "Delete",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        await ChangeScanAsync(row, "Could not delete the scan", server => server.DeleteScanAsync(row.Record), $"{row.Title} was deleted.");
+    }
+
+    /// <summary>Renames or deletes a scan on the server, says how it went, and lists the server's scans again.</summary>
+    private async Task ChangeScanAsync(ServerScanRow row, string failedTitle, Func<RemoteSegmentationService, Task> change, string done)
+    {
+        var (server, lease) = _services.BeginServerWork();
+        using (lease)
+        {
+            if (server is null)
+            {
+                ShowStatus(InfoBarSeverity.Error, failedTitle, "Connect to the HoloRepository server first.");
+                return;
+            }
+            try
+            {
+                await change(server);
+                ShowStatus(InfoBarSeverity.Success, "Done", done);
+            }
+            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.NotFound && !ex.Unsupported)
+            {
+                ShowStatus(InfoBarSeverity.Warning, failedTitle, $"{row.Title} is no longer on the server. Someone may have deleted it.");
+            }
+            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.Conflict)
+            {
+                ShowStatus(InfoBarSeverity.Warning, failedTitle,
+                    "The server is still working on this scan, or one of its files is in use. Try again in a moment.");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or HoloRepositoryApiException or TaskCanceledException or ArgumentException)
+            {
+                ShowStatus(InfoBarSeverity.Error, failedTitle, RemoteSegmentationService.DescribeFailure(ex));
+            }
+        }
+        await RefreshScansAsync();
     }
 
     private void ShowStatus(InfoBarSeverity severity, string title, string message)

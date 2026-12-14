@@ -18,8 +18,10 @@ public static class ServerLabels
     public static string? NameOf(int id) => Names.TryGetValue(id, out var name) ? name : null;
 
     /// <summary>The name as shown to clinicians, e.g. "Right kidney"; "Structure 140" for an unknown id.</summary>
-    public static string DisplayName(int id) =>
-        NameOf(id) is { Length: > 0 } name ? char.ToUpperInvariant(name[0]) + name[1..] : $"Structure {id}";
+    public static string DisplayName(int id) => NameOf(id) is { Length: > 0 } name ? Display(name) : $"Structure {id}";
+
+    /// <summary>A server label name as shown to clinicians: "right kidney" → "Right kidney".</summary>
+    public static string Display(string name) => name.Length == 0 ? name : char.ToUpperInvariant(name[0]) + name[1..];
 
     private static IReadOnlyDictionary<int, string> Load()
     {
