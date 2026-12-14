@@ -117,15 +117,21 @@ const nv = {
   removeMesh(m) { this.meshes.splice(this.meshes.indexOf(m), 1); },
   removeVolume(v) { this.volumes.splice(this.volumes.indexOf(v), 1); },
   updateGLVolume() {},
+  addMesh(m) { this.meshes.push(m); },
+  setMeshShader() {},
 };
-let current = null, parts = [], names = {}, mode = "3d", editing = null, lastRecords = [];
+let NVMesh = { async loadFromUrl({ url }) { await later(10); return { url, pts: [] }; } };  // a mesh, downloaded
+const SOFT_SHADER = 0, partCentre = () => [0, 0, 0];
+let current = null, parts = [], names = {}, mode = "3d", preferredMode = "3d", editing = null, lastRecords = [];
+const element = () => ({ hidePopover() {}, showPopover() {}, disabled: false });
+const $ = element, document = { querySelector: element };
 const hiddenLabels = new Set(), organAlpha = new Map(), statuses = [];
 const fetch = async () => ({ ok: true, json: async () => ({}) });
 const hasFile = () => true, clearMeshHover = () => {}, renderRecords = () => {}, renderOrgans = () => {};
 const applyMode = () => {}, loadRecords = async () => [];
-const failure = async () => "failed";
-const setStatus = (text, kind = "") => { statuses.push(text); statusKinds.push(kind); };
 const statusKinds = [];
+const setStatus = (text, kind = "") => { statuses.push(text); statusKinds.push(kind); };
+const failure = async () => "failed";
 let loading = Promise.resolve();
 """
 
@@ -135,7 +141,6 @@ def test_deleting_the_last_result_while_it_loads_leaves_nothing_on_screen():
         VIEWER_STUBS
         + viewer_functions("show", "load", "remove")
         + """
-const loadMesh = async () => false;  // a result without a mesh
 const scan = { id: "a" };
 show(scan);  // its volumes are still downloading
 await later(5);
@@ -153,7 +158,6 @@ def test_a_result_chosen_after_deleting_the_last_one_stays_on_screen():
         VIEWER_STUBS
         + viewer_functions("show", "load", "remove")
         + """
-const loadMesh = async () => false;  // a result without a mesh
 const scan = { id: "a" };
 show(scan);
 await later(5);
@@ -174,8 +178,7 @@ def test_a_mesh_that_fails_to_load_leaves_the_slices_and_says_so():
         VIEWER_STUBS
         + viewer_functions("show", "load", "loadMesh")
         + """
-let meshKind = null;
-const NVMesh = { async loadFromUrl() { throw new Error("bad mz3"); } };
+NVMesh = { async loadFromUrl() { throw new Error("bad mz3"); } };
 await show({ id: "a" });
 result = { volumes: nv.volumes.map((v) => v.url), mode, status: statuses.at(-1), kind: statusKinds.at(-1) };
 """
@@ -186,3 +189,19 @@ result = { volumes: nv.volumes.map((v) => v.url), mode, status: statuses.at(-1),
         "status": "The 3D model couldn't be loaded (bad mz3): showing slices.",
         "kind": "error",
     }
+
+
+def test_the_mesh_shows_before_the_slices_download():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh")
+        + """
+const order = [];
+NVMesh = { async loadFromUrl({ url }) { order.push(url); return { url, pts: [] }; } };
+const loadVolumes = nv.loadVolumes.bind(nv);
+nv.loadVolumes = async (volumes) => { order.push(nv.meshes.length ? "volumes, mesh up" : "volumes, no mesh"); await loadVolumes(volumes); };
+await show({ id: "a" });
+result = { order, mode, status: statuses.at(-1) };
+"""
+    )
+    assert run_in_node(script) == {"order": ["/files/a-mesh-textured", "volumes, mesh up"], "mode": "3d", "status": ""}

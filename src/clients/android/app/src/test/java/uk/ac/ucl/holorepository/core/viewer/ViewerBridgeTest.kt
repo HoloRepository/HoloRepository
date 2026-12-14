@@ -1,0 +1,127 @@
+package uk.ac.ucl.holorepository.core.viewer
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import uk.ac.ucl.holorepository.core.model.Structure
+import uk.ac.ucl.holorepository.core.model.StructureGroup
+
+class ViewerMessageTest {
+    @Test fun parsesEveryPageMessage() {
+        assertEquals(ViewerMessage.Ready, ViewerMessage.parse("""{"type":"ready"}"""))
+        assertEquals(ViewerMessage.Tap("liver"), ViewerMessage.parse("""{"type":"tap","id":"liver"}"""))
+        assertEquals(ViewerMessage.Tap(null), ViewerMessage.parse("""{"type":"tap","id":null}"""))
+        assertEquals(ViewerMessage.Loaded("rec"), ViewerMessage.parse("""{"type":"loaded","id":"rec"}"""))
+        assertEquals(ViewerMessage.Error("no WebGL"), ViewerMessage.parse("""{"type":"error","message":"no WebGL"}"""))
+        assertEquals(ViewerMessage.SlicesLoaded("rec"), ViewerMessage.parse("""{"type":"slicesLoaded","id":"rec"}"""))
+        assertEquals(ViewerMessage.SlicesError("x"), ViewerMessage.parse("""{"type":"slicesError","message":"x"}"""))
+        assertEquals(ViewerMessage.PinTapped("p1"), ViewerMessage.parse("""{"type":"pinTapped","id":"p1"}"""))
+    }
+
+    @Test fun parsesSliceWithAndWithoutStructure() {
+        assertEquals(
+            ViewerMessage.Slice(0.25, listOf(1.5, -2.0, 30.0), "spleen"),
+            ViewerMessage.parse("""{"type":"slice","value":0.25,"mm":[1.5,-2,30],"structure":"spleen"}"""),
+        )
+        assertEquals(
+            ViewerMessage.Slice(1.0, listOf(0.0, 0.0, 0.0), null),
+            ViewerMessage.parse("""{"type":"slice","value":1,"mm":[0,0,0],"structure":null}"""),
+        )
+    }
+
+    @Test fun parsesMeasurement() {
+        val text = """{"type":"measured","measurement":{"startMM":[1,2,3],"endMM":[4,6,3],"distance":5,
+            "sliceType":0,"slicePosition":0.5,"sliceIndex":42}}"""
+        assertEquals(
+            ViewerMessage.Measured(ViewerMeasurement(listOf(1.0, 2.0, 3.0), listOf(4.0, 6.0, 3.0), 5.0, 0, 0.5, 42)),
+            ViewerMessage.parse(text),
+        )
+    }
+
+    @Test fun ignoresUnknownAndMalformedMessages() {
+        assertNull(ViewerMessage.parse("""{"type":"somethingNew","x":1}"""))
+        assertNull(ViewerMessage.parse("""{"id":"no type"}"""))
+        assertNull(ViewerMessage.parse("not json"))
+        assertNull(ViewerMessage.parse("""{"type":"measured"}"""))
+        // Extra fields from a newer page are fine.
+        assertEquals(ViewerMessage.Ready, ViewerMessage.parse("""{"type":"ready","version":2}"""))
+    }
+}
+
+class ViewerBridgeTest {
+    private val sent = mutableListOf<String>()
+    private val logs = mutableListOf<String>()
+    private val bridge = ViewerBridge(log = { logs += it }).apply { attach { sent += it } }
+
+    @Test fun queuesCallsUntilReadyThenSendsInOrder() {
+        bridge.setView(ViewerView.Axial)
+        bridge.resetView()
+        assertTrue(sent.isEmpty())
+        bridge.receive("""{"type":"ready"}""")
+        assertEquals(listOf("""HoloViewer.setView("axial")""", "HoloViewer.resetView()"), sent)
+        bridge.setTool(ViewerTool.Measure)
+        assertEquals("""HoloViewer.setTool("measure")""", sent.last())
+    }
+
+    @Test fun aNewPageWaitsForItsOwnReady() {
+        bridge.receive("""{"type":"ready"}""")
+        bridge.attach { sent += it }
+        assertFalse(bridge.state.value.isReady)
+        bridge.highlight(null)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun encodesCaseLikeIos() {
+        bridge.receive("""{"type":"ready"}""")
+        val liver = Structure("liver", "Liver", group = StructureGroup.Organs, colorHex = "#C8A28C", volumeML = 1500.0)
+        bridge.loadCase("rec", listOf(liver), listOf("liver"), meshNames = mapOf("liver" to "rec-organ-5.mz3"))
+        assertEquals(
+            """HoloViewer.loadCase({"id":"rec","region":"","structures":[{"id":"liver","name":"Liver","group":"organs",""" +
+                """"colorHex":"#C8A28C","volumeML":1500.0,"mesh":"server/rec-organ-5.mz3"}],"visible":["liver"]})""",
+            sent.last(),
+        )
+        bridge.loadServerMesh("rec", "srv-file.mz3")
+        assertEquals(
+            """HoloViewer.loadCase({"id":"rec","region":"","structures":[],"visible":[],"mesh":"server/srv-file.mz3"})""",
+            sent.last(),
+        )
+    }
+
+    @Test fun encodesSlicesPinsAndClamps() {
+        bridge.receive("""{"type":"ready"}""")
+        bridge.loadSlices("ct.nii", null, mapOf("liver" to 5))
+        assertEquals("""HoloViewer.loadSlices({"ct":"server/ct.nii","labelValues":{"liver":5}})""", sent.last())
+        bridge.setPins(listOf(ViewerPin("p", 1, listOf(1.0, 2.0, 3.0))))
+        assertEquals("""HoloViewer.setPins([{"id":"p","number":1,"mm":[1.0,2.0,3.0]}])""", sent.last())
+        bridge.setOpacity(StructureGroup.Bones, 2.0)
+        assertEquals("""HoloViewer.setOpacity("bones", 1.0)""", sent.last())
+        bridge.highlight("a\"b")
+        assertEquals("""HoloViewer.highlight("a\"b")""", sent.last())
+    }
+
+    @Test fun updatesStateFromMessages() {
+        bridge.receive("""{"type":"slice","value":0.3,"mm":[1,2,3],"structure":"liver"}""")
+        assertEquals(0.3, bridge.state.value.slicePosition, 0.0)
+        assertEquals(listOf(1.0, 2.0, 3.0), bridge.state.value.crosshairMm)
+        assertEquals("liver", bridge.state.value.crosshairStructureId)
+        bridge.receive("""{"type":"slicesError"}""")
+        assertEquals("The CT couldn't be shown.", bridge.state.value.slicesError)
+        bridge.receive("""{"type":"error","message":"no mesh"}""")
+        assertEquals("no mesh", bridge.state.value.loadError)
+    }
+
+    @Test fun callbacksAndUnknownTypes() {
+        var pin: String? = null
+        var measured: ViewerMeasurement? = null
+        bridge.onPinTapped = { pin = it }
+        bridge.onMeasured = { measured = it }
+        bridge.receive("""{"type":"pinTapped","id":"p1"}""")
+        bridge.receive("""{"type":"measured","measurement":{"startMM":[0,0,0],"endMM":[3,4,0],"distance":5,"sliceType":1,"slicePosition":0.5,"sliceIndex":7}}""")
+        assertEquals("p1", pin)
+        assertEquals(5.0, measured?.distance ?: 0.0, 0.0)
+        bridge.receive("""{"type":"zoomed"}""")
+        assertTrue(logs.single().startsWith("Ignored page message"))
+    }
+}
