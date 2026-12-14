@@ -9,9 +9,9 @@ import SwiftUI
 
 /// The doctor's viewer for one server record: one large view with a switcher (Axial / Coronal / Sagittal / 3D).
 ///
-/// 3D: downloads the coloured mesh and label map, splits the mesh into organs (`ServerMeshSplitter`, as the Windows
-/// client does) and shows them with the Structures sheet, search-to-highlight and tap-to-name. If the organs can't
-/// be separated, it shows the mesh as one whole model instead.
+/// 3D: downloads the textured mesh, cuts it into organs with the record's `mesh_parts` (`ServerOrgans`) and shows
+/// them with the Structures sheet, search-to-highlight and tap-to-name. If the record has no mesh parts (older
+/// jobs), it shows the mesh as one whole model instead.
 /// 2D: the first time a slice view is chosen, downloads the CT (it can be hundreds of MB, so not before) with its
 /// progress, then shows it with the label map coloured over it and a slider to move through the slices.
 /// Measure: on a slice, drag a line to measure a distance in mm (drawn by NiiVue on that slice).

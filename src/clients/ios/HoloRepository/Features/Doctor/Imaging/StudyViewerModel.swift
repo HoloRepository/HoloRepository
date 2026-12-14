@@ -16,7 +16,7 @@ final class StudyViewerModel {
     /// Body region for the viewer, e.g. "abdomen".
     let region: String
     let bridge: ViewerBridge
-    /// Structure id → mesh name in `ServerFileCache`, for server scans split into organs. Empty for mock studies.
+    /// Structure id → mesh name in `ServerFileCache`, for server scans cut into organs.
     let meshNames: [String: String]
     /// Each structure's value in the server's label map, for colouring it on the 2D views.
     let labelValues: [String: Int]
