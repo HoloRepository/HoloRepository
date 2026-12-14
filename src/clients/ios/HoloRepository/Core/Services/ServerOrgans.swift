@@ -10,7 +10,7 @@ import Foundation
 /// A server scan split into organs: the structures for the viewer and each one's mesh in `ServerFileCache`.
 nonisolated struct ServerOrgans: Codable, Sendable {
     /// Bumped when the split or the structure details change, so older cached results are rebuilt.
-    static let version = 2
+    static let version = 3
 
     let version: Int
     let studyModel: StudyModel
@@ -18,6 +18,29 @@ nonisolated struct ServerOrgans: Codable, Sendable {
     let meshNames: [String: String]
     /// Structure id → its value in the label map, to colour it on the 2D views.
     let labelValues: [String: Int]
+    /// Structures whose mesh keeps the textured style's tissue data, for the viewer's tissue shader.
+    /// Empty when the coloured mesh was split. Lesions are never in it: they stay flat `Theme.lesion`.
+    let texturedIDs: [String]
+}
+
+/// The server's tissues (`Tissue` in `src/server/src/holo/processing/texturing.py`), in its order: the textured
+/// mesh stores a vertex's tissue as this index in its green channel.
+nonisolated enum ServerTissue {
+    static let names = ["liver", "spleen", "kidney", "pancreas", "adrenal", "thyroid", "prostate", "gallbladder",
+                        "heart", "muscle", "bone", "lung", "gut", "bladder", "artery", "vein", "nerve", "brain", "other"]
+
+    /// The average colour of each tissue's texture (`Resources/Viewer/textures/<tissue>.jpg`), as the macOS app
+    /// uses for the slices, so an organ looks the same on the slices and in 3D.
+    static let averageHex = ["#823226", "#672334", "#833427", "#B28F6A", "#CC9039", "#8A392D", "#B88473", "#405E3B",
+                             "#792125", "#752223", "#DFD4B6", "#D48B8D", "#C68E80", "#D5ABA2", "#B4413C", "#4E437A",
+                             "#DFD1AC", "#D5B2A8", "#BD9486"]
+
+    /// The tissue a textured mesh's vertex belongs to, or nil if it holds no tissue data.
+    static func index(of mesh: SurfaceMesh) -> Int? {
+        guard let c = mesh.colours, c.count >= 4 else { return nil }
+        let index = Int(c[1])
+        return index < names.count ? index : nil
+    }
 }
 
 /// Names and groups for the server's label values. The names come from the record's own label table
@@ -64,12 +87,15 @@ nonisolated enum ServerLabelCatalogue {
 extension ServerFileCache {
     nonisolated private static let lesionHex = "#FF2D95" // Theme.lesion; the viewer needs it as text
 
-    /// Splits a record's coloured mesh into organs with its label map, once, and keeps the result in the cache.
+    /// Splits a record's mesh (in `style`) into organs with its label map, once, and keeps the result in the cache.
     /// Returns nil when the record has no label map, or nothing could be matched: show the whole mesh instead.
-    static func organs(for record: APIRecord, meshName: String, using client: HoloServerClient) async throws -> ServerOrgans? {
+    static func organs(for record: APIRecord, meshName: String, style: APIMeshStyle,
+                       using client: HoloServerClient) async throws -> ServerOrgans? {
+        let textured = style == .textured
         guard let labelsFile = record.labelMap,
               let labelsName = fileName(forFileID: labelsFile.id, extension: "nii", server: client.cacheKey),
-              let manifestName = fileName(forFileID: "\(record.id)-organs", extension: "json", server: client.cacheKey) else { return nil }
+              let manifestName = fileName(forFileID: "\(record.id)-organs\(textured ? "-textured" : "")",
+                                          extension: "json", server: client.cacheKey) else { return nil }
 
         if let url = url(forName: manifestName), let data = try? Data(contentsOf: url),
            let cached = try? JSONDecoder().decode(ServerOrgans.self, from: data),
@@ -85,7 +111,8 @@ extension ServerFileCache {
         let recordID = record.id
         let server = client.cacheKey
         let organs = try await Task.detached(priority: .userInitiated) {
-            try split(recordID: recordID, server: server, meshURL: meshURL, labelsURL: labelsURL, names: names)
+            try split(recordID: recordID, server: server, meshURL: meshURL, labelsURL: labelsURL, names: names,
+                      textured: textured)
         }.value
         guard let organs else { return nil }
         // If the record's own table couldn't be read this time, don't keep the bundled names: try again next time.
@@ -114,7 +141,7 @@ extension ServerFileCache {
 
     /// Runs off the main actor (from `Task.detached`).
     nonisolated private static func split(recordID: String, server: String, meshURL: URL, labelsURL: URL,
-                              names: [Int: ServerLabelCatalogue.Entry]) throws -> ServerOrgans? {
+                              names: [Int: ServerLabelCatalogue.Entry], textured: Bool) throws -> ServerOrgans? {
         let mesh = try MZ3.read(Data(contentsOf: meshURL))
         let labels = try LabelMap(contentsOf: labelsURL)
         let counts = labels.labelCounts()
@@ -125,19 +152,24 @@ extension ServerFileCache {
         var structures: [Structure] = []
         var meshNames: [String: String] = [:]
         var labelValues: [String: Int] = [:]
+        var texturedIDs: [String] = []
         for label in pieces.keys.sorted() {
             guard let piece = pieces[label], let entry = names[label], meshNames[entry.name] == nil,
-                  let file = fileName(forFileID: "\(recordID)-organ-\(label)", extension: "mz3", server: server) else { continue }
+                  let file = fileName(forFileID: "\(recordID)-organ-\(label)\(textured ? "-textured" : "")",
+                                      extension: "mz3", server: server) else { continue }
             let name = entry.name
-            try MZ3.write(piece).write(to: directory.appending(path: file), options: .atomic)
             let group = ServerLabelCatalogue.group(for: name)
+            let tissue = textured && group != .lesions ? ServerTissue.index(of: piece) : nil
+            try MZ3.write(piece, colours: tissue != nil).write(to: directory.appending(path: file), options: .atomic)
+            if tissue != nil { texturedIDs.append(name) }
             structures.append(Structure(
                 id: name,
                 name: ServerLabelCatalogue.displayName(for: name),
                 patientFriendlyName: nil,
                 patientDescription: nil,
                 group: group,
-                colorHex: group == .lesions ? lesionHex : hex(of: piece),
+                colorHex: group == .lesions ? lesionHex
+                    : tissue.map { ServerTissue.averageHex[$0] } ?? (textured ? "#C8A28C" : hex(of: piece)),
                 // The server's volume when its table gives one, else counted from the label map.
                 volumeML: entry.ml ?? Double(counts[label]) * labels.voxelVolume / 1000
             ))
@@ -151,7 +183,7 @@ extension ServerFileCache {
         let model = StudyModel(studyId: recordID, caseName: "Server scan", structures: structures,
                                relevantStructureIDs: relevant.isEmpty ? structures.map(\.id) : relevant)
         return ServerOrgans(version: ServerOrgans.version, studyModel: model, meshNames: meshNames,
-                            labelValues: labelValues)
+                            labelValues: labelValues, texturedIDs: texturedIDs)
     }
 
     /// The server's colour for an organ (its first vertex: the coloured style is one flat colour per tissue).
