@@ -254,18 +254,19 @@ def read_series(files: list[str]) -> tuple[sitk.Image, list[str]]:
         if modality != "CT":
             raise UploadError(f"The DICOM series is '{modality}', not CT")
         width, height = first.GetSize()[:2]
-        frames = first.GetMetaData(FRAMES).strip() if first.HasMetaDataKey(FRAMES) else "1"
-        if frames.isdigit() and int(frames) > 1:  # Enhanced CT: every slice in one file
-            check_voxels(width * height * int(frames) * len(files))  # before reading it
+        if frame_count(first) > 1:  # Enhanced CT: every slice in one file
+            # before reading them: each file's own frame count (a series' files needn't hold as many each)
+            check_voxels(width * height * sum(frame_count(header(name)) for name in files))
             stack = multi_frame_stack(files)
             found = layout(stack.positions, stack.row, stack.column, stack.spacing)
+            check_voxels(math.prod(found.shape(height, width)))  # filled in and grown, before it is made
             return regular_image(stack, found), notes(found)
         if len(files) < 2:
             raise UploadError("The DICOM series has only one slice; a 3D CT scan is needed")
         check_voxels(width * height * len(files))  # before reading it
         positions, row, column, spacing = slice_geometry(files)
         found = layout(positions, row, column, spacing)
-        check_voxels(width * height * (round(found.depths[-1] / found.spacing) + 1))  # with slices filled in
+        check_voxels(math.prod(found.shape(height, width)))  # filled in and grown, before it is made
         reader = sitk.ImageSeriesReader()
         if found.regular:
             reader.SetFileNames([files[i] for i in found.order])
@@ -278,6 +279,12 @@ def read_series(files: list[str]) -> tuple[sitk.Image, list[str]]:
         raise UploadError(str(error)) from error
     except RuntimeError as error:  # SimpleITK's error for unreadable files
         raise UploadError("The DICOM files can't be read") from error
+
+
+def frame_count(image_header: sitk.ImageFileReader) -> int:
+    """Frames in one DICOM file, from its header: 1 unless it says more."""
+    frames = image_header.GetMetaData(FRAMES).strip() if image_header.HasMetaDataKey(FRAMES) else "1"
+    return int(frames) if frames.isdigit() and int(frames) > 0 else 1
 
 
 def find_series(folder: Path) -> dict[str, list[str]]:

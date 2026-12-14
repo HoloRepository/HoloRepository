@@ -1,7 +1,8 @@
 """DICOM slices onto a regular grid: a gantry tilt straightened, missing slices filled, multi-frame files read.
 
 A series is a stack of 2D slices, each with its own position. An image needs them evenly spaced and stacked straight
-along the slice normal. When a tilt shears the stack, each slice is shifted back in its own plane (as dcm2niix does);
+along the slice normal. When a tilt (or any sideways offset) shears the stack, each slice is shifted back in its own
+plane (as dcm2niix does), onto a grid grown to hold every slice's pixels (dcm2niix crops them: decided 2026-12-14);
 when slices are missing or unevenly spaced, the image is resampled at the series' usual spacing with linear
 interpolation, up to MAX_MISSING slices in a row (a bigger hole would be drawn anatomy). Decided 2026-12-12.
 """
@@ -45,13 +46,30 @@ class Layout:
     depths: np.ndarray  # along the normal, in `order`, from the first slice
     sideways: np.ndarray  # (count, 2): each slice's offset from the first in (columns, rows), in `order`
     spacing: float
-    tilt: float  # degrees
+    straight: bool  # every slice within TOLERANCE of the first's line along the normal
+    tilt: float  # degrees: the offsets' best-fit slope along the normal (0 when straight)
+    offset: float  # the largest offset from that line, mm
     missing: int  # slices filled in
     widest: float  # largest step, mm
 
     @property
     def regular(self) -> bool:
-        return self.tilt == 0.0 and self.missing == 0
+        return self.straight and self.missing == 0
+
+    def bounds(self) -> tuple[np.ndarray, np.ndarray]:
+        """The shifted slices' extent beyond the first slice's, in whole pixels (columns, rows): (below 0, past the
+        end), each 0 or more; zeros when straight (offsets that small stay within the grid)."""
+        if self.straight:
+            return np.zeros(2, int), np.zeros(2, int)
+        low = np.floor(np.minimum(self.sideways.min(axis=0), 0) + TOLERANCE).astype(int)
+        high = np.ceil(np.maximum(self.sideways.max(axis=0), 0) - TOLERANCE).astype(int)
+        return -np.minimum(low, 0), np.maximum(high, 0)
+
+    def shape(self, rows: int, columns: int) -> tuple[int, int, int]:
+        """The regular grid's [Z, Y, X] size for slices of this size: filled in, and grown to hold every shifted one."""
+        below, past = self.bounds()
+        count = round(float(self.depths[-1]) / self.spacing) + 1
+        return count, rows + int(below[1] + past[1]), columns + int(below[0] + past[0])
 
 
 def normal(row: np.ndarray, column: np.ndarray) -> np.ndarray:
@@ -79,17 +97,22 @@ def layout(positions: np.ndarray, row: np.ndarray, column: np.ndarray, spacing: 
     missing = int(sum(max(1, round(s / step) - 1) for s in steps[uneven]))
     offsets = (ordered - ordered[0]) - np.outer(depths, axis)
     sideways = np.stack([offsets @ row / spacing[0], offsets @ column / spacing[1]], axis=1)
-    drift = float(np.linalg.norm(offsets[-1])) / max(float(depths[-1]), 1e-9)
-    straight = np.all(np.linalg.norm(offsets, axis=1) <= TOLERANCE * step)
-    tilt = 0.0 if straight else math.degrees(math.atan(drift))
-    return Layout(order, depths, sideways, step, tilt, missing, float(steps.max()))
+    distances = np.linalg.norm(offsets, axis=1)
+    # Judged slice by slice: offsets that come back (0, 1, 0 mm) leave the ends in line but still need resampling
+    straight = bool(np.all(distances <= TOLERANCE * step))
+    centred = depths - depths.mean()  # the offsets' best-fit line (least squares): its drift per mm along the normal
+    slope = (centred @ (offsets - offsets.mean(axis=0))) / float(centred @ centred)
+    tilt = 0.0 if straight else math.degrees(math.atan(float(np.linalg.norm(slope))))
+    return Layout(order, depths, sideways, step, straight, tilt, float(distances.max()), missing, float(steps.max()))
 
 
 def notes(found: Layout) -> list[str]:
     """What was corrected, for the job's warnings."""
     said = []
-    if found.tilt:
+    if found.tilt >= 0.05:
         said.append(f"The scan's gantry tilt of {found.tilt:.1f} degrees was straightened by resampling.")
+    elif not found.straight:
+        said.append(f"Slices offset sideways by up to {found.offset:.1f} mm were lined up by resampling.")
     if found.missing:
         said.append(
             f"{found.missing} missing or unevenly spaced slice{'s' * (found.missing > 1)} filled in by interpolation "
@@ -99,20 +122,30 @@ def notes(found: Layout) -> list[str]:
 
 
 def regular_image(stack: Stack, found: Layout) -> sitk.Image:
-    """The stack on an even, untilted grid from its first slice: Int16 HU."""
+    """The stack on an even, untilted grid from its first slice, grown to hold every shifted slice: Int16 HU, AIR
+    where a slice has no data."""
     axis = normal(stack.row, stack.column)
     first = stack.pixels(int(found.order[0]))
-    count = round(found.depths[-1] / found.spacing) + 1
-    out = np.empty((count, *first.shape), np.int16)
+    count, height, width = found.shape(*first.shape)
+    before, _ = found.bounds()  # pixels (columns, rows) before the first slice's first pixel
+    out = np.empty((count, height, width), np.int16)
     cache: dict[int, np.ndarray] = {}
 
     def straight(k: int) -> np.ndarray:
-        """Slice k (in order), shifted back by its tilt offset; the last two kept."""
+        """Slice k (in order), shifted back by its offset onto the grown grid; the last two kept."""
         if k not in cache:
             image = stack.pixels(int(found.order[k])).astype(np.float32)
             columns, rows = found.sideways[k]
             if abs(columns) > TOLERANCE or abs(rows) > TOLERANCE:
-                image = ndimage.shift(image, (rows, columns), order=1, cval=AIR, mode="constant")
+                # grid pixel (r, c) is the slice's (r - before_r - rows, c - before_c - columns)
+                image = ndimage.affine_transform(
+                    image, np.ones(2), offset=(-before[1] - rows, -before[0] - columns), output_shape=(height, width),
+                    order=1, mode="constant", cval=AIR,
+                )  # fmt: skip
+            elif (height, width) != image.shape:
+                grown = np.full((height, width), AIR, np.float32)
+                grown[before[1] : before[1] + image.shape[0], before[0] : before[0] + image.shape[1]] = image
+                image = grown
             cache[k] = image
             for old in [key for key in cache if key < k - 1]:
                 del cache[old]
@@ -129,7 +162,9 @@ def regular_image(stack: Stack, found: Layout) -> sitk.Image:
         out[i] = np.clip(np.rint(value), -32768, 32767)
     image = sitk.GetImageFromArray(out)
     image.SetSpacing((*stack.spacing, found.spacing))
-    image.SetOrigin(tuple(float(v) for v in stack.positions[found.order[0]]))
+    origin = stack.positions[found.order[0]] - before[0] * stack.spacing[0] * stack.row
+    origin = origin - before[1] * stack.spacing[1] * stack.column
+    image.SetOrigin(tuple(float(v) for v in origin))
     image.SetDirection(tuple(float(v) for v in np.stack([stack.row, stack.column, axis], axis=1).ravel()))
     return image
 

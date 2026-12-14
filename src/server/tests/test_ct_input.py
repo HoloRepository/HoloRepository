@@ -154,10 +154,10 @@ def test_unusable_series_rejected(tmp_path, series, message):
 def test_gantry_tilt_straightened(tmp_path):
     write_series(tmp_path / "scan", n=6, tilt=0.035)  # about 2 degrees
     ct, _, said = read_scan(zip_upload(tmp_path / "scan"), UploadType.dicom)
-    assert ct.GetSize() == (5, 4, 6)
+    assert ct.GetSize() == (6, 4, 6)  # a column more: the last slice reaches 0.625 columns past the first
     assert np.allclose(ct.GetSpacing(), (0.7, 0.8, 2.5))
     assert np.allclose(ct.GetDirection(), np.eye(3).ravel())  # straight, not sheared
-    assert np.allclose(ct.GetOrigin(), (-10, -20, 0))
+    assert np.allclose(ct.GetOrigin(), (-10, -20, 0))  # shifted one way only: the first slice's corner
     # the middle: each slice moved 0.125 columns further than the last, so the edge takes in air from outside
     assert sitk.GetArrayFromImage(ct)[:, 2, 2].tolist() == [-500, -499, -498, -497, -496, -495]
     assert sitk.GetArrayFromImage(ct)[5, 2, 0] < -500

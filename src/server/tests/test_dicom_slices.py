@@ -6,8 +6,9 @@ from pydicom.dataset import Dataset, FileMetaDataset
 from pydicom.uid import ExplicitVRLittleEndian, generate_uid
 from test_ct_input import zip_upload
 
-from holo.ct_input import read_scan
-from holo.dicom_slices import SliceError, Stack, layout, multi_frame_stack, regular_image
+from holo import ct_input
+from holo.ct_input import ScanTooLarge, read_scan, read_series
+from holo.dicom_slices import SliceError, Stack, layout, multi_frame_stack, notes, regular_image
 from holo.models import UploadType
 
 ROW, COLUMN = np.array([1.0, 0, 0]), np.array([0, 1.0, 0])
@@ -33,6 +34,49 @@ def test_tilt_straightened_keeps_anatomy_where_it_is():
     for i in range(4):
         assert np.argmax(array[i, 1]) == 2 + i
         assert array[i, 1, 0] == (-1024 if i else 0)  # shifted in from outside: air
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_tilt_keeps_every_pixel_on_a_grown_grid(direction):
+    """Each slice 1 mm (one column) further along x, either way: the grid grows by the 3 columns the last slice
+    reaches past the first, before it (and its origin with it) when the shift is negative; both edge columns of every
+    slice are kept, at the world x they were scanned at."""
+    slices = [np.arange(8, dtype=np.float32)[np.newaxis].repeat(3, axis=0) * 10 for _ in range(4)]  # column c: 10c
+    positions = [(direction * i, 0, 2 * i) for i in range(4)]
+    found = layout(np.array(positions, float), ROW, COLUMN, (1.0, 1.0))
+    image = regular_image(stack(slices, positions), found)
+    array = sitk.GetArrayFromImage(image)
+    assert array.shape == (4, 3, 11)
+    origin_x = 0 if direction == 1 else -3
+    assert image.GetOrigin() == pytest.approx((origin_x, 0, 0))
+    for i in range(4):
+        first = direction * i - origin_x  # the grid column of this slice's column 0
+        assert array[i, 1, first] == 0 and array[i, 1, first + 7] == 70  # both edges kept
+        assert array[i, 1, first + 3] == 30
+        outside = [c for c in range(11) if not first <= c <= first + 7]
+        assert (array[i, 1, outside] == -1024).all()  # no data there: air
+
+
+def test_a_straight_stack_keeps_its_grid():
+    positions = [(0.001 * i, 0, 2 * i) for i in range(4)]  # within the tolerance: straight
+    found = layout(np.array(positions, float), ROW, COLUMN, (1.0, 1.0))
+    assert found.straight and found.regular and found.shape(3, 8) == (4, 3, 8)
+
+
+def test_offsets_that_come_back_are_still_lined_up():
+    """Evenly spaced, offsets of 0, 1 and 0 mm: the ends are in line (no tilt), but the middle slice is off by a
+    column, so the stack isn't regular and that slice is shifted back."""
+    slices = []
+    for _ in range(3):
+        image = np.zeros((3, 8), np.float32)
+        image[:, 2] = 100
+        slices.append(image)
+    positions = [(0, 0, 0), (1, 0, 2), (0, 0, 4)]
+    found = layout(np.array(positions, float), ROW, COLUMN, (1.0, 1.0))
+    assert not found.straight and not found.regular and found.tilt == pytest.approx(0)
+    assert notes(found) == ["Slices offset sideways by up to 1.0 mm were lined up by resampling."]
+    array = sitk.GetArrayFromImage(regular_image(stack(slices, positions), found))
+    assert [int(np.argmax(array[i, 1])) for i in range(3)] == [2, 3, 2]  # the middle at world x = 3
 
 
 def test_slices_sorted_by_position():
@@ -96,3 +140,26 @@ def test_multi_frame_file_without_frame_positions_rejected(tmp_path):
     with pytest.raises(SliceError, match="no position for each frame"):
         multi_frame_stack([str(tmp_path / "scan/ct.dcm")])
     assert pydicom.dcmread(tmp_path / "scan/ct.dcm").NumberOfFrames == 3
+
+
+def test_multi_frame_voxels_checked_on_the_filled_grid(tmp_path, monkeypatch):
+    """Four 4 x 5 frames at depths 0, 1, 3 and 4 mm: 80 voxels read, 100 once the missing slice is filled in."""
+    enhanced_ct(tmp_path / "ct.dcm", [0, 0, 0, 0], [0, 1, 3, 4])
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "80")
+    with pytest.raises(ScanTooLarge, match="The scan has 100 voxels"):
+        read_series([str(tmp_path / "ct.dcm")])
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "100")
+    assert read_series([str(tmp_path / "ct.dcm")])[0].GetSize() == (5, 4, 5)
+
+
+def test_multi_frame_voxels_counted_per_file_before_reading(tmp_path, monkeypatch):
+    """Two files of one series, 2 and 4 frames: 120 voxels, not twice the first file's 40."""
+    enhanced_ct(tmp_path / "a.dcm", [0, 0], [0, 2.5])
+    enhanced_ct(tmp_path / "b.dcm", [0, 0, 0, 0], [5, 7.5, 10, 12.5])
+    files = [str(tmp_path / "a.dcm"), str(tmp_path / "b.dcm")]
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "100")
+    read = []
+    monkeypatch.setattr(ct_input, "multi_frame_stack", lambda paths: read.append(paths))
+    with pytest.raises(ScanTooLarge, match="The scan has 120 voxels"):
+        read_series(files)
+    assert read == []  # refused from the headers, before any pixels were read
