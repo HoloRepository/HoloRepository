@@ -43,6 +43,77 @@ struct RecentScansTests {
         #expect(!reopened.isMissing(scan.id))
     }
 
+    @Test func aRenamedScanRemembersItsNameWasChosen() throws {
+        let list = RecentScans(storeURL: store)
+        let renamed = try list.add(try dicomScan(in: "Chest"))
+        let plain = try list.add(try dicomScan(in: "Head", series: "4.5.6"))
+        #expect(!renamed.nameChosen)
+        list.rename(renamed, to: "John's liver")
+        #expect(list.scan(withID: renamed.id)?.nameChosen == true)
+
+        let reopened = RecentScans(storeURL: store)
+        #expect(reopened.scan(withID: renamed.id)?.nameChosen == true)
+        #expect(reopened.scan(withID: plain.id)?.nameChosen == false)
+    }
+
+    @Test func renamingToTheSameNameDoesNotChooseIt() throws {
+        let list = RecentScans(storeURL: store)
+        let scan = try list.add(try dicomScan(in: "Chest"))
+        list.rename(scan, to: "  CT · Chest ")
+        #expect(list.scan(withID: scan.id)?.nameChosen == false)
+        #expect(RecentScans(storeURL: store).scan(withID: scan.id)?.nameChosen == false)
+    }
+
+    @Test func aNameCanBeChosenEvenIfItIsTheSame() throws {
+        let list = RecentScans(storeURL: store)
+        let scan = try list.add(try dicomScan(in: "Chest"))
+        list.rename(scan, to: "CT · Chest", choosing: true)
+        #expect(list.scan(withID: scan.id)?.name == "CT · Chest")
+        #expect(list.scan(withID: scan.id)?.nameChosen == true)
+        #expect(RecentScans(storeURL: store).scan(withID: scan.id)?.nameChosen == true)
+    }
+
+    @Test func listsFromBeforeNicknamesStillLoad() throws {
+        let list = RecentScans(storeURL: store)
+        let added = try list.add(try dicomScan(in: "Chest"))
+        // Take the new field out, as an older version wrote the list.
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        for index in entries.indices { entries[index].removeValue(forKey: "nameChosen") }
+        try JSONSerialization.data(withJSONObject: entries).write(to: store)
+        #expect(!String(decoding: try Data(contentsOf: store), as: UTF8.self).contains("nameChosen"))
+
+        let reopened = RecentScans(storeURL: store)
+        #expect(reopened.scan(withID: added.id)?.nameChosen == false)
+    }
+
+    @Test func aScanThisVersionCantReadIsSkippedAndKept() throws {
+        let list = RecentScans(storeURL: store)
+        let kept = try list.add(try dicomScan(in: "Chest"))
+        _ = try list.add(try dicomScan(in: "Head", series: "4.5.6"))
+        // A format from a newer version of the app.
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        entries[0]["format"] = "future"
+        try JSONSerialization.data(withJSONObject: entries).write(to: store)
+
+        let reopened = RecentScans(storeURL: store)
+        #expect(reopened.scans.map(\.id) == [kept.id])
+        reopened.rename(kept, to: "Renamed") // saves the list
+        let written = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        #expect(written.count == 2)
+        #expect(written.contains { $0["format"] as? String == "future" })
+        #expect(RecentScans(storeURL: store).scans.map(\.name) == ["Renamed"])
+    }
+
+    @Test func aListThatCanNotBeReadIsKeptAsideBeforeTheNextSave() throws {
+        let unreadable = Data(#"{"scans": "from a newer version"}"#.utf8)
+        try unreadable.write(to: store)
+        let list = RecentScans(storeURL: store)
+        #expect(list.scans.isEmpty)
+        _ = try list.add(try dicomScan(in: "Chest")) // saves the list
+        #expect(RecentScans(storeURL: store).scans.count == 1)
+        #expect(try Data(contentsOf: folder.url.appending(path: "recent-scans.unreadable.json")) == unreadable)
+    }
+
     @Test func aScanIsNeverListedTwice() throws {
         let list = RecentScans(storeURL: store)
         let scan = try dicomScan(in: "Chest")
@@ -111,6 +182,22 @@ struct RecentScansTests {
         #expect(readded.id == added.id)
         #expect(readded.name == added.name)
         #expect(!list.isMissing(added.id))
+    }
+
+    @Test func aScanFoundAgainWhileTheLaunchCheckRunsIsNotMarkedMissing() async throws {
+        let list = RecentScans(storeURL: store)
+        let found = try list.add(try dicomScan(in: "Chest"))
+        let lost = try list.add(try dicomScan(in: "Head", series: "4.5.6"))
+        // One file of each is deleted; the chest scan is also somewhere else.
+        try FileManager.default.removeItem(at: folder.url.appending(path: "Chest/1.dcm"))
+        try FileManager.default.removeItem(at: folder.url.appending(path: "Head/1.dcm"))
+        let copy = try dicomScan(in: "Copy")
+
+        // The app starts again, and checks every scan in the background. Meanwhile the user opens the copy.
+        let reopened = RecentScans(storeURL: store)
+        try reopened.relocate(found.id, to: copy.imageFiles, contentID: copy.contentID)
+        #expect(await waitUntil { reopened.isMissing(lost.id) }) // the check is done
+        #expect(!reopened.isMissing(found.id))
     }
 
     // MARK: - The Bin

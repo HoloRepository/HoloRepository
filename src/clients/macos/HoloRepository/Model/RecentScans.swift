@@ -21,7 +21,7 @@ final class RecentScans {
     /// Each scan's bookmarked locations, resolved but not opened for reading. macOS limits how many
     /// locations an app may hold open, so a scan's are only opened when it is shown or sent (`reresolve`).
     @ObservationIgnored private var locations: [Scan.ID: [URL]] = [:]
-    /// Bookmarked locations currently opened for reading, so they can be released on removal.
+    /// Bookmarked locations currently opened for reading, so they can be closed again (`release`, or on removal).
     @ObservationIgnored private var accessed: [Scan.ID: [URL]] = [:]
 
     init(storeURL: URL? = nil) {
@@ -59,6 +59,7 @@ final class RecentScans {
         for scan in candidates {
             guard let entry = entries[scan.id], !entry.locations.isEmpty else { continue }
             var found: [URL] = []
+            var opened: [URL] = []
             var resolved = true
             for location in entry.locations {
                 var isStale = false
@@ -69,9 +70,14 @@ final class RecentScans {
                     resolved = false
                     break
                 }
+                opened.append(url)
                 found += location.files.isEmpty ? [url] : location.files.map { url.appending(path: $0) }
             }
-            if !resolved || !found.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
+            // Checked with its locations open for reading: in the sandbox, files the app has no access to right now
+            // look missing, and the listed scan would be moved to the copy just opened.
+            var exists = false
+            if resolved { Self.accessing(opened) { exists = found.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } } }
+            if !exists {
                 if contentID != nil { return (scan, true) } // gone, and the same content: it's this scan
                 continue
             }
@@ -103,14 +109,15 @@ final class RecentScans {
 
     /// Points a saved scan at the files where they are now, with fresh bookmarks. The caller must
     /// have access to `files` (the user just picked them). It keeps its name and place in the list.
+    /// With `access` false, its files are left closed for reading (`reresolve` opens them when it is shown).
     @discardableResult
-    func relocate(_ id: Scan.ID, to files: [URL], contentID: String? = nil) throws -> Scan {
+    func relocate(_ id: Scan.ID, to files: [URL], contentID: String? = nil, access: Bool = true) throws -> Scan {
         guard let index = scans.firstIndex(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
         var moved = scans[index]
         moved.imageFiles = files
         if let contentID { moved.contentID = contentID }
         var entry = try Entry(scan: moved)
-        let resolved = resolve(&entry, access: true) // also releases access to the old location
+        let resolved = resolve(&entry, access: access) // also releases access to the old location
         if resolved.complete { moved.imageFiles = resolved.files }
         entries[id] = entry
         scans[index] = moved
@@ -147,7 +154,8 @@ final class RecentScans {
             return existing
         }
         if let lost = missingScan(like: scan) {
-            return try relocate(lost.id, to: scan.imageFiles, contentID: scan.contentID) // found again: update it, don't add a second one
+            // Found again: update it, don't add a second one.
+            return try relocate(lost.id, to: scan.imageFiles, contentID: scan.contentID, access: access)
         }
         var kept = scan
         kept.isRecent = true
@@ -196,11 +204,16 @@ final class RecentScans {
         try? persist()
     }
 
-    func rename(_ scan: Scan, to newName: String) {
+    /// Gives a scan a name of the user's (`nameChosen`). The same name again changes nothing, unless `choosing`
+    /// (the user gave its job that name): then the name the app made up becomes theirs.
+    func rename(_ scan: Scan, to newName: String, choosing: Bool = false) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let index = scans.firstIndex(where: { $0.id == scan.id }) else { return }
+        guard !trimmed.isEmpty, let index = scans.firstIndex(where: { $0.id == scan.id }),
+              trimmed != scans[index].name || (choosing && !scans[index].nameChosen) else { return }
         scans[index].name = trimmed
+        scans[index].nameChosen = true
         entries[scan.id]?.name = trimmed
+        entries[scan.id]?.nameChosen = true
         try? persist()
     }
 
@@ -217,6 +230,17 @@ final class RecentScans {
         if resolved.changed { try? persist() }
         if !resolved.complete { missing.insert(id) }
         return (scans[index], resolved.complete)
+    }
+
+    /// Closes a scan's locations for reading once it is no longer shown or sent, as macOS limits how many an app
+    /// may hold open. `reresolve` opens them again.
+    func release(_ id: Scan.ID) {
+        accessed.removeValue(forKey: id)?.forEach { $0.stopAccessingSecurityScopedResource() }
+    }
+
+    /// Whether a scan's locations are open for reading.
+    func isOpen(_ id: Scan.ID) -> Bool {
+        !(accessed[id] ?? []).isEmpty
     }
 
     /// Asks iCloud for any of these files that are kept only in iCloud right now (with "Optimise Mac Storage",
@@ -266,9 +290,17 @@ final class RecentScans {
                 }
                 return (gone, found)
             }.value
-            for id in gone { missing.insert(id) }
+            // Only for scans still at the files that were checked: the user may have found one somewhere else
+            // meanwhile (`relocate`), and what was found about its old files says nothing about the new ones.
+            let checked = Dictionary(toCheck.map { ($0.scan.id, Scan.fileSet($0.scan.imageFiles)) }, uniquingKeysWith: { first, _ in first })
+            for id in gone {
+                guard let index = scans.firstIndex(where: { $0.id == id }),
+                      Scan.fileSet(scans[index].imageFiles) == checked[id] else { continue }
+                missing.insert(id)
+            }
             for (id, content) in found {
-                guard let index = scans.firstIndex(where: { $0.id == id }) else { continue }
+                guard let index = scans.firstIndex(where: { $0.id == id }),
+                      Scan.fileSet(scans[index].imageFiles) == checked[id], scans[index].contentID == nil else { continue }
                 scans[index].contentID = content
                 entries[id]?.contentID = content
             }
@@ -284,13 +316,15 @@ final class RecentScans {
     }
 
     /// Resolves every bookmark of an entry, and with `access` opens them for reading until the scan is
-    /// removed or resolved again. Access from an earlier resolve is released first, so calling this again
-    /// never leaks access.
+    /// released, removed or resolved again. Access from an earlier resolve is released once the new one is open, so
+    /// calling this again never leaks access, and files being read meanwhile (by another window, or an upload) never
+    /// lose it.
     ///
     /// - Returns: the scan's files; `complete` is false if any location couldn't be resolved,
     ///   and `changed` is true if a stale bookmark was refreshed (the list should be saved).
     private func resolve(_ entry: inout Entry, access: Bool) -> (files: [URL], complete: Bool, changed: Bool) {
-        accessed.removeValue(forKey: entry.id)?.forEach { $0.stopAccessingSecurityScopedResource() }
+        let before = accessed.removeValue(forKey: entry.id) ?? []
+        defer { before.forEach { $0.stopAccessingSecurityScopedResource() } }
         var resolvedLocations: [URL] = []
         defer { locations[entry.id] = resolvedLocations }
         var files: [URL] = []
@@ -341,6 +375,8 @@ final class RecentScans {
         /// Missing in lists saved before scans had one; worked out again after launch.
         var contentID: String?
         var addedAt: Date
+        /// Missing in lists saved before nicknames were sent to the server: read as false.
+        var nameChosen: Bool?
         var locations: [Location]
 
         init(scan: Scan) throws {
@@ -351,6 +387,7 @@ final class RecentScans {
             summary = scan.summary
             contentID = scan.contentID
             addedAt = scan.addedAt
+            nameChosen = scan.nameChosen
             locations = try Entry.locations(for: scan.imageFiles)
         }
 
@@ -390,17 +427,21 @@ final class RecentScans {
     private func load() {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: storeURL),
-              let stored = try? decoder.decode([Entry].self, from: data) else { return }
+        // Read scan by scan: one this version can't read (a format from a newer version, say) is left out of
+        // the list but kept in the file, instead of the whole list being lost the next time it is saved.
+        guard let saved = SavedLists.load(Entry.self, from: storeURL, using: decoder) else { return }
+        unreadable = saved.unreadable
+        let stored = saved.entries
 
         var changed = false
         for var entry in stored {
             let resolved = resolve(&entry, access: false)
             changed = changed || resolved.changed
-            let scan = Scan(id: entry.id, name: entry.name, format: entry.format, modality: entry.modality,
+            var scan = Scan(id: entry.id, name: entry.name, format: entry.format, modality: entry.modality,
                             summary: entry.summary, imageFiles: resolved.files, contentID: entry.contentID,
                             isRecent: true, addedAt: entry.addedAt)
             entries[entry.id] = entry
+            scan.nameChosen = entry.nameChosen ?? false
             scans.append(scan)
             if !resolved.complete { missing.insert(scan.id) }
         }
@@ -413,6 +454,9 @@ final class RecentScans {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(ordered).write(to: storeURL, options: .atomic)
+        try SavedLists.encode(ordered, keeping: unreadable, using: encoder).write(to: storeURL, options: .atomic)
     }
+
+    /// Saved scans this version can't read, written back as they were.
+    @ObservationIgnored private var unreadable: SavedLists.Unreadable = []
 }
