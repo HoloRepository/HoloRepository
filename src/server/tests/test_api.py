@@ -277,6 +277,38 @@ def test_the_label_map_is_sent_gzipped_to_clients_that_accept_it(server, tmp_pat
     assert "content-encoding" not in ct.headers and "vary" not in ct.headers
 
 
+@pytest.mark.parametrize(
+    ("header", "taken"),
+    [
+        ("gzip", True),
+        ("gzip, deflate, br", True),
+        ("GZIP;Q=0.5", True),
+        ("x-gzip", True),
+        ("*", True),
+        ("identity", False),
+        ("", False),
+        ("gzip;q=0, identity", False),
+        ("gzip; q=0.000", False),
+        ("*;q=0", False),
+        ("gzip;q=0, *", False),  # listed: its own weight counts, not the wildcard's
+        ("*;q=0, gzip;q=1", True),
+        ("gzip;q=nonsense", False),
+    ],
+)
+def test_gzip_is_sent_only_when_the_header_takes_it(header, taken):
+    from holo.main import accepts_gzip
+
+    assert accepts_gzip(header) is taken
+
+
+def test_a_client_refusing_gzip_gets_the_plain_label_map(server, tmp_path):
+    job_id = server.post(nifti(tmp_path)).json()["id"]
+    wait(server, job_id, "done")
+    plain = server.client.get(f"/files/{job_id}-labels", headers={"Accept-Encoding": "gzip;q=0, identity"})
+    assert "content-encoding" not in plain.headers
+    assert plain.content == (folder_of(job_id, tmp_path) / "labels.nii").read_bytes()
+
+
 def test_record_name_is_trimmed_and_persists_across_restart(start_server, tmp_path, monkeypatch):
     from holo.main import app
 

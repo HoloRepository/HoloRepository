@@ -1000,12 +1000,20 @@ async function load(record) {
   if (stale()) return;
   names = foundNames;
   parts = Array.isArray(foundParts) ? foundParts : [];
-  const meshed = await loadMesh(record, stale);
+  // a mesh that fails to download or parse leaves the slices to show: they're loaded all the same
+  let meshed = false, meshFailed = null;
+  try {
+    meshed = await loadMesh(record, stale);
+  } catch (e) {
+    meshFailed = `The 3D model couldn't be loaded (${e.message ?? e}): showing slices.`;
+  }
   if (stale()) return;
   renderOrgans();
   if (meshed) {
     applyMode();
     setStatus("Loading slices…", "busy");
+  } else if (meshFailed) {
+    setStatus(`${meshFailed} Loading them…`, "error");
   }
   const volumes = [{ url: `/files/${record.id}-ct`, name: "ct.nii", colormap: "gray", cal_min: -160, cal_max: 240 }];
   if (has("labels")) volumes.push({ url: `/files/${record.id}-labels`, name: "labels.nii", colormap: "random" });
@@ -1019,7 +1027,8 @@ async function load(record) {
   }
   if (!meshed && mode === "3d") mode = "slices";
   applyMode();
-  setStatus(meshed ? "" : "No mesh for this result: showing slices.");
+  if (meshFailed) setStatus(meshFailed, "error");
+  else setStatus(meshed ? "" : "No mesh for this result: showing slices.");
 }
 
 // The result's mesh: the textured file, which draws both styles, or an older result's coloured one (results from before
@@ -1089,12 +1098,17 @@ async function remove(record) {
   const records = await loadRecords();
   if (record.id !== current) return;
   if (records.length) return show(records[0]);
-  // nothing left to show
+  // nothing left to show: a load in progress stops (it's stale now); clearing waits for it, since NiiVue adds its
+  // volumes when it finishes, and is skipped if another result was chosen meanwhile
   current = null;
-  for (const m of [...nv.meshes]) nv.removeMesh(m);
-  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
-  parts = [];
-  renderOrgans("No result open.");
+  loading = loading.catch(() => {}).then(() => {
+    if (current !== null) return;
+    for (const m of [...nv.meshes]) nv.removeMesh(m);
+    while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+    parts = [];
+    renderOrgans("No result open.");
+  });
+  return loading;
 }
 
 function recordRow(record) {
