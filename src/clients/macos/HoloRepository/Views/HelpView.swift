@@ -14,7 +14,7 @@ struct HelpView: View {
                 Text("HoloRepository Help").font(.largeTitle.weight(.semibold))
 
                 HelpSection(title: "Opening a scan", symbol: "folder") {
-                    Tip("Choose **Open…** (⌘O), or drag files onto the window. A scan is a NIfTI file (.nii or .nii.gz), DICOM files, or a folder of DICOM files.")
+                    Tip("Choose **File ▸ Open Scan…** (⌘O) or the **Open…** button in the sidebar, or drag files onto the window. A scan is a NIfTI file (.nii or .nii.gz), DICOM files, or a folder of DICOM files.")
                     Tip("Every scan you open stays under **Unsegmented Scans** for next time, until you remove it or segment it. Only where it is is remembered: nothing is copied.")
                     Tip("**File ▸ New Window** (⌘N) opens another window, to look at two scans side by side.")
                 }
@@ -29,16 +29,18 @@ struct HelpView: View {
                 }
 
                 HelpSection(title: "Mouse tools", symbol: "cursorarrow") {
-                    Tip("What dragging with the left button does on the slices:")
+                    Tip("What dragging with the left button does on the slices. Dragging with the right button always changes brightness and contrast.")
                     Tip("**Point**: click to move the crosshair. The status bar shows where it is and the value there.", indent: true)
-                    Tip("**Contrast**: drag to change brightness and contrast.", indent: true)
                     Tip("**Pan**: drag to move the image.", indent: true)
                     Tip("**Measure**: drag across the image to measure a distance. Every line is listed in the panel, where you can go to it or delete it.", indent: true)
                 }
 
                 HelpSection(title: "Finding the organs", symbol: "square.3.layers.3d") {
                     Tip("**Segment** (⇧⌘U) sends a CT scan to the HoloRepository server, which finds the organs in it. The job appears under **Segmented Scans** in the sidebar; select it when it's done. The scan then moves there, so it's never listed twice. **Show Without Colours** in the panel shows it as the plain scan.")
-                    Tip("A scan is only sent once: after that, **Show Results** opens its job again. Deleting a job from the sidebar deletes it from the server too.")
+                    Tip("A scan is only sent once: after that, **Show Results** opens its job again. Removing a finished job asks how: **Remove from List** only takes it off this Mac's list (Browse Server… brings it back), and **Delete from Server…** deletes it there for everyone. A job added from Browse Server… can only be removed from the list. Every job in the sidebar can be selected, so the Delete key also stops sending a scan (after asking), or removes a job that failed. A job without results says what it is doing.")
+                    Tip("The dot at the bottom of the sidebar shows whether the server answers: **green** when it does, **orange** when it can't be reached, grey while it checks. Hover over it for the reason, or click it to change the server in Settings.")
+                    Tip("Give a scan or a job your own name with **Rename…** in the sidebar. A scan and its jobs share one name, everywhere in the app and on the server; the scan's files keep theirs. A job not finished yet gets the name on the server when it's done. Names can be at most 100 characters.")
+                    Tip("**Browse Server…** (⇧⌘B, or the button at the bottom of the sidebar) lists every finished job on the server in Settings, newest first. Search it (⌘F), then double-click a job to add it to Segmented Scans and open it.")
                     Tip("**Point at an organ**, on a slice or in the 3D model, to see its name.")
                     Tip("**Click an organ in the 3D model** to find it in the list on the right.")
                     Tip("In the list, click an organ to move the crosshair to it, untick it to hide it, and use its slider to make it see-through in 3D. Groups work the same way for everything in them. Right-click for **Show Only**.")
