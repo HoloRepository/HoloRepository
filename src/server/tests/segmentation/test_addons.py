@@ -723,3 +723,74 @@ def test_structure_add_ons_share_their_model_with_the_vessel_add_on(fake_nnunet)
         torch.device("cpu")
     )
     assert len(fake_nnunet.made) == 1
+
+
+def test_ct_resampling_on_threads_is_totalsegmentators_bit_for_bit(monkeypatch):
+    import nibabel as nib
+    from totalsegmentator.resampling import change_spacing
+
+    monkeypatch.setattr(addons, "RESAMPLE_THREADS", 3)
+    rng = np.random.default_rng(0)
+    data = rng.integers(-1024, 2000, (61, 47, 23)).astype(np.int32)
+    affine = np.diag([0.7, 0.7, 2.5, 1.0])
+    affine[:3, 3] = (10.0, -20.0, 30.0)
+    ct = nib.Nifti1Image(data, affine)
+    for spacing in ([1.5, 1.5, 1.5], [0.5, 0.9, 1.0]):
+        ours = addons.resample_ct(ct, spacing)
+        theirs = change_spacing(ct, spacing, order=1, dtype=np.int32, nr_cpus=1)
+        np.testing.assert_array_equal(np.asarray(ours.dataobj), np.asarray(theirs.dataobj))
+        np.testing.assert_array_equal(ours.affine, theirs.affine)
+    exact = nib.Nifti1Image(data, np.diag([0.5, 0.5, 2.0, 1.0]))
+    assert addons.resample_ct(exact, [0.5, 0.5, 2.0]) is exact  # already on the spacing, as change_spacing
+
+
+def test_kept_pieces_is_without_specks_then_touching():
+    rng = np.random.default_rng(1)
+    mask = rng.random((20, 30, 30)) > 0.8
+    region = np.zeros_like(mask)
+    region[5:12, 5:20, 5:20] = True
+    np.testing.assert_array_equal(
+        addons.kept_pieces(mask, 4, region), addons.touching(addons.without_specks(mask, 4), region)
+    )
+
+
+def test_the_map_handed_back_in_boxes_matches_the_whole_map_handed_back():
+    m = heart_map()
+    m[0, 0, 20] = CHAMBER["left ventricle"]  # handed to the heart
+    m[0, 1, 20] = labels.id_of("left atrial appendage")  # absorbed into the left atrium
+    m[5, 5, 25] = labels.id_of("pulmonary vein")
+    for addon in (ready(HeartChambersAddOn), ready(LungVesselsAddOn), ready(LiverAddOn)):
+        np.testing.assert_array_equal(addon.handed_back(image(m)), sitk.GetArrayFromImage(addon.hand_back(image(m))))
+
+
+def test_the_airway_wall_reuses_the_lung_vessels_reach_in_a_job_only():
+    m = base_map()
+    m[2:10, 20:40, :] = labels.id_of("right lung lower lobe")
+    base = image(m)
+    lungs, wall = ready(LungVesselsAddOn), ready(AirwayWallAddOn)
+    with sharing_runs(base):
+        near = lungs.near_main(base)
+        assert wall.near_main(image(m)) is near
+    assert wall.near_main(image(m)) is not near
+    np.testing.assert_array_equal(wall.near_main(image(m)), near)
+    with sharing_runs():  # no base map: each measured on its own map, none kept
+        assert wall.near_main(image(m)) is not wall.near_main(image(m))
+
+
+def test_a_reach_is_measured_on_the_base_map_whatever_ran_before():
+    """The lung vessels carve the lobes: at 1 mm across, vessels moving the lung's edge from x = 19 to x = 17 would
+    leave a wall piece at x = 34 17 mm away. Measured on the base map, the reach is the same as when the airway wall
+    runs alone: the lungs as the base model found them."""
+    m = base_map()
+    m[2:10, 20:40, :20] = labels.id_of("right lung lower lobe")  # x 0-19
+    base = image(m)
+    carved = m.copy()
+    carved[2:10, 20:40, 18:20] = labels.id_of("lung veins")  # the edge, now vessels: lobes end at x = 17
+    lungs, wall = ready(LungVesselsAddOn), ready(AirwayWallAddOn)
+    alone = wall.near_main(base)
+    assert alone[5, 30, 34] and not wall.near_main(image(carved))[5, 30, 34]  # 15 mm from x = 19, 17 from x = 17
+    with sharing_runs(base):
+        lungs.near_main(base)
+        np.testing.assert_array_equal(wall.near_main(image(carved)), alone)
+    with sharing_runs(base):  # the wall first, on the carved map: the same
+        np.testing.assert_array_equal(wall.near_main(image(carved)), alone)

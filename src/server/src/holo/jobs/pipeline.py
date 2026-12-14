@@ -117,7 +117,7 @@ def run(job: Job, loaded: Loaded, progress: eta.Progress | None = None) -> None:
             store.gzip_copy(job.folder / store.FILES["labels"][0])  # what clients that accept gzip are sent
             ids, counts = np.unique(sitk.GetArrayViewFromImage(label_map), return_counts=True)
             voxel_ml = float(np.prod(label_map.GetSpacing())) / 1000  # mm³ to mL
-            table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml)
+            table = labels.table_for(dict(zip(ids, counts, strict=True)), voxel_ml, LABELS)
             (job.folder / store.LABEL_TABLE).write_text(json.dumps(table, indent=2), encoding="utf-8")
         with timer("meshing"):
             _mesh(label_map, job.folder, model_grid, from_addons | _split_organs(ran))
@@ -144,7 +144,8 @@ def _run_addons(
 ) -> tuple[sitk.Image, list[AddOn]]:
     """Record the outcome of each requested add-on in ADDONS order and continue even if one fails; the merged map and
     the add-ons that ran."""
-    with sharing_runs():  # add-ons of one model (venous sinuses, brain regions) run it once
+    # add-ons of one model (venous sinuses, brain regions) run it once; each reach is measured on the base map
+    with sharing_runs(label_map):
         return _run_each_addon(job, loaded, label_map, timer, outcome, progress)
 
 

@@ -66,7 +66,7 @@ Each job writes to `jobs/<id>/` in the data folder:
 | `ct.nii` | the CT as read (Int16 HU, original grid) |
 | `labels.nii` | uint16 label map on exactly the CT's grid, 0 = background |
 | `labels.nii.gz` | the same, gzipped (lossless): sent instead to clients that accept gzip, about 50 times smaller |
-| `labels.json` | `{"<id>": {"name", "parent", "ml"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL); listed in `/records` as `label_table` |
+| `labels.json` | `{"<id>": {"name", "parent", "ml", "tissue"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL; `tissue`: what the viewer groups it by, e.g. `artery`, `bone`, `brain`, `other`); listed in `/records` as `label_table` |
 | `mesh-textured.mz3` | every label resampled to a 1 mm grid, blurred (1.5 mm, more on thick slices) and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs. Vessels and nerves are blurred 0.75 mm and keep every voxel, so thin branches stay joined. Not written when there are no labels. Each vertex carries its tissue (`src/holo/processing/texturing.py`) and its light, so a viewer draws both the textured and the coloured style from this one file. Results from before December 2026 also have `mesh-coloured.mz3` (the same geometry in flat colours), or only that |
 | `mesh-parts.json` | which label each range of the mesh's vertices and faces belongs to, so a viewer can show or hide single structures |
 | `run.json` | status, versions, model settings, add-on outcomes, label clean-up, `warnings` (a result that may be incomplete: the height check skipped, a major organ missing though the scan covers it), time and memory per stage; on failure the error and traceback |

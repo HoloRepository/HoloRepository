@@ -46,16 +46,35 @@ def test_parents():
     assert parent_of["liver"] is None
 
 
-def test_table_for_returns_present_ids_with_their_volumes():
-    assert labels.table_for({0: 900, 116: 3, 1: 1500}, voxel_ml=1.5) == {
-        "1": {"name": "liver", "parent": None, "ml": 2250.0},
-        "116": {"name": "left kidney cyst", "parent": 14, "ml": 4.5},
+def test_table_for_returns_present_ids_with_their_volumes_and_tissues():
+    assert labels.table_for({0: 900, 116: 3, 1: 1500}, voxel_ml=1.5, tissues={1: "liver"}) == {
+        "1": {"name": "liver", "parent": None, "ml": 2250.0, "tissue": "liver"},
+        "116": {"name": "left kidney cyst", "parent": 14, "ml": 4.5, "tissue": "other"},
+    }
+
+
+def test_table_for_gives_add_on_structures_the_tissue_the_viewer_groups_them_by():
+    from holo.processing.texturing import LABELS
+
+    ids = {
+        labels.id_of(name): 1
+        for name in ("coronary arteries", "frontal lobe", "left atrium", "hyoid", "left optic nerve")
+    }
+    tissues = {entry["name"]: entry["tissue"] for entry in labels.table_for(ids, 1.0, LABELS).values()}
+    assert tissues == {
+        "coronary arteries": "artery",
+        "frontal lobe": "brain",
+        "left atrium": "heart",
+        "hyoid": "bone",
+        "left optic nerve": "nerve",
     }
 
 
 def test_table_for_keeps_volumes_to_a_thousandth_of_a_ml():
-    assert labels.table_for({1: 75}, voxel_ml=0.001)["1"]["ml"] == 0.075  # shown as "< 0.1 mL", not "0.1 mL"
-    assert labels.table_for({1: 1}, voxel_ml=0.0003375)["1"]["ml"] == 0.0
+    assert (
+        labels.table_for({1: 75}, voxel_ml=0.001, tissues={})["1"]["ml"] == 0.075
+    )  # shown as "< 0.1 mL", not "0.1 mL"
+    assert labels.table_for({1: 1}, voxel_ml=0.0003375, tissues={})["1"]["ml"] == 0.0
 
 
 def test_unknown_name_or_id_raises():
@@ -64,7 +83,7 @@ def test_unknown_name_or_id_raises():
     with pytest.raises(KeyError, match="Unknown label id"):
         labels.name_of(9999)
     with pytest.raises(KeyError):
-        labels.table_for({9999: 1}, voxel_ml=1.0)
+        labels.table_for({9999: 1}, voxel_ml=1.0, tissues={})
 
 
 def test_family_and_ancestors():
