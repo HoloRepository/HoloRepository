@@ -1068,12 +1068,17 @@ async function remove(record) {
   const records = await loadRecords();
   if (record.id !== current) return;
   if (records.length) return show(records[0]);
-  // nothing left to show
+  // nothing left to show: a load in progress stops (it's stale now); clearing waits for it, since NiiVue adds its
+  // volumes when it finishes, and is skipped if another result was chosen meanwhile
   current = null;
-  for (const m of [...nv.meshes]) nv.removeMesh(m);
-  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
-  parts = [];
-  renderOrgans("No result open.");
+  loading = loading.catch(() => {}).then(() => {
+    if (current !== null) return;
+    for (const m of [...nv.meshes]) nv.removeMesh(m);
+    while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+    parts = [];
+    renderOrgans("No result open.");
+  });
+  return loading;
 }
 
 function recordRow(record) {

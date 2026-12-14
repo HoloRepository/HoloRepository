@@ -199,6 +199,10 @@ class TotalSegmentatorAddOn(AddOn):
 
     def __init__(self) -> None:
         self.device: Device | None = None
+        # The last merge's reach (`reach_mm`): its main organs plus the reach, cropped to its box, with that box's
+        # geometry (one empty voxel when nothing was near); None before a merge. Read by `second_labels`, after the
+        # merge, in the same job.
+        self.reach: sitk.Image | None = None
 
     def weights_dir(self) -> Path:
         return get_weights_dir() / TASK_ID_WEIGHTS_CONFIGS[self.task_id]["foldername"]
@@ -329,7 +333,8 @@ class TotalSegmentatorAddOn(AddOn):
 
     def second_labels(self, image: sitk.Image) -> sitk.Image:
         """Handed back, and without the organ it `fills`: the map has none of it left, so a dropped piece given it
-        would bring a plain heart back beside the chambers."""
+        would bring a plain heart back beside the chambers. The structures it took over are kept only within its
+        reach, as its merge kept them."""
         return second_labels([self], image)
 
     def merge(self, label_map: sitk.Image, output: sitk.Image) -> sitk.Image:
@@ -346,6 +351,7 @@ class TotalSegmentatorAddOn(AddOn):
         min_voxels = MIN_PIECE_ML * 1000 / float(np.prod(label_map.GetSpacing()))
         near = None if self.reach_mm is None else self.near_main(label_map)
         if near is not None:  # absorbed base pieces far from the organ go: the base model's false positives
+            self.reach = _cropped(near, label_map) if self.absorbed_ids else None
             for own_id in set(self.absorbed_ids.values()):
                 absorbed = merged == own_id
                 merged[absorbed & ~touching(absorbed, near)] = 0
@@ -365,6 +371,32 @@ class TotalSegmentatorAddOn(AddOn):
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
+
+    def within_reach(self, image: sitk.Image) -> sitk.Image:
+        """Second labels already handed back (`image`, on any grid) without the structures it took over where its last
+        merge dropped them: with `reach_mm`, away from its main organs. `image` itself when nothing changes."""
+        if self.reach is None or not self.absorbed_ids:  # no reach, or not merged yet
+            return image
+        view, array = sitk.GetArrayViewFromImage(image), None  # copied only when something goes
+        for own_id in set(self.absorbed_ids.values()):  # the base model's second labels hold none of its own
+            absorbed = view == own_id
+            if not (boxes := ndimage.find_objects(absorbed.view(np.uint8))):
+                continue
+            box = boxes[0]
+            region = image[tuple(slice(b.start, b.stop) for b in reversed(box))]
+            near = sitk.GetArrayFromImage(  # the reach on this grid, over these voxels' box only (a copy: a view
+                sitk.Resample(self.reach, region, sitk.Transform(), sitk.sitkNearestNeighbor, 0)  # would outlive it)
+            ).astype(bool)
+            mask = absorbed[box]
+            far = mask & ~touching(mask, near)
+            if far.any():
+                array = sitk.GetArrayFromImage(image) if array is None else array
+                array[box][far] = 0
+        if array is None:
+            return image
+        result = sitk.GetImageFromArray(array)
+        result.CopyInformation(image)
+        return result
 
     def predict(self, ct: sitk.Image, label_map: sitk.Image) -> sitk.Image:
         """The add-on's own labels on the CT's grid. A failure on a GPU is retried once on the CPU. Inside
@@ -494,7 +526,9 @@ def lut_size(array: np.ndarray) -> int:
 def second_labels(ran: Sequence[AddOn], image: sitk.Image) -> sitk.Image:
     """The model's second labels as the add-ons that ran (in order) leave them usable, in one pass over the map: their
     lookup tables chained (one pass per add-on took 7.5 s on a 0.5 mm head-and-neck scan). Add-ons without a table
-    are applied one by one."""
+    are applied one by one. Then the structures each took over are kept only within its reach (`within_reach`): a
+    "pulmonary vein" second label in the pelvis would otherwise become lung veins, which the distance rule leaves to
+    the add-ons."""
     array = sitk.GetArrayViewFromImage(image)
     lut = None
     for addon in ran:
@@ -507,7 +541,11 @@ def second_labels(ran: Sequence[AddOn], image: sitk.Image) -> sitk.Image:
             array = sitk.GetArrayViewFromImage(image)
         image = addon.second_labels(image)
         array = sitk.GetArrayViewFromImage(image)
-    return image if lut is None else _apply(lut, image)
+    image = image if lut is None else _apply(lut, image)
+    for addon in ran:  # their structures are their own: no later table changes them
+        if isinstance(addon, TotalSegmentatorAddOn):
+            image = addon.within_reach(image)
+    return image
 
 
 def _apply(lut: np.ndarray, image: sitk.Image) -> sitk.Image:
@@ -543,6 +581,16 @@ def fill_nearest(array: np.ndarray, organ_id: int, ids: Collection[int], spacing
     close = mm <= FILL_MM
     region[tuple(w[close] for w in where)] = region[tuple(n[close] for n in nearest)]
     region[tuple(w[~close] for w in where)] = 0
+
+
+def _cropped(mask: np.ndarray, grid: sitk.Image) -> sitk.Image:
+    """`mask` ([Z, Y, X] bool on `grid`) cropped to its box, as a uint8 image with that box's geometry; its first
+    voxel when it's empty."""
+    boxes = ndimage.find_objects(mask.view(np.uint8))
+    box = boxes[0] if boxes else (slice(0, 1),) * 3
+    image = sitk.GetImageFromArray(mask[box].astype(np.uint8))
+    image.CopyInformation(grid[tuple(slice(b.start, b.stop) for b in reversed(box))])
+    return image
 
 
 def touching(mask: np.ndarray, region: np.ndarray) -> np.ndarray:
