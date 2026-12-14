@@ -20,8 +20,8 @@ final class ViewerPageTests {
     }
 
     /// A viewer whose page is ready, drawing into a window as in the app (never shown).
-    private func makeViewer(waitForPage: Bool = true) async -> ViewerController {
-        let viewer = ViewerController()
+    private func makeViewer(waitForPage: Bool = true, startTimeout: Duration = .seconds(30)) async -> ViewerController {
+        let viewer = ViewerController(startTimeout: startTimeout)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.borderless],
                               backing: .buffered, defer: false)
         window.contentView = viewer.webView
@@ -453,6 +453,129 @@ final class ViewerPageTests {
         #expect(viewer.loadedScan?.id == scan.id)
     }
 
+    @Test func thePageIsNeverReloaded() async throws {
+        let viewer = await makeViewer()
+        let scan = try niftiScan()
+        viewer.load(scan)
+        #expect(await loaded(viewer))
+        // A mark left in the page, which a page loaded again wouldn't have.
+        _ = try await viewer.webView.callAsyncJavaScript("window.marked = true", arguments: [:], in: nil, contentWorld: .page)
+        let refused = viewer.navigationsRefused
+        viewer.webView.reload() // as the page's Reload menu item would
+        #expect(await waitUntil { viewer.navigationsRefused == refused + 1 })
+        let marked = try await viewer.webView.callAsyncJavaScript("return window.marked === true", arguments: [:], in: nil, contentWorld: .page)
+        #expect(marked as? Bool == true)
+        #expect(viewer.status == .ready)
+        #expect(viewer.loadedScan?.id == scan.id)
+    }
+
+    @Test func aPageThatStartsAgainShowsTheScanAgain() async throws {
+        let viewer = await makeViewer()
+        let scan = try niftiScan()
+        viewer.load(scan)
+        #expect(await loaded(viewer))
+        try await pageSays(viewer, "{ type: 'ready' }") // as a page that was loaded again says
+        #expect(await waitUntil { viewer.status != .ready })
+        #expect(await loaded(viewer))
+        #expect(viewer.loadedScan?.id == scan.id)
+    }
+
+    @Test func aPageThatCanNoLongerDrawIsLoadedAgain() async throws {
+        let viewer = await makeViewer()
+        let scan = try niftiScan()
+        viewer.load(scan)
+        #expect(await loaded(viewer))
+        try await pageSays(viewer, "{ type: 'contextLost' }")
+        #expect(await waitUntil { viewer.status == .starting })
+        #expect(viewer.volumeInfo.isEmpty)
+        #expect(await loaded(viewer))
+        #expect(viewer.loadedScan?.id == scan.id)
+    }
+
+    @Test func aPageThatKeepsLosingItsDrawingIsNotReloadedForEver() async throws {
+        let viewer = await makeViewer()
+        viewer.load(try niftiScan())
+        #expect(await loaded(viewer))
+        try await pageSays(viewer, "{ type: 'contextLost' }")
+        #expect(await waitUntil { viewer.status == .starting })
+        #expect(await loaded(viewer))
+        // Lost again right after: the scan is likely the cause, so it isn't opened a third time.
+        try await pageSays(viewer, "{ type: 'contextLost' }")
+        #expect(await failure(viewer) == "The viewer stopped drawing twice in a short time, so this scan wasn't opened again. It may be too large to show on this Mac.")
+        #expect(viewer.loadedScan == nil)
+    }
+
+    @Test func whatTheOldPageSaysWhileTheNewOneStartsIsIgnored() async throws {
+        let viewer = await makeViewer()
+        viewer.load(try niftiScan())
+        #expect(await loaded(viewer))
+        pageStopped(viewer)
+        viewer.handle(["type": "window", "center": 40.0, "width": 400.0])
+        viewer.handle(["type": "location", "text": "old"])
+        viewer.handle(["type": "measurements", "items": [["id": 1, "distance": 5.0, "view": "Axial"]]])
+        viewer.handle(["type": "renderPreset", "value": "bone"])
+        #expect(viewer.windowCenter == nil && viewer.windowWidth == nil)
+        #expect(viewer.locationText.isEmpty)
+        #expect(viewer.measurements.isEmpty)
+        #expect(viewer.renderPreset == .standard)
+    }
+
+    @Test func anotherScanChosenWhileThePageRestartsIsTheOneShown() async throws {
+        let viewer = await makeViewer()
+        let first = try niftiScan("first")
+        let second = try niftiScan("second")
+        viewer.load(first)
+        #expect(await loaded(viewer))
+        pageStopped(viewer)
+        viewer.showOpening(second) // chosen meanwhile; its files are still being checked
+        #expect(await waitUntil(20) { viewer.status == .idle })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(viewer.status == .idle) // the first one isn't opened behind the user's back
+        #expect(viewer.loadedScan?.id == second.id)
+        viewer.load(second)
+        #expect(await loaded(viewer))
+        #expect(viewer.loadedScan?.id == second.id)
+    }
+
+    @Test func aScanAskedForWhileThePageRestartsIsKeptIfItStopsAgain() async throws {
+        let viewer = await makeViewer()
+        let first = try niftiScan("first")
+        let second = try niftiScan("second")
+        viewer.load(first)
+        #expect(await loaded(viewer))
+        pageStopped(viewer)
+        viewer.load(second) // waits for the page
+        pageStopped(viewer)
+        #expect(await loaded(viewer))
+        #expect(viewer.loadedScan?.id == second.id)
+    }
+
+    @Test func aPageThatCanNotStartSaysWhyAndStartsAgainWhenAsked() async throws {
+        let viewer = await makeViewer(waitForPage: false)
+        viewer.handle(["type": "startFailed", "message": "Unable to initialize WebGL2"])
+        #expect(viewer.status == .failed("The viewer couldn't start. (Unable to initialize WebGL2) Click Try Again to start it again."))
+        #expect(viewer.startFailed)
+        viewer.load(try niftiScan()) // starts it again
+        #expect(!viewer.startFailed)
+        #expect(await loaded(viewer))
+    }
+
+    @Test func closingTheScanKeepsSayingThePageCouldNotStart() async throws {
+        let viewer = await makeViewer(waitForPage: false, startTimeout: .zero)
+        #expect(await failure(viewer) != nil)
+        viewer.unload() // the user picked nothing, or another sidebar row
+        #expect(viewer.startFailed)
+        if case .failed = viewer.status {} else { Issue.record("Expected failed, got \(viewer.status)") }
+    }
+
+    @Test func aPageThatNeverSaysItIsReadyIsNotWaitedForForEver() async throws {
+        let viewer = await makeViewer(waitForPage: false, startTimeout: .zero)
+        #expect(await failure(viewer) == "The viewer couldn't start. It didn't start in time. Click Try Again to start it again.")
+        #expect(viewer.startAgainIfFailed())
+        #expect(viewer.status == .starting)
+        #expect(await waitUntil(20) { viewer.status == .idle || viewer.startFailed })
+    }
+
     @Test func aScanThatStopsThePageWhileOpeningIsNotOpenedAgain() async throws {
         let viewer = await makeViewer()
         viewer.load(try dicomSeries())
@@ -485,8 +608,8 @@ final class ViewerPageTests {
         #expect(SliceLayout.allCases.map(\.title) == ["Axial", "Coronal", "Sagittal", "3D", "All views"])
         #expect(SliceLayout.allCases.map(\.shortcut) == ["1", "2", "3", "4", "5"])
         #expect(SliceLayout.allCases.allSatisfy { !$0.help.isEmpty && !$0.symbol.isEmpty && $0.id == $0.rawValue })
-        #expect(MouseTool.allCases.map(\.title) == ["Point", "Contrast", "Pan", "Measure"])
-        #expect(MouseTool.allCases.map(\.shortcut) == ["1", "2", "3", "4"])
+        #expect(MouseTool.allCases.map(\.title) == ["Point", "Pan", "Measure"])
+        #expect(MouseTool.allCases.map(\.shortcut) == ["1", "2", "3"])
         #expect(MouseTool.allCases.allSatisfy { !$0.help.isEmpty && !$0.symbol.isEmpty && $0.id == $0.rawValue })
         #expect(CameraView.allCases.map(\.shortcut) == ["1", "2", "3", "4", "5", "6"])
         #expect(CameraView.allCases.allSatisfy { !$0.title.isEmpty && !$0.help.isEmpty && $0.id == $0.rawValue })

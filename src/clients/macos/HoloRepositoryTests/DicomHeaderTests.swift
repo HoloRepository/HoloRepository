@@ -96,6 +96,19 @@ struct DicomHeaderTests {
         #expect(read.seriesInstanceUID == "1.2.3") // read after the sequence
     }
 
+    @Test func aPrivateSequenceOfUnknownTypeIsSkipped() throws {
+        // A private sequence written as UN with undefined length (as some archives keep sequences they don't know).
+        // What it holds is always written implicitly, even in an explicit file.
+        let inner = Self.implicit(Attribute(0x0009, 0x1011, "LO", "Private text"))
+        var unknown = Self.le16(0x0009) + Self.le16(0x1010) + Data("UN".utf8) + Data(count: 2) + Self.le32(0xFFFF_FFFF)
+        unknown += Self.le16(0xFFFE) + Self.le16(0xE000) + Self.le32(0xFFFF_FFFF) + inner + Self.le16(0xFFFE) + Self.le16(0xE00D) + Self.le32(0)
+        unknown += Self.le16(0xFFFE) + Self.le16(0xE0DD) + Self.le32(0)
+        let read = try header(Self.file(Self.ct()).inserting(unknown, after: Attribute(0x0008, 0x103E, "LO", "Chest")))
+        #expect(read.modality == "CT")
+        #expect(read.seriesInstanceUID == "1.2.3") // read after the sequence
+        #expect(read.seriesNumber == "3")
+    }
+
     @Test func aBrokenSequenceStopsTheReading() throws {
         let broken = Self.le16(0x0008) + Self.le16(0x1140) + Data("SQ".utf8) + Data(count: 2) + Self.le32(0xFFFF_FFFF) + Data([9, 9, 9, 9])
         let data = Self.file(Self.ct()).inserting(broken, after: Attribute(0x0008, 0x103E, "LO", "Chest"))

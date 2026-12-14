@@ -187,8 +187,8 @@ struct SendToServerSheet: View {
 
     private func send() {
         guard let client = ServerClient(address: address) else { return }
-        model.serverJobs.send(scan, to: client, addons: ServerClient.Addon.allCases.filter(addons.contains))
         dismiss()
+        model.send(scan, to: client, addons: ServerClient.Addon.allCases.filter(addons.contains))
     }
 }
 
@@ -259,6 +259,7 @@ struct ServerJobRow: View {
             return ["Segmenting", timeLeft(now: now)].compactMap { $0 }.joined(separator: " · ")
         case .done:
             let server = showServer ? (job.server.host(percentEncoded: false) ?? job.server.absoluteString) + " · " : ""
+            if job.addedFromServer == true { return "Done · " + server + "added from the server" }
             return "Done · " + server + "sent " + Self.finishedFormat.string(from: job.sentAt)
         case .failed(let message):
             return message
@@ -275,8 +276,9 @@ struct ServerJobRow: View {
     }
 
     private var helpText: String {
-        var parts = ["Sent \(job.sentAt.formatted(date: .abbreviated, time: .shortened)) to \(job.server.absoluteString)"]
-        if let name = job.name, name != job.scanName { parts.insert("Scan: \(job.scanName)", at: 0) }
+        var parts = [job.addedFromServer == true ? "Added from the server at \(job.server.absoluteString)"
+                                                 : "Sent \(job.sentAt.formatted(date: .abbreviated, time: .shortened)) to \(job.server.absoluteString)"]
+        if job.displayName != job.scanName { parts.insert("Scan: \(job.scanName)", at: 0) }
         if let problem = job.problem, job.isActive { parts.append(problem) }
         if !job.addons.isEmpty { parts.append("Also finding: " + job.addons.map(\.title).joined(separator: ", ")) }
         if job.hasResults {

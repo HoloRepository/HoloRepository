@@ -13,6 +13,8 @@ nonisolated final class PretendServer: URLProtocol, @unchecked Sendable {
         /// How long the server takes to answer, in seconds.
         var delay = 0.0
         var contentType = "application/json"
+        /// Set to drop the connection instead of answering, as when the network goes.
+        var error: URLError.Code?
 
         static func json(_ text: String, status: Int = 200, delay: Double = 0) -> Reply {
             Reply(status: status, body: Data(text.utf8), delay: delay)
@@ -23,6 +25,11 @@ nonisolated final class PretendServer: URLProtocol, @unchecked Sendable {
         }
 
         static let notFound = Reply.json(#"{"detail": "Not Found"}"#, status: 404)
+
+        /// No answer: the connection is lost after this long.
+        static func dropped(delay: Double = 0) -> Reply {
+            Reply(delay: delay, error: .networkConnectionLost)
+        }
     }
 
     /// What a request asked for, with its body (URLSession hands bodies over as a stream).
@@ -90,6 +97,10 @@ nonisolated final class PretendServer: URLProtocol, @unchecked Sendable {
 
     private func send(_ reply: Reply, to asked: Request) {
         guard !stopped.withLock({ $0 }) else { return }
+        if let code = reply.error {
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+            return
+        }
         let headers = ["Content-Type": reply.contentType, "Content-Length": String(reply.body.count)]
         let response = HTTPURLResponse(url: asked.url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

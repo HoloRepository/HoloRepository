@@ -9,14 +9,8 @@ struct ContentView: View {
         @Bindable var model = model
         NavigationSplitView {
             SidebarView()
-                // Wide enough for Open… to fit between the window buttons and the sidebar button.
+                // Wide enough for the server's name and Browse Server… at the bottom.
                 .navigationSplitViewColumnWidth(min: 250, ideal: 250, max: 400)
-                // Open… in the sidebar's part of the toolbar, right after the window buttons.
-                .toolbar {
-                    ToolbarItem {
-                        OpenButton()
-                    }
-                }
         } detail: {
             ViewerPane()
                 .inspector(isPresented: $model.showInspector) {
@@ -30,6 +24,8 @@ struct ContentView: View {
         }
         .background { SharedListsWatcher() }
         .onAppear {
+            model.openWaitingRecords()
+            model.showWaitingMessage()
             if AppModel.showOpenPanelInNextWindow {
                 AppModel.showOpenPanelInNextWindow = false
                 // Once the window is on screen, so the panel opens in front of it.
@@ -37,6 +33,8 @@ struct ContentView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
+            // Refused, so it visibly bounces back, while another import is running or being chosen from.
+            guard model.canImport else { return false }
             model.importItems(urls)
             return true
         }
@@ -45,6 +43,10 @@ struct ContentView: View {
         }
         .sheet(item: $model.scanToSegment) { scan in
             SendToServerSheet(scan: scan)
+        }
+        // Once one is closed, the next kept while no window was open is shown.
+        .onChange(of: model.message == nil && model.undeletedJob == nil) { _, free in
+            if free { model.showWaitingMessage() }
         }
         .alert(item: $model.message) { message in
             Alert(title: Text(message.title), message: Text(message.detail))
@@ -62,7 +64,7 @@ private struct SharedListsWatcher: View {
     var body: some View {
         Color.clear
             .onChange(of: recents.scans.map { [$0.id.uuidString, $0.name, $0.contentID ?? ""] }) { model.listsChanged() }
-            .onChange(of: serverJobs.jobs.map { [$0.id.uuidString, $0.displayName] }) { model.listsChanged() }
+            .onChange(of: serverJobs.jobs.map { [$0.id.uuidString, $0.displayName, $0.hasResults ? "results" : ""] }) { model.listsChanged() }
     }
 }
 
@@ -101,6 +103,8 @@ private struct ViewerPane: View {
     @ViewBuilder private var overlay: some View {
         if let scan = model.selectedScan, scan.id == model.notFoundScanID {
             ScanNotFoundView(scan: scan)
+        } else if let job = model.selectedJob, !job.hasResults, viewer.loadedResult == nil, !viewer.startFailed {
+            JobStatusView(job: job)
         } else {
             statusOverlay
         }
@@ -116,7 +120,8 @@ private struct ViewerPane: View {
             ProgressView(message).padding().background(.regularMaterial, in: .rect(cornerRadius: 10))
         case .failed(let message):
             ContentUnavailableView {
-                Label(viewer.loadedResult != nil ? "Couldn't show these results" : "Couldn't show this scan",
+                Label(viewer.startFailed ? "The viewer couldn't start"
+                        : viewer.loadedResult != nil ? "Couldn't show these results" : "Couldn't show this scan",
                       systemImage: "exclamationmark.triangle")
             } description: {
                 Text(message)
@@ -143,6 +148,36 @@ private struct ViewerPane: View {
     }
 }
 
+/// Shown for a selected job that has no results yet: what it is doing, or why it failed.
+struct JobStatusView: View {
+    let job: ServerJob
+
+    static func title(for job: ServerJob) -> String {
+        switch job.state {
+        case .uploading: "Sending to the server"
+        case .inQueue: "Waiting in the server's queue"
+        case .inProgress: "Being segmented"
+        case .failed: "Couldn't be segmented"
+        case .done: "Getting the results"
+        }
+    }
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(Self.title(for: job), systemImage: job.isActive || job.state == .done ? "hourglass" : "exclamationmark.triangle")
+        } description: {
+            // Counts down between status checks, as in the sidebar.
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Text("“\(job.displayName)”\n" + ServerJobRow(job: job).statusText(now: context.date))
+            }
+        }
+        .padding()
+        .background(.regularMaterial, in: .rect(cornerRadius: 10))
+        .frame(maxWidth: 480)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
 /// Shown when the selected Recent scan's files can't be found.
 private struct ScanNotFoundView: View {
     @Environment(AppModel.self) private var model
@@ -157,8 +192,12 @@ private struct ScanNotFoundView: View {
             HStack {
                 Button("Try Again") { model.retrySelected() }
                     .help("Look for the scan's files again, for example after reconnecting its drive")
-                Button("Remove from List") { model.removeFromRecents(scan) }
-                    .help("Remove from Unsegmented Scans. The scan's files are not touched.")
+                // Not for a segmented job's original scan: it isn't listed, and removing it would only lose
+                // the job's Show Original Scan.
+                if model.unsegmentedScans.contains(where: { $0.id == scan.id }) {
+                    Button("Remove from List") { model.removeFromRecents(scan) }
+                        .help("Remove from Unsegmented Scans. The scan's files are not touched.")
+                }
             }
             .fixedSize() // each button as wide as its own text, inside the box
         }
@@ -226,21 +265,6 @@ private struct StatusBar: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
-    }
-}
-
-/// Opens a scan from this Mac.
-private struct OpenButton: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Button {
-            model.showOpenPanel()
-        } label: {
-            Label("Open…", systemImage: "folder").labelStyle(.titleAndIcon)
-        }
-        .disabled(!model.canImport)
-        .help("Open a NIfTI file, DICOM files or a DICOM folder from this Mac (⌘O)")
     }
 }
 

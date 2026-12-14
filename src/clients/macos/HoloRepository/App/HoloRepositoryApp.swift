@@ -4,18 +4,28 @@ import SwiftUI
 ///
 /// - `RecentScans`: scans kept for quick access (bookmarks to their files, never copies). Shared.
 /// - `ServerJobs`: scans sent to the HoloRepository server for segmentation. Shared.
+/// - `ServerStatus`: whether the server answers. Shared.
+/// - `ServerBrowser`: the server's list of finished jobs, for the Browse Server window. Shared.
 /// - `AppModel`: one per window. Ties the lists to that window's viewer (opening files, sending scans).
 /// - `ViewerController`: one per window. Drives the NiiVue viewer that runs inside a WKWebView.
 @main
 struct HoloRepositoryApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @State private var recents = RecentScans()
-    @State private var serverJobs = ServerJobs()
+    @State private var serverJobs: ServerJobs
+    @State private var serverStatus = ServerStatus()
+    @State private var serverBrowser: ServerBrowser
+
+    init() {
+        let jobs = ServerJobs()
+        _serverJobs = State(initialValue: jobs)
+        _serverBrowser = State(initialValue: ServerBrowser(serverJobs: jobs))
+    }
 
     var body: some Scene {
         // File ▸ New Window opens another, with a viewer of its own, so two scans can be shown side by side.
         WindowGroup("HoloRepository", id: MainWindow.id) {
-            MainWindow(recents: recents, serverJobs: serverJobs)
+            MainWindow(recents: recents, serverJobs: serverJobs, serverStatus: serverStatus)
                 .frame(minWidth: 1000, minHeight: 640)
         }
         .defaultSize(width: 1500, height: 920)
@@ -46,6 +56,13 @@ struct HoloRepositoryApp: App {
         .defaultSize(width: 540, height: 780)
         .restorationBehavior(.disabled)
 
+        Window("Browse Server", id: ServerBrowserView.windowID) {
+            ServerBrowserView()
+                .environment(serverBrowser)
+        }
+        .defaultSize(width: 560, height: 520)
+        .restorationBehavior(.disabled)
+
         Settings {
             ServerSettingsView()
         }
@@ -58,6 +75,7 @@ struct MainWindow: View {
 
     let recents: RecentScans
     let serverJobs: ServerJobs
+    let serverStatus: ServerStatus
     /// Made once, when the window first appears. (Made in `init`, a new one, with its own web view,
     /// would be built every time SwiftUI re-creates this view, only to be thrown away.)
     @State private var model: AppModel?
@@ -70,13 +88,19 @@ struct MainWindow: View {
                     .environment(model.recents)
                     .environment(model.viewer)
                     .environment(model.serverJobs)
+                    .environment(serverStatus)
                     .focusedSceneValue(\.appModel, model)
+                    .background { FrontmostWindowTracker(model: model) }
             } else {
                 Color.clear
             }
         }
         .onAppear {
             if model == nil { model = AppModel(recents: recents, serverJobs: serverJobs) }
+            if let model { AppModel.windowOpened(model) } // counts as open from the start, before its window is known
+            // Does nothing more if it is already running for another window. Not while the tests run: it would
+            // check the server set in the user's own Settings.
+            if !SavedLists.isRunningTests { serverStatus.start() }
         }
     }
 }
@@ -87,7 +111,7 @@ extension FocusedValues {
 }
 
 private struct AppCommands: Commands {
-    /// Nil when no main window is in front (all closed, or the About, Help or Settings window is).
+    /// Nil when no main window is in front (all closed, or the About, Help, Browse Server or Settings window is).
     @FocusedValue(\.appModel) private var model
     @Environment(\.openWindow) private var openWindow
 
@@ -105,6 +129,10 @@ private struct AppCommands: Commands {
             Button("Open Scan…") {
                 if let model {
                     model.showOpenPanel()
+                } else if let target = AppModel.browseTarget {
+                    // Browse Server, Help or Settings is in front: open it in the main window that was in front last.
+                    target.bringWindowForward()
+                    target.showOpenPanel()
                 } else {
                     // No window to open it in: open one, which shows the Open panel once it's there.
                     AppModel.showOpenPanelInNextWindow = true
@@ -112,9 +140,12 @@ private struct AppCommands: Commands {
                 }
             }
             .keyboardShortcut("o")
-            .disabled(model.map { !$0.canImport } ?? false)
+            .disabled((model ?? AppModel.browseTarget).map { !$0.canImport } ?? false)
             Divider()
-            Button("Segment on Server…") { model?.segmentSelectedScan() }
+            Button("Browse Server…") { openWindow(id: ServerBrowserView.windowID) }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+            // As on the toolbar: a scan already segmented shows its results rather than being sent again.
+            Button(model?.segmentTitle ?? "Segment on Server…") { model?.segmentSelectedScan() }
                 .keyboardShortcut("u", modifiers: [.command, .shift])
                 .disabled(!(model?.canSegmentOrShowResults(model?.selectedScan) ?? false))
         }
@@ -173,13 +204,21 @@ private struct ViewMenuItems: View {
 /// in full would become a job there that this Mac never hears of.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let sending = ServerJobs.current?.uploadsInProgress ?? 0
+        Self.terminateReply(sending: ServerJobs.current?.uploadsInProgress ?? 0, quitAnyway: Self.askToQuit)
+    }
+
+    /// Quits at once with nothing being sent; otherwise only if `quitAnyway` (given how many are being sent) says so.
+    static func terminateReply(sending: Int, quitAnyway: (Int) -> Bool) -> NSApplication.TerminateReply {
         guard sending > 0 else { return .terminateNow }
+        return quitAnyway(sending) ? .terminateNow : .terminateCancel
+    }
+
+    private static func askToQuit(sending: Int) -> Bool {
         let alert = NSAlert()
         alert.messageText = sending == 1 ? "A scan is still being sent to the server" : "\(sending) scans are still being sent to the server"
         alert.informativeText = "Quitting stops sending. If the server already has the whole scan, it may make the job anyway, and this Mac won't know about it. Wait until it says it's in the queue, then quit."
         alert.addButton(withTitle: "Keep Sending")
         alert.addButton(withTitle: "Quit Anyway")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }
