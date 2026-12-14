@@ -86,8 +86,16 @@ public sealed class RemoteSegmentationService : ISegmentationService
         (await _api.GetRecordsAsync(cancellationToken).ConfigureAwait(false))
         .Where(r => r.Files.Any(f => f.FileType == ApiFileType.Nifti)).ToList();
 
-    /// <summary>A short name for a scan on the server, from its record id, e.g. "Scan 77e7605e".</summary>
-    public static string ScanTitle(ApiRecord record) => $"Scan {record.Id[..Math.Min(8, record.Id.Length)]}";
+    /// <summary>A scan's name on the server: the one it was given, else one from its record id, e.g. "Scan 77e7605e".</summary>
+    public static string ScanTitle(ApiRecord record) => record.Name ?? $"Scan {record.Id[..Math.Min(8, record.Id.Length)]}";
+
+    /// <summary>Renames a scan on the server, for everyone who uses it.</summary>
+    public Task RenameScanAsync(ApiRecord record, string name, CancellationToken cancellationToken = default) =>
+        _api.RenameRecordAsync(record.Id, name, cancellationToken);
+
+    /// <summary>Deletes a scan and everything found on it from the server, for everyone who uses it.</summary>
+    public Task DeleteScanAsync(ApiRecord record, CancellationToken cancellationToken = default) =>
+        _api.DeleteRecordAsync(record.Id, cancellationToken);
 
     /// <summary>
     /// Opens a scan on the server with what was found on it: downloads the scan (its <c>nifti</c> file), hands it to
@@ -123,8 +131,17 @@ public sealed class RemoteSegmentationService : ISegmentationService
     {
         byte[]? labels = null;
         SurfaceMesh? serverMesh = null, texturedMesh = null;
+        IReadOnlyDictionary<int, ApiLabel>? labelTable = null;
         foreach (var f in record.Files)
         {
+            if (f.FileType == ApiFileType.LabelTable && labelTable is null)
+            {
+                // The server's names and volumes (mL) for this scan. Optional: without it (older servers, or a table
+                // that cannot be read) names come from the bundled table and volumes are counted here.
+                try { labelTable = await _api.GetLabelTableAsync(f.Id, cancellationToken).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is HoloRepositoryApiException or HttpRequestException or JsonException) { }
+                continue;
+            }
             if (f.FileType == ApiFileType.NiftiSegmented)
             {
                 var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
@@ -154,7 +171,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
         }
 
         progress?.Report(new SegmentationProgress(SegmentationStage.Building, "Building 3D surfaces…"));
-        var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh, texturedMesh, parts), cancellationToken)
+        var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh, texturedMesh, parts, labelTable), cancellationToken)
             .ConfigureAwait(false);
         progress?.Report(new SegmentationProgress(SegmentationStage.Done, "Done"));
 
@@ -298,11 +315,18 @@ public sealed class RemoteSegmentationService : ISegmentationService
 
     /// <summary>
     /// Uses the label map for per-structure colours and volumes. The server's mesh merges every label, so it is
-    /// used directly only when there is a single structure or no label map.
+    /// used directly only when there is a single structure or no label map. With the record's label table
+    /// (<paramref name="labelTable"/>), names and volumes are the server's: its volumes are measured on the scan as
+    /// the server holds it, not on the label map resampled onto this series.
     /// </summary>
     internal static IReadOnlyList<SegmentedStructure> BuildStructures(Volume volume, byte[]? labels, SurfaceMesh? serverMesh,
-        SurfaceMesh? texturedMesh = null, IReadOnlyList<ApiMeshPart>? parts = null)
+        SurfaceMesh? texturedMesh = null, IReadOnlyList<ApiMeshPart>? parts = null, IReadOnlyDictionary<int, ApiLabel>? labelTable = null)
     {
+        // Names from the record's own table when it has one, so they always match the scan; the bundled copy otherwise.
+        string NameOf(byte label) => labelTable?.GetValueOrDefault(label) is { Name.Length: > 0 } entry
+            ? ServerLabels.Display(entry.Name)
+            : ServerLabels.DisplayName(label);
+
         if (labels is not null)
         {
             // Use the server's surfaces, split per label, instead of meshing every label again here (slow on a
@@ -318,12 +342,16 @@ public sealed class RemoteSegmentationService : ISegmentationService
             // so the list, the slices and 3D all match. An organ whose surface is built here takes its tissue's colour
             // by name when the server sent surfaces (the app's palette otherwise).
             bool fromServer = serverMeshes is not null || texturedMeshes is not null;
-            var structures = SegmentationResult.DescribeLabels(volume, labels, label => ServerLabels.DisplayName(label),
+            var structures = SegmentationResult.DescribeLabels(volume, labels, NameOf,
                 colourOf: (label, name) => ServerColour(serverMeshes?.GetValueOrDefault(label))
                     ?? (fromServer ? ServerTissues.ColourOf(name) : LabelPalette.ColourFor(label, name)),
                 meshOf: fromServer
                     ? label => texturedMeshes?.GetValueOrDefault(label) ?? serverMeshes?.GetValueOrDefault(label)
                     : null);
+            // The server's volume for each structure when its table has one (measured on the scan the server holds).
+            structures = structures.Select(s => labelTable?.GetValueOrDefault(s.Label) is { Ml: { } ml }
+                ? s with { VolumeMl = ml, VolumeFromServer = true }
+                : s).ToList();
             if (texturedMeshes is null) return structures;
             // The textured 3D view reads every surface's vertex colours as light and tissue: a surface built here gets
             // its tissue's, or its list colour would be read as another tissue (a lobe drawn as "other").

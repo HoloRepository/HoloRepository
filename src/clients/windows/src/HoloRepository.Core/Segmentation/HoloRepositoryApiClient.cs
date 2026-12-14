@@ -13,6 +13,8 @@ public enum ApiFileType
     Dicom,
     Nifti,
     NiftiSegmented,
+    /// <summary>JSON: per label id, the structure's name, parent and volume in mL (<see cref="ApiLabel"/>).</summary>
+    LabelTable,
     Mz3,
 }
 
@@ -40,7 +42,14 @@ public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null, int? Q
 /// <summary>A file in a record. <see cref="MeshStyle"/> is set for mz3 files only.</summary>
 public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle? MeshStyle = null);
 
-public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files);
+/// <summary>A record on the server: one upload's files. <see cref="Name"/> is set once someone renames it, else null.</summary>
+public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files, string? Name = null);
+
+/// <summary>
+/// One structure in a job's label table (file type <c>label_table</c>): its name, the label id of the organ it is
+/// part of (a kidney cyst's kidney) or null, and its volume in mL as the server measured it on the scan.
+/// </summary>
+public sealed record ApiLabel(string Name, int? Parent = null, double? Ml = null);
 
 /// <summary>
 /// Where one label's surface sits in a job's combined meshes (both styles share the geometry): its vertices and its
@@ -51,6 +60,9 @@ public sealed record ApiMeshPart(int Label, int FirstVertex, int VertexCount, in
 public sealed class HoloRepositoryApiException(HttpStatusCode status, string message) : Exception(message)
 {
     public HttpStatusCode Status { get; } = status;
+
+    /// <summary>The server has no such route: it is from before the feature was added and needs updating.</summary>
+    public bool Unsupported { get; init; }
 }
 
 /// <summary>
@@ -163,10 +175,86 @@ public sealed class HoloRepositoryApiClient : IDisposable
         return await ReadAsync<ApiJobStatus>(response, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The server's records. Files of a type (or mesh style) this app does not know are left out, as the contract asks,
+    /// so a server that adds one does not break the list.
+    /// </summary>
     public async Task<IReadOnlyList<ApiRecord>> GetRecordsAsync(CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(HttpMethod.Get, "records", null, cancellationToken).ConfigureAwait(false);
-        return await ReadAsync<List<ApiRecord>>(response, cancellationToken).ConfigureAwait(false);
+        var records = await ReadAsync<List<WireRecord>>(response, cancellationToken).ConfigureAwait(false);
+        return records.Select(r => new ApiRecord(r.Id, r.Files.Select(ReadFile).OfType<ApiFileRecord>().ToList(),
+            string.IsNullOrWhiteSpace(r.Name) ? null : r.Name)).ToList();
+    }
+
+    private sealed record WireRecord(string Id, List<JsonElement> Files, string? Name = null);
+
+    /// <summary>The longest record name the server takes.</summary>
+    public const int MaxRecordName = 100;
+
+    /// <summary>
+    /// Renames a finished record (PATCH /records/{id}). The name is trimmed and must be 1 to <see cref="MaxRecordName"/>
+    /// characters; 404 when the record is gone, and <see cref="HoloRepositoryApiException.Unsupported"/> on a server
+    /// from before renaming.
+    /// </summary>
+    public async Task RenameRecordAsync(string id, string name, CancellationToken cancellationToken = default)
+    {
+        name = name.Trim();
+        if (name.Length is 0 or > MaxRecordName)
+            throw new ArgumentException($"A name must be 1 to {MaxRecordName} characters.", nameof(name));
+        using var content = JsonContent.Create(new { name }, options: Json);
+        using var response = await SendAsync(HttpMethod.Patch, $"records/{Uri.EscapeDataString(id)}", content, cancellationToken)
+            .ConfigureAwait(false);
+        await EnsureRecordChangedAsync(response, "rename", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Deletes a record and all its files (DELETE /records/{id}). 409 while its job is queued or running or one of its
+    /// files is open; 404 when it is already gone, and <see cref="HoloRepositoryApiException.Unsupported"/> on a server
+    /// from before deleting.
+    /// </summary>
+    public async Task DeleteRecordAsync(string id, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(HttpMethod.Delete, $"records/{Uri.EscapeDataString(id)}", null, cancellationToken)
+            .ConfigureAwait(false);
+        await EnsureRecordChangedAsync(response, "delete", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// As <see cref="EnsureSuccessAsync"/>, telling a missing record from a missing route. Both are 404: the server says
+    /// "No record {id}." for a record that is gone, and FastAPI says "Not Found" when the server has no PATCH or DELETE
+    /// on /records/{id} at all (before they were added, the path had no methods, so it answers 404, not 405).
+    /// </summary>
+    private static async Task EnsureRecordChangedAsync(HttpResponseMessage response, string action, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            string detail = DescribeError(response.StatusCode, body);
+            if (detail == "Not Found")
+                throw new HoloRepositoryApiException(response.StatusCode,
+                    $"This HoloRepository server can't {action} scans. It needs updating to a newer version.") { Unsupported = true };
+            throw new HoloRepositoryApiException(response.StatusCode, detail);
+        }
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static ApiFileRecord? ReadFile(JsonElement file)
+    {
+        try { return file.Deserialize<ApiFileRecord>(Json); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>A record's label table (<see cref="ApiFileType.LabelTable"/>), by label id.</summary>
+    public async Task<IReadOnlyDictionary<int, ApiLabel>> GetLabelTableAsync(string fileId, CancellationToken cancellationToken = default)
+    {
+        var bytes = await DownloadFileAsync(fileId, cancellationToken).ConfigureAwait(false);
+        var table = JsonSerializer.Deserialize<Dictionary<string, ApiLabel>>(bytes, Json)
+                    ?? throw new JsonException("The label table is empty.");
+        var byId = new Dictionary<int, ApiLabel>();
+        foreach (var (key, label) in table)
+            if (int.TryParse(key, out int id) && label is { Name: not null }) byId[id] = label;
+        return byId;
     }
 
     /// <summary>
