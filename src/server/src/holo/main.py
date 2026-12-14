@@ -270,7 +270,26 @@ async def download_file(file_id: str, request: Request) -> FileResponse:
     if (path := store.file_path(file_id)) is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, ErrorCode.file_not_found, f"No file {file_id}.")
     vary = {"Vary": "Accept-Encoding"} if file_id.partition("-")[2] in store.GZIPPED else {}
-    if "gzip" in request.headers.get("accept-encoding", "").lower() and (copy := store.gzipped_path(file_id)):
+    if accepts_gzip(request.headers.get("accept-encoding", "")) and (copy := store.gzipped_path(file_id)):
         return FileResponse(copy, media_type="application/octet-stream", filename=path.name,
                             headers={"Content-Encoding": "gzip", **vary})  # fmt: skip
     return FileResponse(path, media_type="application/octet-stream", filename=path.name, headers=vary)
+
+
+def accepts_gzip(header: str) -> bool:
+    """Whether an `Accept-Encoding` header (RFC 9110 12.5.3) takes gzip: listed (or as x-gzip) with a weight above 0,
+    or not listed and `*` is, with a weight above 0. `gzip;q=0` refuses it."""
+    weights = {}
+    for item in header.lower().split(","):
+        coding, *params = (part.strip() for part in item.split(";"))
+        weight = 1.0
+        for param in params:
+            name, _, value = param.partition("=")
+            if name.strip() == "q":
+                try:
+                    weight = float(value)
+                except ValueError:
+                    weight = 0.0  # malformed: not taken as consent
+        if coding:
+            weights["gzip" if coding == "x-gzip" else coding] = weight
+    return weights.get("gzip", weights.get("*", 0.0)) > 0
