@@ -122,9 +122,10 @@ let current = null, parts = [], names = {}, mode = "3d", editing = null, lastRec
 const hiddenLabels = new Set(), organAlpha = new Map(), statuses = [];
 const fetch = async () => ({ ok: true, json: async () => ({}) });
 const hasFile = () => true, clearMeshHover = () => {}, renderRecords = () => {}, renderOrgans = () => {};
-const applyMode = () => {}, setStatus = (text) => statuses.push(text), loadRecords = async () => [];
+const applyMode = () => {}, loadRecords = async () => [];
 const failure = async () => "failed";
-let loadMesh = async () => false;
+const setStatus = (text, kind = "") => { statuses.push(text); statusKinds.push(kind); };
+const statusKinds = [];
 let loading = Promise.resolve();
 """
 
@@ -134,6 +135,7 @@ def test_deleting_the_last_result_while_it_loads_leaves_nothing_on_screen():
         VIEWER_STUBS
         + viewer_functions("show", "load", "remove")
         + """
+const loadMesh = async () => false;  // a result without a mesh
 const scan = { id: "a" };
 show(scan);  // its volumes are still downloading
 await later(5);
@@ -151,6 +153,7 @@ def test_a_result_chosen_after_deleting_the_last_one_stays_on_screen():
         VIEWER_STUBS
         + viewer_functions("show", "load", "remove")
         + """
+const loadMesh = async () => false;  // a result without a mesh
 const scan = { id: "a" };
 show(scan);
 await later(5);
@@ -164,3 +167,22 @@ result = { volumes: nv.volumes.map((v) => v.url), current };
 """
     )
     assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
+
+
+def test_a_mesh_that_fails_to_load_leaves_the_slices_and_says_so():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh")
+        + """
+let meshKind = null;
+const NVMesh = { async loadFromUrl() { throw new Error("bad mz3"); } };
+await show({ id: "a" });
+result = { volumes: nv.volumes.map((v) => v.url), mode, status: statuses.at(-1), kind: statusKinds.at(-1) };
+"""
+    )
+    assert run_in_node(script) == {
+        "volumes": ["/files/a-ct", "/files/a-labels"],
+        "mode": "slices",
+        "status": "The 3D model couldn't be loaded (bad mz3): showing slices.",
+        "kind": "error",
+    }
