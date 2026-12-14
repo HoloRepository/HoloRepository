@@ -1,5 +1,6 @@
 import contextlib
 import gc
+import io
 import json
 import logging
 import math
@@ -408,6 +409,36 @@ def test_queued_and_running_jobs_cannot_be_deleted(start_server, tmp_path):
         wait(server, job_id, "done")
 
 
+def test_job_past_its_time_limit_fails_and_the_next_runs(start_server, tmp_path, monkeypatch):
+    engine = Engine(hold=True)
+    monkeypatch.setattr(runner, "limit", lambda size, addons, rates: 30.0 if engine.release.is_set() else 0.3)
+    server = start_server(engine=engine)
+    stuck = server.post(nifti(tmp_path)).json()["id"]
+    failed = wait(server, stuck, "error")
+    assert failed.msg == "The job took longer than its time limit of 1 minute and was stopped."
+    engine.release.set()  # the next job runs while the stuck one's thread is still out there
+    wait(server, server.post(nifti(tmp_path)).json()["id"], "done")
+    thread = next((t for t in threading.enumerate() if t.name == f"job-{stuck[:8]}"), None)
+    if thread is not None:
+        thread.join(5)
+    assert wait(server, stuck, "error").msg == failed.msg  # its own record didn't overwrite the failure
+    assert not (folder_of(stuck, tmp_path) / "labels.nii").exists()  # it stopped at the next stage
+
+
+def test_time_limit_from_the_estimate():
+    rates = eta.Rates(inference=1.0, preparing=0.0, finishing=0.0)
+    assert runner.limit(1000, [], rates) == 3000  # 3x the estimate
+    assert runner.limit(10, [], rates) == 600  # at least 10 minutes
+
+
+@pytest.mark.parametrize(("size", "rates"), [(None, eta.Rates(1.0, 0.0, 0.0)), (1000, None)])
+def test_time_limit_without_an_estimate(monkeypatch, size, rates):
+    monkeypatch.delenv("HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN", raising=False)
+    assert runner.limit(size, [], rates) == 7200
+    monkeypatch.setenv("HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN", "30")
+    assert runner.limit(size, [], rates) == 1800
+
+
 @pytest.mark.parametrize("file_id", ["0" * 32 + "-ct", "..-ct", "{job}-run.json", "{job}"])
 def test_unknown_files_and_jobs_get_404(server, tmp_path, file_id):
     job_id = server.post(nifti(tmp_path)).json()["id"]
@@ -482,6 +513,60 @@ def test_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
     assert_error(response, 413, "scan_too_large")
     assert response.json()["detail"] == "The scan has 480 voxels, over this server's limit of 479."
     assert not (tmp_path / "jobs").exists()
+
+
+def test_dicom_series_used_kept_in_run_json(server, tmp_path):
+    write_series(tmp_path / "scan", n=6, tags={"0008|103e": "Chest 1.5", "0018|0050": "1.5"})
+    job_id = server.post(zip_upload(tmp_path / "scan"), "dicom").json()["id"]
+    wait(server, job_id, "done")
+    run = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text())
+    assert (run["series"]["description"], run["series"]["thickness"], run["series"]["files"]) == ("Chest 1.5", 1.5, 6)
+
+
+def test_read_corrections_kept_in_run_json_warnings(server, tmp_path):
+    write_series(tmp_path / "scan", n=5, gaps=[2.5, 2.5, 5.0, 2.5])
+    job_id = server.post(zip_upload(tmp_path / "scan"), "dicom").json()["id"]
+    wait(server, job_id, "done")
+    run = json.loads((folder_of(job_id, tmp_path) / "run.json").read_text())
+    assert run["warnings"][0].startswith("1 missing or unevenly spaced slice filled in by interpolation")
+
+
+def test_dicom_over_voxel_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    write_series(tmp_path / "scan", n=6)  # 5 x 4 x 6 = 120 voxels
+    monkeypatch.setenv("HOLO_MAX_VOXELS", "119")
+    assert_error(server.post(zip_upload(tmp_path / "scan"), "dicom"), 413, "scan_too_large")
+
+
+def test_upload_over_size_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    response = server.post(io.BytesIO(bytes(2**20)))
+    assert_error(response, 413, "upload_too_large")
+    assert response.json()["detail"] == "The upload is over this server's limit of 1 MB."
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_without_length_cut_off_at_size_limit(server, tmp_path, monkeypatch):
+    """A chunked upload has no Content-Length: refused once the limit has arrived."""
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    pieces = (bytes(2**18) for _ in range(8))  # 2 MB
+    response = server.client.post(
+        "/new-job", content=pieces, headers={"content-type": "multipart/form-data; boundary=x"}
+    )
+    assert_error(response, 413, "upload_too_large")
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_upload_under_size_limit_accepted(server, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOLO_MAX_UPLOAD_MB", "1")
+    assert server.post(nifti(tmp_path)).status_code == 200
+
+
+def test_zip_over_file_limit_rejected_with_413(server, tmp_path, monkeypatch):
+    write_series(tmp_path / "s", n=6)
+    monkeypatch.setenv("HOLO_MAX_ZIP_FILES", "5")
+    response = server.post(zip_upload(tmp_path / "s"), "dicom")
+    assert_error(response, 413, "upload_too_large")
+    assert response.json()["detail"] == "The ZIP has 6 files, over this server's limit of 5"
 
 
 @pytest.mark.parametrize(

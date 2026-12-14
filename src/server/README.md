@@ -36,7 +36,9 @@ Data (model files, logs, jobs) lives in `HOLO_DATA_DIR`, by default the per-user
 curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver http://127.0.0.1:8000/new-job
 ```
 
-- `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413`.
+- `file_type`: `nifti`, or `dicom` for a ZIP of a DICOM folder. A file that isn't a readable CT gets `400`; a scan over the voxel limit `413` (`scan_too_large`), and an upload over an upload limit below `413` (`upload_too_large`).
+  A DICOM ZIP may hold a whole study: the server uses one series, ranked by its first file's tags. Localisers, non-CT series and series under 20 slices rank last; then original over derived (reformats, MIPs), axial over other planes, a soft-tissue kernel over a bone or lung one, slice thickness closest to 1.5 mm (the model's grid), the most files, the lowest series UID. A series that can't be used (over the voxel limit, more than 3 slices missing in a row, slices at the same position) gives way to the next; if none can, the reply gives the top series' reason. The series used (description, number, thickness, kernel) is kept in the job's `run.json`, as `series`.
+  Slices are put on a regular grid: a gantry tilt, or any sideways offset between slices, is straightened (each slice shifted back in its own plane, as dcm2niix does, onto a grid grown to keep every slice's pixels) and up to 3 missing or unevenly spaced slices in a row are filled in by linear interpolation at the series' usual spacing; either is said in `run.json`'s `warnings`. Multi-frame (Enhanced CT) files, one file holding every slice, are read with each frame placed by its own position.
 - `addons` (optional, repeat for each): TotalSegmentator models run after NV-Segment-CT, each adding structures to the label map. Skipped when its organ isn't in the scan (under 2 mL); a failed add-on doesn't fail the job.
 - Swagger UI (`/docs`) sends several list items as one comma-separated value, which is rejected; use `curl` to request several add-ons.
 
@@ -82,9 +84,15 @@ While a job waits or runs, `GET /job-status` also gives `queue_position` and `et
 | `HOLO_DATA_DIR` | per-user app-data folder | models, logs, jobs |
 | `HOLO_LOG_LEVEL` | `INFO` | `debug` for more detail |
 | `HOLO_MAX_VOXELS` | `200000000` | largest scan a job takes; larger uploads get `413` |
+| `HOLO_MAX_UPLOAD_MB` | `8192` | largest upload as sent; refused while it arrives, before it fills the disk |
+| `HOLO_MAX_EXTRACTED_MB` | `16384` | largest a ZIP's contents, or a `.nii.gz` image, may be once unpacked |
+| `HOLO_MAX_ZIP_FILES` | `50000` | most files a DICOM ZIP may hold |
+| `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN` | `120` | time limit for a job with no estimate (see below) |
 | `HOLO_TOTALSEG_LICENSE` | unset | your TotalSegmentator licence number, for the licensed add-ons (see Jobs) |
 
-The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. There is no limit on upload size or ZIP contents yet; a new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
+The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. The upload limits are disk guards: one series is under 0.5 GB unpacked (200 M voxels of 2-byte pixels), but a whole study exported in one ZIP (several contrast phases at 0.6 mm, reformats) can pass 2 GB and 10,000 files, and the server picks one series from it. They stop a runaway upload or a ZIP bomb, which unpacks to terabytes, without refusing real studies. A new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
+
+Each job has a time limit: 3 × its own estimate (from this machine's learned speeds), at least 10 minutes. A job with no estimate yet (a device type with no measured speeds before its first job, or a scan whose size couldn't be worked out) gets `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN`, long enough for a large scan on a slow CPU. A job past its limit is marked failed (`error`, saying so) and the next job starts. Python can't stop the stuck job's thread: it stops itself at its next stage and writes nothing more, but until then it may hold device memory, so the next job can run short of it; restart the server if jobs keep failing this way.
 
 ## Tests
 

@@ -1,13 +1,14 @@
-import math
+import json
 from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BeforeValidator
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from holo import viewer
-from holo.ct_input import UploadError, read_upload
+from holo.ct_input import ScanTooLarge, UploadError, UploadTooLarge, read_scan
 from holo.jobs import pipeline, runner, store
 from holo.log import setup_logging
 from holo.models import (
@@ -22,7 +23,7 @@ from holo.models import (
     Status,
     UploadType,
 )
-from holo.settings import max_voxels
+from holo.settings import max_upload_bytes
 
 DESCRIPTION = """
 The API accepts one ZIP archive of DICOM files or one NIfTI file, segments it with a
@@ -66,6 +67,62 @@ class ApiError(HTTPException):
         self.code = code
 
 
+class UploadLimit:
+    """Refuses a `/new-job` upload over max_upload_bytes() with 413 `upload_too_large`: at once when its
+    Content-Length says so, else as soon as that much has arrived. The body is spooled to disk before the endpoint
+    runs, so this is what keeps a huge upload from filling it."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] != "/new-job":
+            await self.app(scope, receive, send)
+            return
+        limit = max_upload_bytes()
+        length = dict(scope["headers"]).get(b"content-length", b"")
+        if length.isdigit() and int(length) > limit:
+            await self.refuse(send, limit)
+            return
+        received, refused = 0, False
+
+        async def counted() -> Message:
+            nonlocal received, refused
+            message = await receive()
+            if message["type"] == "http.request" and not refused:
+                received += len(message.get("body", b""))
+                if received > limit:
+                    refused = True
+                    await self.refuse(send, limit)
+                    return {"type": "http.disconnect"}  # the app stops reading
+            return message
+
+        async def unless_refused(message: Message) -> None:
+            if not refused:
+                await send(message)
+
+        try:
+            await self.app(scope, counted, unless_refused)
+        except Exception:
+            if not refused:  # else the app only failed on the cut-off body; the client has its 413
+                raise
+
+    @staticmethod
+    async def refuse(send: Send, limit: int) -> None:
+        body = json.dumps(
+            {
+                "detail": f"The upload is over this server's limit of {limit / 2**20:,.0f} MB.",
+                "code": ErrorCode.upload_too_large,
+            }
+        ).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})  # fmt: skip
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(UploadLimit)
+
+
 @app.exception_handler(ApiError)
 async def _api_error(request: Request, error: ApiError) -> JSONResponse:
     return JSONResponse(
@@ -87,7 +144,11 @@ app.include_router(viewer.router)
             "model": ErrorReply,
             "description": "`unreadable_scan`: the upload isn't a readable CT (`detail` says why).",
         },
-        413: {"model": ErrorReply, "description": "`scan_too_large`: the scan has more voxels than this server takes."},
+        413: {
+            "model": ErrorReply,
+            "description": "`scan_too_large`: the scan has more voxels than this server takes. `upload_too_large`: the "
+            "upload is over one of this server's limits (size as sent, size unpacked, files in a ZIP).",
+        },
     },
 )
 def create_job(
@@ -112,19 +173,20 @@ def create_job(
     fails here; processing then runs in the background (poll `GET /job-status`).
     """
     try:
-        ct = read_upload(file.file, file_type)
+        ct, series, corrected = read_scan(file.file, file_type)
+    except ScanTooLarge as error:
+        raise ApiError(status.HTTP_413_CONTENT_TOO_LARGE, ErrorCode.scan_too_large, str(error)) from error
+    except UploadTooLarge as error:
+        raise ApiError(status.HTTP_413_CONTENT_TOO_LARGE, ErrorCode.upload_too_large, str(error)) from error
     except UploadError as error:
         raise ApiError(status.HTTP_400_BAD_REQUEST, ErrorCode.unreadable_scan, str(error)) from error
-    voxels, limit = math.prod(ct.GetSize()), max_voxels()
-    if voxels > limit:
-        raise ApiError(
-            status.HTTP_413_CONTENT_TOO_LARGE,
-            ErrorCode.scan_too_large,
-            f"The scan has {voxels:,} voxels, over this server's limit of {limit:,}.",
-        )
     job_id, folder = store.new_job_folder()
     store.write_run(folder, store.RunRecord(job=job_id, status=Status.in_queue))
-    runner.submit(pipeline.Job(job_id, ct, model, tuple(dict.fromkeys(addons)), folder))
+    runner.submit(
+        pipeline.Job(
+            job_id, ct, model, tuple(dict.fromkeys(addons)), folder, series and series.record(), tuple(corrected)
+        )
+    )
     return Job(id=job_id)
 
 

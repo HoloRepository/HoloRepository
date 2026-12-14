@@ -63,6 +63,7 @@ class RunRecord(BaseModel):
     model: SegmentationModel | None = None
     voxels: int | None = None
     ct: CTGeometry | None = None
+    series: dict[str, Any] | None = None  # DICOM uploads: the series used, as its first file describes it
     versions: dict[str, Any] | None = None
     addons: AddonOutcome | None = None
     engine: dict[str, Any] | None = None

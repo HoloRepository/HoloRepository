@@ -108,11 +108,12 @@ the bytes they hand over are the same either way.
 What went wrong, for clients to act on. Each value stays the same between versions; `detail` is for people and
 may be reworded.
 
-`unreadable_scan` (400), `scan_too_large` (413), `job_not_found` (404, `GET /job-status`), `record_not_found`
+`unreadable_scan` (400), `scan_too_large` (413, more voxels than the server takes), `upload_too_large` (413, over
+one of its upload limits: size as sent, size unpacked, files in a ZIP; `detail` says which), `job_not_found` (404, `GET /job-status`), `record_not_found`
 (404, renaming or deleting a record), `file_not_found` (404, `GET /files/{file_id}`), `job_not_finished` (409, a
 queued or running job can't be deleted), `file_in_use` (409, one of the record's files is open: try again later).
 
-Values: `unreadable_scan`, `scan_too_large`, `job_not_found`, `record_not_found`, `file_not_found`, `job_not_finished`, `file_in_use`
+Values: `unreadable_scan`, `scan_too_large`, `upload_too_large`, `job_not_found`, `record_not_found`, `file_not_found`, `job_not_finished`, `file_in_use`
 
 ### `ErrorReply`
 
