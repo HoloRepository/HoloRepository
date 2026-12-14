@@ -1,5 +1,9 @@
 import json
+import re
+import shutil
+import subprocess
 
+import pytest
 from fastapi.testclient import TestClient
 
 from holo.jobs import store
@@ -68,3 +72,117 @@ def test_viewer_renames_and_deletes_with_the_records_endpoints():
     assert {("PATCH", "/records/{id}"), ("DELETE", "/records/{id}")} <= routes
     assert 'fetch(`/records/${record.id}`, {\n    method: "PATCH"' in VIEWER_HTML
     assert 'fetch(`/records/${record.id}`, { method: "DELETE" })' in VIEWER_HTML
+
+
+# ---------------------------------------------------------------- the viewer's script, run in Node
+
+NODE = shutil.which("node")
+
+
+def viewer_functions(*names: str) -> str:
+    """The viewer script's top-level functions of these names, as source: each runs against the test's stubs."""
+    from holo.viewer import VIEWER_HTML
+
+    found = []
+    for name in names:
+        start = re.search(rf"^(?:async )?function {name}\(", VIEWER_HTML, re.MULTILINE)
+        assert start, name
+        depth, opening = 0, VIEWER_HTML.index("{", VIEWER_HTML.index(")", start.end()))
+        for end in range(opening, len(VIEWER_HTML)):  # braces balance in this script, template literals included
+            depth += {"{": 1, "}": -1}.get(VIEWER_HTML[end], 0)
+            if depth == 0:
+                break
+        found.append(VIEWER_HTML[start.start() : end + 1])
+    return "\n".join(found)
+
+
+def run_in_node(script: str) -> dict:
+    """Runs `script` (an async module body that sets `result`) and returns `result`."""
+    if NODE is None:
+        pytest.skip("Node isn't installed")
+    module = f"let result;\n{script}\nconsole.log(JSON.stringify(result));"
+    done = subprocess.run(
+        [NODE, "--input-type=module", "-e", module], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+# A NiiVue whose loads finish later (as a download does) and only then add their volumes; fetch answers empty.
+VIEWER_STUBS = """
+const later = (ms) => new Promise((done) => setTimeout(done, ms));
+const nv = {
+  meshes: [], volumes: [],
+  async loadVolumes(volumes) { await later(30); this.volumes = [...volumes]; },  // replaces, as NiiVue does
+  removeMesh(m) { this.meshes.splice(this.meshes.indexOf(m), 1); },
+  removeVolume(v) { this.volumes.splice(this.volumes.indexOf(v), 1); },
+  updateGLVolume() {},
+};
+let current = null, parts = [], names = {}, mode = "3d", editing = null, lastRecords = [];
+const hiddenLabels = new Set(), organAlpha = new Map(), statuses = [];
+const fetch = async () => ({ ok: true, json: async () => ({}) });
+const hasFile = () => true, clearMeshHover = () => {}, renderRecords = () => {}, renderOrgans = () => {};
+const applyMode = () => {}, loadRecords = async () => [];
+const failure = async () => "failed";
+const setStatus = (text, kind = "") => { statuses.push(text); statusKinds.push(kind); };
+const statusKinds = [];
+let loading = Promise.resolve();
+"""
+
+
+def test_deleting_the_last_result_while_it_loads_leaves_nothing_on_screen():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "remove")
+        + """
+const loadMesh = async () => false;  // a result without a mesh
+const scan = { id: "a" };
+show(scan);  // its volumes are still downloading
+await later(5);
+await remove(scan);
+await loading;
+await later(50);  // past the load's own finish, wherever it was queued
+result = { volumes: nv.volumes.length, current };
+"""
+    )
+    assert run_in_node(script) == {"volumes": 0, "current": None}
+
+
+def test_a_result_chosen_after_deleting_the_last_one_stays_on_screen():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "remove")
+        + """
+const loadMesh = async () => false;  // a result without a mesh
+const scan = { id: "a" };
+show(scan);
+await later(5);
+const removed = remove(scan);
+await later(1);
+await show({ id: "b" });  // chosen before the clearing's turn (a new upload, say)
+await removed;
+await loading;
+await later(50);
+result = { volumes: nv.volumes.map((v) => v.url), current };
+"""
+    )
+    assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
+
+
+def test_a_mesh_that_fails_to_load_leaves_the_slices_and_says_so():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh")
+        + """
+let meshKind = null;
+const NVMesh = { async loadFromUrl() { throw new Error("bad mz3"); } };
+await show({ id: "a" });
+result = { volumes: nv.volumes.map((v) => v.url), mode, status: statuses.at(-1), kind: statusKinds.at(-1) };
+"""
+    )
+    assert run_in_node(script) == {
+        "volumes": ["/files/a-ct", "/files/a-labels"],
+        "mode": "slices",
+        "status": "The 3D model couldn't be loaded (bad mz3): showing slices.",
+        "kind": "error",
+    }
