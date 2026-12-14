@@ -75,7 +75,14 @@ nonisolated struct ServerClient: Sendable {
     func checkConnection() async throws {
         var request = URLRequest(url: url("openapi.json"))
         request.timeoutInterval = 10
-        let data = try await send(request)
+        let data: Data
+        do {
+            data = try await send(request)
+        } catch let error as ServerError where (400..<500).contains(error.status ?? 0) {
+            // Something answered, but not with the API description: another web server, or an address with a
+            // path (copied from the server's /docs page, say). A server fault (5xx) keeps its own message.
+            throw ServerError("That address answered, but it isn't a HoloRepository server. Use just the server's host and port, like \(Self.defaultAddress).")
+        }
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let paths = object["paths"] as? [String: Any],
               Self.requiredRoutes.allSatisfy({ paths[$0] != nil }) else {
@@ -222,6 +229,9 @@ extension ServerClient {
         let files: [FileRecord]
         /// The name given with `PATCH /records/{id}`; nil until renamed (and on older servers).
         let name: String?
+
+        /// Whether the job has a CT to show (a record without one has no results).
+        var hasResults: Bool { files.contains { $0.fileType == "nifti" } }
     }
 
     nonisolated struct FileRecord: Codable, Sendable, Hashable {

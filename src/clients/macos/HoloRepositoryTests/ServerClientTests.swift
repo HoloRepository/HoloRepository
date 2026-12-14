@@ -49,6 +49,29 @@ struct ServerClientTests {
         }
     }
 
+    @Test func anAddressWithAPathOrAnotherWebServerSaysItIsNotOne() async throws {
+        try await PretendServer.run({ _ in .notFound }) {
+            let docs = try #require(ServerClient(address: "http://127.0.0.1:59999/docs"))
+            let error = await #expect(throws: ServerError.self) { try await docs.checkConnection() }
+            #expect(error?.message == "That address answered, but it isn't a HoloRepository server. Use just the server's host and port, like \(ServerClient.defaultAddress).")
+        }
+        try await PretendServer.run({ _ in PretendServer.Reply(status: 404, body: Data("<html>Not here</html>".utf8), contentType: "text/html") }) {
+            let error = await #expect(throws: ServerError.self) { try await client.checkConnection() }
+            #expect(error?.message.hasPrefix("That address answered, but it isn't a HoloRepository server.") == true)
+        }
+    }
+
+    @Test func aServerFaultWhileCheckingKeepsItsOwnMessage() async throws {
+        try await PretendServer.run({ _ in .json(#"{"detail": "The database is locked."}"#, status: 500) }) {
+            let error = await #expect(throws: ServerError.self) { try await client.checkConnection() }
+            #expect(error?.message == "The database is locked.")
+        }
+        try await PretendServer.run({ _ in PretendServer.Reply(status: 502, body: Data("<html>Bad gateway</html>".utf8), contentType: "text/html") }) {
+            let error = await #expect(throws: ServerError.self) { try await client.checkConnection() }
+            #expect(error?.message == "The server returned an error (502).")
+        }
+    }
+
     // MARK: - Jobs
 
     @Test func aWaitingJobsPlaceAndTimeLeftAreRead() async throws {
