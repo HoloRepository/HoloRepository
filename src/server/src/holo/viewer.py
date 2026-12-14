@@ -65,44 +65,54 @@ VIEWER_HTML = """<!doctype html>
 <title>HoloRepository Viewer</title>
 <style>
   :root {
-    --bg: #0e1116; --panel: #161b22; --line: #2a313c; --text: #e6e9ee; --muted: #8b95a3;
-    --accent: #4f8cff; --ok: #3fb68b; --err: #f0616d; --warn: #e3a948;
+    color-scheme: light dark;
+    --bg: light-dark(#ececee, #0b0b0d);
+    --panel: light-dark(#ffffffe6, #1c1c20e6);
+    --line: light-dark(#00000014, #ffffff1a);
+    --text: light-dark(#18181b, #f4f4f5);
+    --muted: light-dark(#65656e, #a1a1aa);
+    --accent: light-dark(#2563eb, #60a5fa);
+    --shadow: 0 1px 2px #0001, 0 8px 28px light-dark(#0002, #0008);
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
-    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
-  body { display: grid; grid-template-columns: 300px minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); }
-  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 16px; overflow-y: auto;
-    display: flex; flex-direction: column; gap: 20px; }
-  h1 { font-size: 16px; margin: 0; }
-  h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 8px; }
-  label { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
-  input[type=file] { width: 100%; color: var(--muted); }
-  input[type=range] { flex: 1; }
-  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 12px;
-    font: inherit; cursor: pointer; }
+  [hidden], #status:empty { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.4 "Instrument Sans", system-ui, sans-serif; }
+  .float { background: var(--panel); box-shadow: var(--shadow); border-radius: 20px;
+    backdrop-filter: blur(20px) saturate(1.4); }
+  button, input { font: inherit; color: inherit; accent-color: var(--text); }
+  button { border: 0; background: transparent; padding: 0 14px; height: 32px;
+    border-radius: 16px; cursor: pointer; font-weight: 500; }
   button:disabled { opacity: .5; cursor: default; }
-  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
-  .seg + .seg { margin-top: 6px; }
-  .seg button { flex: 1; background: transparent; color: var(--muted); border-radius: 0; }
-  .seg button.on { background: var(--line); color: var(--text); }
-  #status { min-height: 20px; color: var(--muted); }
-  #status.done { color: var(--ok); } #status.error { color: var(--err); } #status.busy { color: var(--warn); }
+  button.float { height: 40px; }
+  #topbar { position: fixed; top: 12px; left: 12px; display: flex; gap: 8px; align-items: center; }
+  #toolbar, .seg, label { display: flex; align-items: center; gap: 8px; }
+  #toolbar { padding: 4px 14px 4px 4px; color: var(--muted); }
+  #toolbar input { width: 110px; margin: 0; }
+  .seg { gap: 2px; }
+  button:hover, button.on { background-color: var(--line); color: var(--text); }
+  #scans, #organ-sidebar { position: fixed; inset: 12px 12px 12px auto; width: min(340px, 100% - 24px);
+    overflow: auto; border-radius: 24px; }
+  #scans { inset: 60px auto auto 12px; margin: 0; max-height: calc(100% - 72px);
+    border: 0; padding: 18px; color: inherit; }
+  h2 { font-size: 14px; margin: 0 0 10px; }
+  #scans section + section { margin-top: 20px; }
+  #upload { display: grid; gap: 10px; }
+  input[type=file] { width: 100%; color: var(--muted); }
+  #run { background: var(--text); color: var(--bg); }
+  #status { position: fixed; bottom: 12px; left: 12px; margin: 0; padding: 8px 14px;
+    max-width: calc(100% - 24px); overflow-wrap: anywhere; }
+  #status.error { color: light-dark(#bc2334, #ff929e); }
   #records { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   #records button { width: 100%; text-align: left; background: transparent; color: var(--text);
     border: 1px solid var(--line); font-family: ui-monospace, monospace; font-size: 12px; }
   #records button.on { border-color: var(--accent); }
-  #organ-sidebar { width: 260px; min-height: 0; overflow: auto; background: var(--panel);
-    border-left: 1px solid var(--line); }
   #organ-sidebar > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center;
     justify-content: space-between; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line);
     background: var(--panel); }
   #organ-title { margin: 0; color: var(--text); font-size: 14px; letter-spacing: normal; text-transform: none; }
-  #open-organs, #close-organs { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
-  #open-organs:hover, #close-organs:hover { background: var(--line); }
-  #close-organs { padding: 5px 8px; }
   #organ-search { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px;
-    background: var(--bg); color: var(--text); font: inherit; color-scheme: dark; }
+    background: var(--bg); color: var(--text); font: inherit; }
   #organ-panel { padding: 12px; }
   #organ-list { margin-top: 12px; }
   .organ-group { position: relative; }
@@ -125,25 +135,33 @@ VIEWER_HTML = """<!doctype html>
   .organ-swatch { width: 20px; height: 20px; border: 1px solid #ffffff30; border-radius: 4px;
     background-position: center; background-size: cover; }
   .empty { color: var(--muted); }
-  main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  main { position: fixed; inset: 0; }
+  canvas { width: 100%; height: 100%; display: block; touch-action: none; }
   #hover { position: absolute; left: 12px; bottom: 10px; color: var(--muted); font-size: 12px; pointer-events: none; }
-  #viewport-controls { position: absolute; right: 12px; top: 10px; display: grid; justify-items: end;
-    gap: 8px; pointer-events: none; }
-  #open-organs { pointer-events: auto; }
-  #meshHover { padding: 4px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line);
-    font-size: 12px; }
-  @media (max-width: 860px) {
-    body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 60vh auto; }
-    aside { border-right: 0; border-bottom: 1px solid var(--line); }
-    #organ-sidebar { width: 100%; border-left: 0; border-top: 1px solid var(--line); }
+  #open-organs { position: fixed; right: 12px; top: 12px; }
+  #meshHover { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+    padding: 6px 12px; pointer-events: none; white-space: nowrap; }
+  @media (min-width: 721px) { body.panel-open main { right: 352px; } }
+  @media (max-width: 960px) {
+    #organ-sidebar { top: 108px; }
+  }
+  @media (max-width: 720px) {
+    #topbar { flex-wrap: wrap; right: 12px; }
+    #toolbar { flex-basis: 100%; justify-content: space-between; }
+    #toolbar input { width: clamp(50px, 26vw, 110px); }
+    button { padding: 0 10px; }
+    #organ-sidebar { width: auto; inset: 52% 12px 12px; }
+    body.panel-open main { bottom: 48%; }
   }
 </style>
 </head>
 <body>
-<aside>
-  <h1>HoloRepository Viewer</h1>
-
+<main>
+  <canvas id="gl"></canvas>
+  <div id="hover"></div>
+  <div class="float" id="meshHover" hidden></div>
+</main>
+<aside class="float" id="scans" popover aria-label="Scans">
   <section>
     <h2>New job</h2>
     <form id="upload">
@@ -152,21 +170,7 @@ VIEWER_HTML = """<!doctype html>
       <label><input type="checkbox" name="addons" value="liver"> Liver vessels add-on</label>
       <button id="run" type="submit">Segment</button>
     </form>
-    <p id="status"></p>
-  </section>
 
-  <section>
-    <h2>View</h2>
-    <div class="seg" id="mode">
-      <button data-mode="3d" class="on">3D mesh</button>
-      <button data-mode="slices">Slices</button>
-    </div>
-    <div class="seg" id="style">
-      <button data-style="textured" class="on">Textures</button>
-      <button data-style="coloured">Colours</button>
-    </div>
-    <label>Labels <input id="labelOpacity" type="range" min="0" max="1" step="0.05" value="0.5"></label>
-    <label>Mesh <input id="meshOpacity" type="range" min="0" max="1" step="0.05" value="1"></label>
   </section>
 
   <section>
@@ -175,16 +179,29 @@ VIEWER_HTML = """<!doctype html>
   </section>
 </aside>
 
-<main>
-  <canvas id="gl"></canvas>
-  <div id="hover"></div>
-  <div id="viewport-controls">
-    <button id="open-organs" type="button" aria-controls="organ-sidebar" aria-expanded="false">Organs</button>
-    <div id="meshHover" hidden></div>
+<p class="float" id="status" role="status"></p>
+<div id="topbar">
+  <button class="float" popovertarget="scans">Scans</button>
+  <div class="float seg" id="mode">
+    <button data-mode="3d" class="on">3D mesh</button>
+    <button data-mode="slices">Slices</button>
   </div>
-</main>
-
-<section id="organ-sidebar" aria-labelledby="organ-title" hidden>
+  <div class="float" id="toolbar">
+    <div class="seg" id="style">
+      <button data-style="textured" class="on">Textures</button>
+      <button data-style="coloured">Colours</button>
+    </div>
+    <label hidden>Labels <input id="labelOpacity" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+    <label title="Model opacity">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5-2 1.6-3 3.5-3 5.5a7 7 0 0 0 7 7z"/>
+      </svg>
+      <input id="meshOpacity" type="range" min="0" max="1" step="0.05" value="1" aria-label="Model opacity">
+    </label>
+  </div>
+</div>
+<button class="float" id="open-organs" aria-controls="organ-sidebar" aria-expanded="false">Organs</button>
+<section class="float" id="organ-sidebar" aria-labelledby="organ-title" hidden>
   <header>
     <h2 id="organ-title">Organs</h2>
     <button id="close-organs" type="button" aria-label="Close organs sidebar">Close</button>
@@ -207,19 +224,23 @@ VIEWER_HTML = """<!doctype html>
 import { Niivue, NVMesh, SLICE_TYPE, SHOW_RENDER } from "https://cdn.jsdelivr.net/npm/@niivue/niivue@0.69.0/dist/index.js";
 
 const $ = (id) => document.getElementById(id);
-function setOrganSidebar(open) {
+function setOrganSidebar(open, focus = true) {
+  document.body.classList.toggle("panel-open", open);
   $("organ-sidebar").hidden = !open;
   const button = $("open-organs");
   button.hidden = open;
   button.setAttribute("aria-expanded", String(open));
-  (open ? $("close-organs") : button).focus();
+  if (focus) (open ? $("close-organs") : button).focus();
 }
 $("open-organs").onclick = () => setOrganSidebar(true);
 $("close-organs").onclick = () => setOrganSidebar(false);
 
-const nv = new Niivue({ backColor: [0.055, 0.067, 0.086, 1], show3Dcrosshair: false, isColorbar: false,
+const dark = matchMedia("(prefers-color-scheme: dark)");
+const background = () => dark.matches ? [0.043, 0.043, 0.051, 1] : [0.925, 0.925, 0.933, 1];
+const nv = new Niivue({ backColor: background(), loadingText: "", show3Dcrosshair: false, isColorbar: false,
                         multiplanarShowRender: SHOW_RENDER.NEVER });
 await nv.attachTo("gl");
+dark.onchange = () => { nv.opts.backColor = background(); nv.drawScene(); };
 window.nv = nv; // for poking at the scene from the browser console
 let names = {}; // label id → {name, parent, ml}, from the job's labels.json
 let parts = [];
@@ -612,7 +633,7 @@ loadTissueTextures().catch((e) => console.warn("Tissue textures not loaded; text
 
 function setStatus(text, kind = "") {
   $("status").textContent = text;
-  $("status").className = kind;
+  $("status").className = `float ${kind}`;
 }
 
 const visibleParts = () => parts.filter(({ label }) => !hiddenLabels.has(label) && alphaOf(label) > 0);
@@ -906,8 +927,11 @@ $("hide-organs").onclick = () => setOrgansVisible(parts, false);
 function applyMode() {
   clearMeshHover();
   document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
-  if (!nv.volumes.length) return;
   const slices = mode === "slices";
+  $("style").hidden = slices;
+  $("meshOpacity").parentElement.hidden = slices;
+  $("labelOpacity").parentElement.hidden = !slices;
+  if (!nv.volumes.length) return;
   nv.setOpacity(0, slices ? 1 : 0);
   if (nv.volumes[1]) nv.setOpacity(1, slices ? Number($("labelOpacity").value) : 0);
   // NiiVue draws meshes on 2D slices too, where they would cover the CT
@@ -919,6 +943,7 @@ function applyMode() {
 // partway through, stops, so its late files don't land on top of the result now selected.
 let loading = Promise.resolve();
 function show(record) {
+  $("scans").hidePopover();
   clearMeshHover();
   current = record.id;
   renderRecords(lastRecords);
@@ -1042,6 +1067,7 @@ $("upload").onsubmit = async (event) => {
   for (const box of document.querySelectorAll("input[name=addons]:checked")) form.append("addons", box.value);
   $("run").disabled = true;
   try {
+    $("scans").hidePopover();
     setStatus("Uploading…", "busy");
     const r = await fetch("/new-job", { method: "POST", body: form });
     const body = await r.json();
@@ -1087,7 +1113,12 @@ $("meshOpacity").oninput = () => {
 };
 
 const records = await loadRecords();
-if (records.length) show(records[0]).catch((e) => setStatus(String(e), "error"));
+if (records.length) {
+  setOrganSidebar(matchMedia("(min-width: 961px)").matches, false);
+  show(records[0]).catch((e) => setStatus(String(e), "error"));
+} else {
+  $("scans").showPopover();
+}
 </script>
 </body>
 </html>
