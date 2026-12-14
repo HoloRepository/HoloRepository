@@ -14,10 +14,10 @@ Native iOS client for HoloRepository (UCL IXN). It shows the HoloRepository serv
 
 ## Server
 - The HoloRepository server is in `src/server`; its API is `src/server/API contract.md` (generated from the code; don't edit it). The app only reads: `GET /records` and `GET /files/{id}`. No uploads, no authentication.
-- A record's files: `nifti` (the CT), `nifti_segmented` (label map), `label_table` (labels.json: `{"<value>": {"name", "parent", "ml", "tissue"}}`, the server's names and volumes; newer servers add `tissue`), and `mz3` meshes in a `coloured` or `textured` style. A record may have a `name` (newer servers); otherwise it's shown as "Scan <first 8 of id>".
-- `Core/Services/HoloServerAPI.swift`: `API…` types copy the contract exactly and stay separate from the app's models; unknown file types decode as `.unknown`. `HoloServerClient` reads; `HoloServerSettings` keeps the address (default `http://127.0.0.1:8000` for the Simulator; a phone needs the Mac's network address and the server listening on the network); `ServerFileCache` downloads each file once into Caches/ServerFiles.
-- The server sends every organ in one mesh. `ServerMeshSplitter` (a port of the Windows client's; keep the two in step) splits it with the label map; `ServerOrgans` names the pieces from the record's `label_table`, falling back to the bundled `Resources/Server/server_labels.json` (a copy of the server's `labels.json`; refresh it when that changes). Volumes are the table's `ml`, else counted from the label map, shown as the server's viewer and the macOS app do ("1,520 mL", "4.2 mL", "< 0.1 mL"). Groups come from the table's `tissue` when it has one (`artery`/`vein` vessels, `bone`, `muscle`, anything else an organ), else from the name's words as the server's `tissue_of`; lesions by name first. If nothing can be split, the whole coloured mesh is shown. Drop the splitter if the server ever sends one mesh per organ.
-- `ServerScanLoader` uses the `textured` mesh when the record has one, else the `coloured` one. Textured pieces keep their vertex colours (ambient light in red, the tissue in green: `ServerTissue`) and are listed in `ServerOrgans.texturedIDs`; each organ's colour (list and slices) is its tissue's average texture colour, as in the macOS app. Lesions are never textured: they stay `Theme.lesion`. Bump `ServerOrgans.version` when the split or its output changes.
+- A record's files: `nifti` (the CT), `nifti_segmented` (label map, sent gzipped; URLSession unpacks it), `label_table` (labels.json: `{"<value>": {"name", "parent", "ml", "tissue"}}`, the server's names, volumes and tissues), `mesh_parts` (`[{"label", "first_vertex", "vertex_count", "first_face", "face_count"}]`: each structure's ranges in the textured mesh) and an `mz3` mesh in the `textured` style (older results may also, or only, have a `coloured` one, which the app doesn't use: a record without a textured mesh can't be opened). A record may have a `name`; otherwise it's shown as "Scan <first 8 of id>".
+- `Core/Services/HoloServerAPI.swift`: `API…` types copy the contract exactly and stay separate from the app's models; unknown file types decode as `.unknown`. `HoloServerClient` reads; `HoloServerSettings` keeps the address (default `http://127.0.0.1:8000` for the Simulator; a phone needs the Mac's network address and the server listening on the network); `ServerFileCache` downloads each file once into Caches/ServerFiles. Error replies carry a `code` (`APIErrorReply`): `record_not_found` and `file_not_found` mean the scan was deleted (`HoloServerError.scanDeleted`); a 404 without one means the address isn't a HoloRepository server (for `files/`, an older server's missing file).
+- The server sends every structure in one textured mesh. `ServerOrgans` cuts each one out with the record's `mesh_parts` (`SurfaceMesh.part`, in `MZ3.swift`) and names it from the `label_table`: its name, its volume (`ml`, shown as the server's viewer and the macOS app do: "1,520 mL", "4.2 mL", "< 0.1 mL") and its group. Groups follow the server's viewer, by tissue: `artery`/`vein` vessels, `bone`, `muscle`, `nerve`/`brain` nervous system, an organ's kind organs, `other` or unknown other structures; lesions (tumour, cancer, mass, cyst, lesion) are found by name first, because the server gives them `other` like the airway. A table without `tissue` (older jobs) uses the tissue baked into the mesh, as the server's viewer does. A record without `mesh_parts` (jobs meshed before it) is shown as the whole textured model. The label map is only for the slices.
+- Each cut-out piece keeps its vertex colours (ambient light in red, the tissue in green: `ServerTissue`) and is listed in `ServerOrgans.texturedIDs`; each organ's colour (list and slices) is its tissue's average texture colour, as in the macOS app. Lesions are never textured: they stay `Theme.lesion`. Bump `ServerOrgans.version` when the cut or its output changes.
 - `ServerScanLoader` gets a record ready for either viewer.
 
 ## QR codes and links
@@ -33,7 +33,7 @@ Native iOS client for HoloRepository (UCL IXN). It shows the HoloRepository serv
 - `ViewerSchemeHandler` serves the page and NiiVue from the bundle and downloaded files as `server/<name>` (`holo-viewer://app/…`). The page never uses the network.
 - **Doctor (`ServerScanViewerView`):** one large view with Axial / Coronal / Sagittal / 3D. 3D shows the organs (Structures sheet: show/hide, isolate, opacity, "Find an organ" to highlight). The CT is downloaded the first time a 2D view is chosen, with progress; the label map is coloured over it (marked `intent_code = 1002`, or the background is tinted). Measure: drag on a slice. Pin: a numbered pin with a short note at the crosshair. Pins and measurements are saved per record on this phone (`ScanAnnotationsStore`, Application Support/ScanAnnotations) and never sent to the server.
 - **Patient (`GuidedViewerView`):** 3D only, main organs first (bones and muscles hidden until "Show more"), a plain-language card, the name of the part tapped. No slices or clinician tools.
-- CT only. Structure ids are the server's label names (e.g. `"right kidney"`); groups: lesions, organs, vessels, bones, muscles. Lesions are always #FF2D95 (`Theme.lesion`), and nothing else uses that colour.
+- CT only. Structure ids are the server's label names (e.g. `"right kidney"`); groups: lesions, organs, vessels, bones, muscles, nervous system, other structures. Lesions are always #FF2D95 (`Theme.lesion`), and nothing else uses that colour.
 
 ## Debug launch arguments
 Xcode scheme arguments, or `xcrun simctl launch <device> uk.ac.ucl.holorepository <args>`:
@@ -51,7 +51,7 @@ HoloRepository/
 ├── Core/
 │   ├── Theme/      Theme.swift (colours, spacing, CardStyle)
 │   ├── Models/     Structure, StudyModel (the viewer's structures)
-│   ├── Services/   HoloServerAPI, ServerMeshSplitter, ServerOrgans, ServerScanLoader, ScanLink,
+│   ├── Services/   HoloServerAPI, MZ3, ServerOrgans, ServerScanLoader, ScanLink,
 │   │               OpenedScansStore, ScanAnnotationsStore
 │   └── Viewer/     ViewerBridge, ModelWebView, ViewerSchemeHandler
 ├── Features/
@@ -61,7 +61,7 @@ HoloRepository/
 │   ├── QR/         scanner, Scan QR tab, Show QR sheet, link opening
 │   └── Settings/   SettingsView (server address, switch view)
 ├── Components/     shared UI: ComingSoonView (unused leftovers: ScanThumbnail, ListCountHeader, ListSearchField)
-└── Resources/      Assets.xcassets, Server/server_labels.json, Viewer/ (holo_viewer.html, .js, holo_tissue.js, NiiVue, textures/)
+└── Resources/      Assets.xcassets, Viewer/ (holo_viewer.html, .js, holo_tissue.js, NiiVue, textures/)
 ```
 One view per file, named after the screen.
 
