@@ -113,14 +113,19 @@ const nv = {
   removeMesh(m) { this.meshes.splice(this.meshes.indexOf(m), 1); },
   removeVolume(v) { this.volumes.splice(this.volumes.indexOf(v), 1); },
   updateGLVolume() {},
+  addMesh(m) { this.meshes.push(m); },
+  setMeshShader() {},
 };
-let current = null, parts = [], names = {}, mode = "3d", editing = null, lastRecords = [];
+let NVMesh = { async loadFromUrl({ url }) { await later(10); return { url, pts: [] }; } };  // a mesh, downloaded
+const SOFT_SHADER = 0, partCentre = () => [0, 0, 0];
+let current = null, parts = [], names = {}, mode = "3d", preferredMode = "3d", editing = null, lastRecords = [];
+const element = () => ({ hidePopover() {}, showPopover() {}, disabled: false });
+const $ = element, document = { querySelector: element };
 const hiddenLabels = new Set(), organAlpha = new Map(), statuses = [];
 const fetch = async () => ({ ok: true, json: async () => ({}) });
 const hasFile = () => true, clearMeshHover = () => {}, renderRecords = () => {}, renderOrgans = () => {};
 const applyMode = () => {}, setStatus = (text) => statuses.push(text), loadRecords = async () => [];
 const failure = async () => "failed";
-let loadMesh = async () => false;
 let loading = Promise.resolve();
 """
 
