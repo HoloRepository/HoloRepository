@@ -55,9 +55,9 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - `core/api`: server API types (`ApiModels.kt`), Retrofit interface and client (`HoloServerApi.kt`), `ServerAddress`.
 - `core/data`: `AppContainer`, `SettingsRepository` (DataStore), `ServerRepository` (address + cached client),
   `OpenedScansStore` (the patient's scans, JSON file), `LinkOpener` (finds a link's record on its server),
-  `ServerFileCache` (downloads), `ServerOrgans` (organ names/colours/groups, split cache), `ServerScanLoader`
-  (download + split, falls back to the whole mesh), `ScanAnnotationsStore` (pins and measurements).
-- `core/mesh`: `MZ3` (read/write, gzip), `LabelMap` (NIfTI label map, memory-mapped), `ServerMeshSplitter`.
+  `ServerFileCache` (downloads), `ServerOrgans` (organ names/colours/groups, cut from mesh parts, cached),
+  `ServerScanLoader` (download + cut, falls back to the whole mesh), `ScanAnnotationsStore` (pins and measurements).
+- `core/mesh`: `MZ3` (read/write, gzip; `SurfaceMesh.part` cuts one structure out by its `mesh_parts` range).
 - `core/viewer`: `ViewerFiles` (asset origin and paths), `ViewerWebView`, `ViewerBridge`, `ViewerMessage`.
 - `core/model`: the app's own models (`AppRole`, `ScanLink`, `OpenedScan`, `Structure`, `StudyModel`).
 - `features/role`: `RoleChoiceScreen`, the first screen.
@@ -93,17 +93,25 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   release builds allow it only for 10.0.2.2, localhost and 127.0.0.1; the `debug` source set allows it everywhere
   so a phone can reach the Mac's Wi-Fi address.
 - CI: `.github/workflows/android-client.yml` runs `assembleDebug testDebugUnitTest` (JDK 17) on pull requests and
-  pushes to main that touch `src/clients/android/**`, the iOS `Resources/Viewer/**` or `server_labels.json`.
+  pushes to main that touch `src/clients/android/**` or the iOS `Resources/Viewer/**`.
 - Debug the page: `chrome://inspect` (WebView debugging is on in debug builds only).
 
 ## Server API
-- Contract: `src/server/API contract.md` (generated; don't edit). Read only, no authentication.
+- Contract: `src/server/API contract.md` (generated; don't edit). No authentication.
 - Used: `GET /records` (finished records, newest first; also how a link's record is found, as the API has no
-  `GET /records/{id}`) and `GET /files/{id}` (mesh, label map, label table, CT; 404 → "file not found").
+  `GET /records/{id}`), `GET /files/{id}` (textured mesh, mesh parts, label table, label map, CT), and for the
+  doctor `PATCH /records/{id}` (rename, `ApiRecordRename`) and `DELETE /records/{id}`. Never `POST /new-job`.
 - `core/api/ApiModels.kt` copies iOS `API…` types field for field: `ApiRecord(id, files, name?)`,
-  `ApiFileRecord(id, file_type, mesh_style?)`, `ApiFileType` (nifti, nifti_segmented, label_table, mz3),
-  `ApiMeshStyle` (coloured, textured). Unknown enum values decode as `Unknown`; `HoloJson` ignores unknown keys.
-  Keep them separate from the app's models.
+  `ApiFileRecord(id, file_type, mesh_style?)`, `ApiFileType` (nifti, nifti_segmented, label_table, mz3,
+  mesh_parts), `ApiMeshStyle` (textured; older results' `coloured` mesh isn't used), `ApiMeshPart`,
+  `ApiErrorReply`. Unknown enum values decode as `Unknown`; `HoloJson` ignores unknown keys. Keep them separate
+  from the app's models. A record without a textured mesh can't be opened ("No 3D model").
+- Errors (`HoloServerError.of`, as iOS): error replies carry a `code`; `record_not_found` / `file_not_found` mean
+  the scan was deleted (`ScanDeleted`); `job_not_finished` / `file_in_use` that it's busy (`ScanInUse`, 409); a 404
+  without a code means the address isn't a HoloRepository server (for `files/`, an older server's missing file:
+  `FileNotFound`; for `records/{id}` (`isRecordChange`), a server older than rename and delete:
+  `ServerNeedsUpdate`); 422 on a rename is `InvalidName`.
+- Names (`ApiRecord.validName`): trimmed, 1–100 characters counted as code points, as the server counts them.
 - A record with no `name` is shown as "Scan <first 8 of id>".
 - `HoloServerClient` (15 s connect, 60 s read) maps failures to `HoloServerError` with the iOS wording.
   `ServerRepository` keeps one client per address and rebuilds it when the address changes.
@@ -119,7 +127,13 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   sentence, no sample content.
 - Settings (both roles): HoloRepository server (address, Test connection), View, About (app version).
 - Scans: search (name or id), pull to refresh, loading / empty / error (address, Try again, Change server address).
-  Each row has "Show QR to patient"; tapping a row opens the viewer.
+  Each row has "Show QR to patient" and a menu with "Rename…" and "Delete from Server…" (iOS swipes); tapping a row
+  opens the viewer. Delete asks first (the iOS wording), then removes the scan's cached files
+  (`ServerFileCache.removeFiles`, every file named "<server>-<record>-…") and its `ScanAnnotations` file. A scan
+  already deleted elsewhere leaves the list. Dialogs: `features/scans/ScanActions.kt`.
+- Server dot (`ServerStatusRow`) above the list: green when `GET /records` answers, orange when it doesn't, grey while
+  checking; on load, when the address changes and every 30 s while the tab is started (`repeatOnLifecycle`); a failed
+  check keeps the list. Tap it for the address dialog.
 - My scans (patient): opened scans with name, "Added <date>" and server, newest first; menu › "Remove from this
   phone"; empty state "No scans yet" with "Scan a QR code".
 
@@ -145,7 +159,7 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - **One page, from iOS.** The page is `src/clients/ios/HoloRepository/Resources/Viewer/` (`holo_viewer.html`,
   `holo_viewer.js`, `holo_tissue.js`, NiiVue 0.69.0, `textures/`): the only copy. Don't restore `shared/viewer` or
   commit a second copy, and don't change the page for Android. `copy<Variant>ViewerAssets` in `app/build.gradle.kts`
-  copies it into generated assets `viewer/` at build time, plus `Resources/Server/server_labels.json`.
+  copies it into generated assets `viewer/` at build time.
 - Served by `WebViewAssetLoader` at `https://appassets.androidplatform.net/assets/viewer/holo_viewer.html`; server
   files at `/assets/viewer/server/<name>` from the cache folder (same origin, as the page's CSP needs). No file
   access, no navigation away; the WebView must be MATCH_PARENT (WRAP_CONTENT gives the page 0 height). Needs WebGL 2.
@@ -154,30 +168,46 @@ matching iOS files before writing each Android part, and copy their behaviour, w
   is the asset origin. `ViewerBridge` queues calls until "ready", and a new page ("ready" again, e.g. after rotation
   or the renderer dying) gets the scan, opacity, highlight, pins and slices again. The full list is at the top of
   `holo_viewer.js`:
-  - App → page: `loadCase` (structures with `mesh` and `textured`), `setVisible`, `setOpacity`, `highlight`,
-    `resetView`, `loadSlices`, `setView`, `setSlicePosition`, `setTool`, `setMeasurements`, `setPins`, `goTo`.
+  - App → page: `loadCase` (structures with `mesh` and `textured`, or a whole `mesh` with `meshTextured`), `setVisible`, `setOpacity`, `highlight`,
+    `resetView`, `loadSlices`, `setView`, `setSlicePosition`, `setTool`, `setMeasurements`, `setPins`, `goTo`,
+    `setStructureOpacity`, `setWindow`, `setLabelOpacity`, `setCamera`. A new page also gets the window preset,
+    organ colours and opacities per structure again.
   - Page → app (`ViewerMessage.parse`; unknown types ignored): `ready`, `tap`, `loaded`, `error`, `slicesLoaded`,
     `slicesError`, `slice`, `measured`, `pinTapped`, `log`.
 - **Cache** (`ServerFileCache`): the iOS flat layout `ServerFiles/<cacheKey>-<file id>.<ext>`, `cacheKey` = host
   with non-alphanumerics → `_` + `-port`. Downloads go to a `.part` file, then are renamed; cancellable; progress
-  Flow. Settings › Storage › Clear cache empties it.
-- **Mesh code** (`core/mesh`, `core/data/ServerOrgans.kt`, `ServerScanLoader.kt`): ports of iOS `MZ3`, `LabelMap`,
-  `ServerMeshSplitter`, `ServerOrgans`, `ServerTissue` and `ServerScanLoader`. **Keep them in step with iOS (and
-  the Windows client, which iOS ported from).** Checked on a real scan: same 42 pieces as iOS and the server's
-  mesh-parts.json, and the textured organ files are byte-identical to iOS's.
-  - The textured mesh (`mesh_style` textured) is used when the record has one, else the coloured one. Pieces keep
-    their vertex colours (ambient light in red, tissue index in green) via `MZ3.write(colours = true)` and are
-    listed in `ServerOrgans.texturedIDs`; the page draws them with the tissue shader. Each organ's colour (list and
-    slices) is its tissue's average texture colour (`ServerTissue.averageHex`). Lesions are never textured.
-  - Results are cached as `<server>-<record>-organs[-textured].json` + `-organ-<label>[-textured].mz3`; bump
-    `ServerOrgans.VERSION` (now 3, as iOS) when the split or its output changes. Any failure (or out of memory)
-    falls back to the whole coloured mesh.
-  - Names/groups: the record's label table, else bundled `server_labels.json`; lesions always `#FF2D95`.
-- **Doctor** (`ServerScanViewerScreen`): Axial / Coronal / Sagittal / 3D; the CT downloads on the first slice view;
-  organ colours on slices. Toolbar: Structures (search "Find an organ", Show all / Show relevant, tap a name to show
-  only it, Find to highlight and move the slices to it, show/hide, opacity per group), Measure (the WebView gets the
-  drag), Add pin (at the crosshair, note ≤ 280, organ name), Pins (and measurements), Reset view. Show QR in the top
-  bar. Visibility and highlight are kept while the viewer is open; the page keeps slices and 3D in step.
+  Flow. Settings › Storage › Clear cache empties it. The label map is downloaded with `keepGzip` (the app sends
+  `Accept-Encoding: gzip` itself, so OkHttp doesn't unpack it) and saved as `.nii.gz`: about 50 times smaller, with
+  a known size for the progress; NiiVue reads it as it is.
+- **Mesh code** (`core/mesh`, `core/data/ServerOrgans.kt`, `ServerScanLoader.kt`): ports of iOS `MZ3`,
+  `ServerOrgans`, `ServerTissue` and `ServerScanLoader`. **Keep them in step with iOS.**
+  - The server sends every structure in one textured mesh. `ServerOrgans` cuts each one out with the record's
+    `mesh_parts` (`SurfaceMesh.part`) and names it from the label table (name, `ml`, `tissue`). The label map is
+    only for the slices. A record without `mesh_parts` or a label table (older jobs), or any failure (or out of
+    memory), shows the whole textured mesh with the tissue shader.
+  - Pieces keep their vertex colours (ambient light in red, tissue index in green) via `MZ3.write(colours = true)`
+    and are listed in `ServerOrgans.texturedIDs`; the page draws them with the tissue shader. Each organ's colour
+    (list and slices) is its tissue's average texture colour (`ServerTissue.averageHex`). Lesions are never
+    textured and always `#FF2D95`.
+  - Groups by tissue, as the server's viewer (`ServerLabelCatalogue.group`): `artery`/`vein` Vessels, `bone`
+    Bones, `muscle` Muscles, `nerve`/`brain` Nervous system, an organ's kind Organs, `other` or unknown Other
+    structures. Lesions (tumour, cancer, mass, cyst, lesion) are found by name first, because the server gives them
+    `other` like the airway. A table without `tissue` (older jobs) uses the tissue baked into the mesh.
+  - Volumes: the table's `ml`, shown as "1,520 mL", "4.2 mL", "< 0.1 mL"; none if the table has none.
+  - Results are cached as `<server>-<record>-organs.json` + `-organ-<label>.mz3`; bump `ServerOrgans.VERSION` (now
+    5, as iOS) when the cut or its output changes.
+- **Doctor** (`ServerScanViewerScreen`): Axial / Coronal / Sagittal / 3D / All (the page's multiplanar grid; no
+  slider, measuring or pins there); the CT downloads on the first view that shows slices; organ colours on slices.
+  Toolbar: Structures, Measure (the WebView gets the drag), Add pin (at the crosshair, note ≤ 280, organ name), Pins
+  (and measurements), Display (`WindowPreset` brightness and contrast, Organ colours on or off, Look from
+  `CameraSide`, the iOS and macOS values), Reset view. Rename and Show QR in the top bar.
+- **Structures sheet:** groups with parts inside them (`core/model/StructureList.kt`, iOS `StructureGroupList`:
+  Vertebrae top to bottom, Ribs, Lung lobes, Heart with 2+ parts), matched by name as the server's viewer does (the
+  label table's `parent` only links a lesion to its organ). Tri-state tick boxes on groups and parts; search by the
+  start of any word, and Show these / Hide these act on what it found (else Show all, Show relevant, Hide all); tap a
+  name to show only it, Find to highlight, show/hide; opacity per group (slider, "Mixed" when its structures differ)
+  and per structure (touch and hold, or TalkBack actions). Tapping a structure in 3D opens the sheet at it
+  (`ViewerBridge.State.tapCount`, `StudyViewerModel.focus`). Visibility and highlight are kept while the viewer is open; the page keeps slices and 3D in step.
 - **Patient** (`features/patient/GuidedViewerScreen`, iOS `GuidedViewerView`): 3D only, textured; main organs first
   (bones and muscles hidden until "Show more"), the plain-language card, the name of the part tapped, Reset view.
   No slices, volumes, lists, measure, pins or Show QR.
@@ -198,6 +228,12 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - `android/3-viewer`: the iOS viewer page in a WebView, file cache, organ split, 4 views, measure, pins. **Done.**
 - `android/4-organs-patient`: textured organs (includes a merge of `ios/6-textures`), Structures sheet, Find an
   organ, patient guided view, final docs. **Done.**
+- `android/5-server-results` (#96; includes a merge of `ios/8-server-results`): new server results (textured mesh
+  only, organs from `mesh_parts`, groups by tissue, error codes, gzipped label map); no mesh splitter or bundled
+  label names. **Done.**
+- `android/6-scan-tools` (#<Android issue>; includes a merge of `ios/9-scan-tools`, #102): rename and delete on the
+  server, server dot, Display menu (presets, organ colours, Look from), All views, Structures parts, tick boxes,
+  opacity per structure and tap to find. **Done.**
 - Each branch starts from the previous one. Links must never change the saved server (as iOS on main), and
   downloaded files are cached per server.
 
@@ -207,10 +243,14 @@ matching iOS files before writing each Android part, and copy their behaviour, w
 - The launcher and splash icon are still the template's default.
 - Patient screens use the default font (iOS uses rounded; Android has no system rounded font).
 - Pins and measurements are only on that phone.
-- Large CT downloads may be slow on mobile data; splitting large meshes may be slow on older phones.
+- Large CT downloads may be slow on mobile data.
+- Results with only a coloured mesh (very old jobs) can't be opened; results without `mesh_parts` show as one whole
+  model (no organ list).
 - The emulator's default GPU is software (SwiftShader): textured 3D takes about a minute and can hang the GPU
   (the app stops responding when a sheet opens). Start it with `-gpu host` (the Mac's GPU): under 20 s.
 - The 57 texture images add about 4.5 MiB to the APK.
-- Annotations sheet rows use Edit/Delete buttons (iOS swipes).
+- Annotations sheet rows use Edit/Delete buttons (iOS swipes); Scans rows use a menu for Rename and Delete.
+- The server has no accounts, so any doctor can rename or delete any scan, for everyone.
+- In All, measuring and pins work in the single slice views only; brightness and contrast are presets only.
 - Patient: remove from My scans with the row's menu (iOS swipes; there is no swipe here).
 - 8 GB Mac: the emulator can stall ("System UI isn't responding"); stop Gradle daemons or reboot the emulator.

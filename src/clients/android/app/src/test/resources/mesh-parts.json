@@ -1,0 +1,296 @@
+[
+  {
+    "label": 1,
+    "first_vertex": 0,
+    "vertex_count": 108048,
+    "first_face": 0,
+    "face_count": 216096
+  },
+  {
+    "label": 3,
+    "first_vertex": 108048,
+    "vertex_count": 39062,
+    "first_face": 216096,
+    "face_count": 78120
+  },
+  {
+    "label": 4,
+    "first_vertex": 147110,
+    "vertex_count": 6632,
+    "first_face": 294216,
+    "face_count": 13256
+  },
+  {
+    "label": 5,
+    "first_vertex": 153742,
+    "vertex_count": 20768,
+    "first_face": 307472,
+    "face_count": 41532
+  },
+  {
+    "label": 6,
+    "first_vertex": 174510,
+    "vertex_count": 9434,
+    "first_face": 349004,
+    "face_count": 18864
+  },
+  {
+    "label": 7,
+    "first_vertex": 183944,
+    "vertex_count": 10558,
+    "first_face": 367868,
+    "face_count": 21112
+  },
+  {
+    "label": 8,
+    "first_vertex": 194502,
+    "vertex_count": 3194,
+    "first_face": 388980,
+    "face_count": 6384
+  },
+  {
+    "label": 9,
+    "first_vertex": 197696,
+    "vertex_count": 3736,
+    "first_face": 395364,
+    "face_count": 7468
+  },
+  {
+    "label": 10,
+    "first_vertex": 201432,
+    "vertex_count": 8360,
+    "first_face": 402832,
+    "face_count": 16716
+  },
+  {
+    "label": 12,
+    "first_vertex": 209792,
+    "vertex_count": 28242,
+    "first_face": 419548,
+    "face_count": 56480
+  },
+  {
+    "label": 13,
+    "first_vertex": 238034,
+    "vertex_count": 9164,
+    "first_face": 476028,
+    "face_count": 18320
+  },
+  {
+    "label": 14,
+    "first_vertex": 247198,
+    "vertex_count": 22422,
+    "first_face": 494348,
+    "face_count": 44840
+  },
+  {
+    "label": 17,
+    "first_vertex": 269620,
+    "vertex_count": 14102,
+    "first_face": 539188,
+    "face_count": 28196
+  },
+  {
+    "label": 19,
+    "first_vertex": 283722,
+    "vertex_count": 7460,
+    "first_face": 567384,
+    "face_count": 14912
+  },
+  {
+    "label": 28,
+    "first_vertex": 291182,
+    "vertex_count": 2632,
+    "first_face": 582296,
+    "face_count": 5260
+  },
+  {
+    "label": 29,
+    "first_vertex": 293814,
+    "vertex_count": 15078,
+    "first_face": 587556,
+    "face_count": 30148
+  },
+  {
+    "label": 31,
+    "first_vertex": 308892,
+    "vertex_count": 58,
+    "first_face": 617704,
+    "face_count": 104
+  },
+  {
+    "label": 32,
+    "first_vertex": 308950,
+    "vertex_count": 23092,
+    "first_face": 617808,
+    "face_count": 46180
+  },
+  {
+    "label": 36,
+    "first_vertex": 332042,
+    "vertex_count": 13784,
+    "first_face": 663988,
+    "face_count": 27568
+  },
+  {
+    "label": 37,
+    "first_vertex": 345826,
+    "vertex_count": 17536,
+    "first_face": 691556,
+    "face_count": 35072
+  },
+  {
+    "label": 38,
+    "first_vertex": 363362,
+    "vertex_count": 13874,
+    "first_face": 726628,
+    "face_count": 27748
+  },
+  {
+    "label": 39,
+    "first_vertex": 377236,
+    "vertex_count": 2092,
+    "first_face": 754376,
+    "face_count": 4172
+  },
+  {
+    "label": 62,
+    "first_vertex": 379328,
+    "vertex_count": 56954,
+    "first_face": 758548,
+    "face_count": 113908
+  },
+  {
+    "label": 69,
+    "first_vertex": 436282,
+    "vertex_count": 1626,
+    "first_face": 872456,
+    "face_count": 3248
+  },
+  {
+    "label": 70,
+    "first_vertex": 437908,
+    "vertex_count": 2556,
+    "first_face": 875704,
+    "face_count": 5108
+  },
+  {
+    "label": 71,
+    "first_vertex": 440464,
+    "vertex_count": 3718,
+    "first_face": 880812,
+    "face_count": 7432
+  },
+  {
+    "label": 72,
+    "first_vertex": 444182,
+    "vertex_count": 4252,
+    "first_face": 888244,
+    "face_count": 8500
+  },
+  {
+    "label": 73,
+    "first_vertex": 448434,
+    "vertex_count": 4778,
+    "first_face": 896744,
+    "face_count": 9552
+  },
+  {
+    "label": 74,
+    "first_vertex": 453212,
+    "vertex_count": 3004,
+    "first_face": 906296,
+    "face_count": 6004
+  },
+  {
+    "label": 81,
+    "first_vertex": 456216,
+    "vertex_count": 1264,
+    "first_face": 912300,
+    "face_count": 2524
+  },
+  {
+    "label": 82,
+    "first_vertex": 457480,
+    "vertex_count": 2406,
+    "first_face": 914824,
+    "face_count": 4808
+  },
+  {
+    "label": 83,
+    "first_vertex": 459886,
+    "vertex_count": 3000,
+    "first_face": 919632,
+    "face_count": 5996
+  },
+  {
+    "label": 84,
+    "first_vertex": 462886,
+    "vertex_count": 3936,
+    "first_face": 925628,
+    "face_count": 7868
+  },
+  {
+    "label": 85,
+    "first_vertex": 466822,
+    "vertex_count": 4102,
+    "first_face": 933496,
+    "face_count": 8200
+  },
+  {
+    "label": 86,
+    "first_vertex": 470924,
+    "vertex_count": 1832,
+    "first_face": 941696,
+    "face_count": 3660
+  },
+  {
+    "label": 104,
+    "first_vertex": 472756,
+    "vertex_count": 27834,
+    "first_face": 945356,
+    "face_count": 55664
+  },
+  {
+    "label": 105,
+    "first_vertex": 500590,
+    "vertex_count": 27123,
+    "first_face": 1001020,
+    "face_count": 54242
+  },
+  {
+    "label": 106,
+    "first_vertex": 527713,
+    "vertex_count": 4430,
+    "first_face": 1055262,
+    "face_count": 8856
+  },
+  {
+    "label": 107,
+    "first_vertex": 532143,
+    "vertex_count": 4634,
+    "first_face": 1064118,
+    "face_count": 9264
+  },
+  {
+    "label": 114,
+    "first_vertex": 536777,
+    "vertex_count": 29660,
+    "first_face": 1073382,
+    "face_count": 59304
+  },
+  {
+    "label": 117,
+    "first_vertex": 566437,
+    "vertex_count": 612,
+    "first_face": 1132686,
+    "face_count": 1212
+  },
+  {
+    "label": 121,
+    "first_vertex": 567049,
+    "vertex_count": 6896,
+    "first_face": 1133898,
+    "face_count": 13788
+  }
+]

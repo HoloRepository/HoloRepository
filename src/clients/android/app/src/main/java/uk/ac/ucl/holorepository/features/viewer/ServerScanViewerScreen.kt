@@ -1,6 +1,23 @@
 package uk.ac.ucl.holorepository.features.viewer
 
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.RadioButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.heading
+import uk.ac.ucl.holorepository.core.viewer.CameraSide
+import uk.ac.ucl.holorepository.core.viewer.WindowPreset
+import uk.ac.ucl.holorepository.features.scans.RenameScanDialog
+import uk.ac.ucl.holorepository.features.scans.ScanActionFailedDialog
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
@@ -99,11 +116,18 @@ fun ServerScanViewerScreen(
     }
     BackHandler(onBack = onBack)
 
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    var renaming by rememberSaveable { mutableStateOf(false) }
     HoloRepositoryTheme(role = target.role, darkTheme = true) {
         HoloScreen(
-            title = target.title,
+            title = state.name?.takeIf { it.isNotBlank() } ?: target.title,
             onBack = onBack,
             actions = {
+                if (target.role == AppRole.Doctor) {
+                    IconButton(onClick = { renaming = true }, enabled = !state.savingName) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Rename the scan on the server, for everyone using it")
+                    }
+                }
                 if (onShowQr != null) {
                     IconButton(onClick = onShowQr) { Icon(Icons.Outlined.QrCode, contentDescription = "Show QR to patient") }
                 }
@@ -111,6 +135,10 @@ fun ServerScanViewerScreen(
         ) { padding ->
             Viewer(viewModel, Modifier.padding(padding))
         }
+        if (renaming) {
+            RenameScanDialog(state.name, onRename = viewModel::rename, onDismiss = { renaming = false })
+        }
+        state.renameError?.let { ScanActionFailedDialog("Can't rename this scan", it, onDismiss = viewModel::dismissRenameError) }
     }
 }
 
@@ -127,12 +155,14 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
     val target = viewModel.target
     val isPatient = target.role == AppRole.Patient
     val showingModel = state.hasModel && page.loadedCaseId == target.recordId && page.loadError == null
+    // Tapping a structure in 3D finds it in the Structures list (doctor).
+    LaunchedEffect(page.tapCount) { viewModel.findTapped(page.tapCount, page.tappedStructureId) }
 
     Box(modifier.fillMaxSize().background(HoloTheme.colors.viewerBackground)) {
         key(state.webViewKey) {
             ViewerWebView(
                 serverFilesDir = viewModel.serverFilesDir,
-                accessibilityText = if (isPatient) "3D picture of your scan" else "${target.title}, 3D view",
+                accessibilityText = if (isPatient) "3D picture of your scan" else "${viewModel.title}, ${state.view.spokenName} view",
                 bridge = viewModel.bridge,
                 modifier = Modifier.fillMaxSize(),
                 onRenderProcessGone = viewModel::rendererGone,
@@ -140,7 +170,7 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
         }
 
         // Under the header, so the view switcher stays usable (e.g. back to 3D when the CT can't be shown).
-        if (state.view.isSlice && state.hasModel) {
+        if (state.view.needsCt && state.hasModel) {
             SliceStatus(state.slices, page, onRetry = viewModel::retrySlices, modifier = Modifier.fillMaxSize())
         } else {
             ViewerStatus(state, page, isPatient, onRetry = viewModel::retry, modifier = Modifier.fillMaxSize())
@@ -203,6 +233,7 @@ private fun Viewer(viewModel: ServerScanViewerViewModel, modifier: Modifier) {
                         Icons.Outlined.FormatListNumbered, "Pins", spokenLabel = "Pins and measurements", enabled = showingModel,
                         onClick = { viewModel.showAnnotations(true) },
                     )
+                    DisplayMenu(state, enabled = showingModel, viewModel = viewModel)
                     ToolButton(Icons.Outlined.Restore, "Reset view", enabled = showingModel, onClick = viewModel::resetView)
                 }
             }
@@ -296,7 +327,64 @@ private fun androidx.compose.foundation.layout.RowScope.ToolButton(
     }
 }
 
-/** Axial · Coronal · Sagittal · 3D: one large view at a time (as iOS's segmented picker). */
+/**
+ * Display (as iOS's menu): brightness and contrast presets and organ colours for the slices, and Look from for the 3D
+ * model.
+ */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.DisplayMenu(
+    state: ServerScanViewerViewModel.UiState,
+    enabled: Boolean,
+    viewModel: ServerScanViewerViewModel,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.weight(1f)) {
+        Row {
+            ToolButton(
+                Icons.Outlined.Tune, "Display", enabled = enabled,
+                hint = if (state.view.needsCt) "Brightness and contrast, and the organ colours on the slices."
+                       else "Turns the 3D model to look from one side.",
+                onClick = { open = true },
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (state.view.needsCt) {
+                MenuHeading("Brightness and contrast")
+                WindowPreset.entries.forEach { preset ->
+                    DropdownMenuItem(
+                        text = { Text(preset.displayName) },
+                        leadingIcon = { RadioButton(selected = preset == state.windowPreset, onClick = null) },
+                        onClick = { open = false; viewModel.setWindow(preset) },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Organ colours") },
+                    leadingIcon = { Checkbox(checked = state.showsColours, onCheckedChange = null) },
+                    onClick = { open = false; viewModel.setShowsColours(!state.showsColours) },
+                )
+            }
+            if (state.view.showsModel) {
+                if (state.view.needsCt) HorizontalDivider()
+                MenuHeading("Look from")
+                CameraSide.entries.forEach { side ->
+                    DropdownMenuItem(
+                        text = { Text(side.displayName) },
+                        onClick = { open = false; viewModel.lookFrom(side) },
+                        modifier = Modifier.semantics { contentDescription = "Look from ${side.spokenName}" },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuHeading(text: String) {
+    Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+         modifier = Modifier.padding(horizontal = Spacing.m, vertical = Spacing.xs).semantics { heading() })
+}
+
+/** Axial · Coronal · Sagittal · 3D · All: one large view, or all four in a grid (as iOS's segmented picker). */
 @Composable
 private fun ViewSwitcher(view: ViewerView, enabled: Boolean, onSelect: (ViewerView) -> Unit) {
     val options = ViewerView.entries
@@ -309,7 +397,7 @@ private fun ViewSwitcher(view: ViewerView, enabled: Boolean, onSelect: (ViewerVi
                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
                 icon = {},
                 modifier = Modifier.heightIn(min = MinTouchTarget),
-            ) { Text(option.displayName, maxLines = 1) }
+            ) { Text(option.displayName, maxLines = 1, modifier = Modifier.semantics { contentDescription = option.spokenName }) }
         }
     }
 }

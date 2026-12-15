@@ -19,8 +19,14 @@ class ServerRepository(private val settings: SettingsRepository) {
         client?.takeIf { it.address == address } ?: HoloServerClient(address).also { client = it }
 
     /** `GET /records` on the server at `addressText`. Throws [HoloServerError]. */
-    suspend fun records(addressText: String): List<ApiRecord> {
-        val address = ServerAddress.parse(addressText) ?: throw HoloServerError.InvalidAddress()
-        return client(address).records()
-    }
+    suspend fun records(addressText: String): List<ApiRecord> = client(addressText).records()
+
+    /** `PATCH /records/{id}` on the server at `addressText`. Throws [HoloServerError]. */
+    suspend fun rename(addressText: String, id: String, name: String) = client(addressText).rename(id, name)
+
+    /** `DELETE /records/{id}` on the server at `addressText`. Throws [HoloServerError]. */
+    suspend fun delete(addressText: String, id: String) = client(addressText).delete(id)
+
+    private fun client(addressText: String): HoloServerClient =
+        client(ServerAddress.parse(addressText) ?: throw HoloServerError.InvalidAddress())
 }

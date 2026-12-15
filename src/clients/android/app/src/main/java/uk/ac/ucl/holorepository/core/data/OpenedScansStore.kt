@@ -45,6 +45,13 @@ class OpenedScansStore(
         save(loadedLocked().filter { it.recordId != recordId })
     }
 
+    /** Keeps a saved scan's name in step with the server's (it may have been renamed since it was opened). */
+    suspend fun updateName(recordId: String, name: String?) = mutex.withLock {
+        val scans = loadedLocked()
+        if (scans.none { it.recordId == recordId && it.name != name }) return@withLock
+        save(scans.map { if (it.recordId == recordId) it.copy(name = name) else it })
+    }
+
     suspend fun scan(recordId: String): OpenedScan? = loaded().firstOrNull { it.recordId == recordId }
 
     private suspend fun loaded(): List<OpenedScan> = state.value ?: mutex.withLock { loadedLocked() }

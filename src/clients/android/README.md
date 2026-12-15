@@ -90,14 +90,13 @@ it restarts the app and the link is lost.
 
 ## Viewer
 The viewer is the iOS app's web page (NiiVue), shown in a WebView. There is only one copy of it:
-`src/clients/ios/HoloRepository/Resources/Viewer/`. The build copies that folder (and
-`Resources/Server/server_labels.json`) into the app's generated assets, so edit the page there, never in the Android
-project. The WebView needs WebGL 2 (Android System WebView on any current phone).
+`src/clients/ios/HoloRepository/Resources/Viewer/`. The build copies that folder into the app's generated assets, so
+edit the page there, never in the Android project. The WebView needs WebGL 2 (Android System WebView on any current phone).
 
-- **Opening a scan:** the app downloads the record's textured mesh (or the coloured one on older servers) and label
-  map, then splits the mesh into organs on the phone, the same way as the iOS app (`core/mesh`, ports of the iOS
-  code). Organs are drawn with the server's tissue textures; lesions are always flat pink. If the split isn't
-  possible the whole coloured mesh is shown. The mesh code must stay in step with iOS and the Windows client.
+- **Opening a scan:** the app downloads the record's textured mesh and cuts it into organs with the record's
+  `mesh_parts` (where each organ is in the mesh), naming and grouping them from its label table, the same way as the
+  iOS app. Organs are drawn with the server's tissue textures; lesions are always flat pink. Older results without
+  `mesh_parts` show as one whole textured model. The label map is only downloaded for the slices, and kept gzipped.
 - **Files:** downloads are kept in the app's cache folder (`ServerFiles/`), named `<server>-<file id>.<ext>` as on
   iOS, so the same file isn't downloaded twice and two servers never mix. **Settings › Storage › Clear cache**
   deletes them.
@@ -109,14 +108,20 @@ Start the server (`uv run fastapi run src/holo/main.py` in `src/server`) with at
 install the app.
 
 1. **Roles:** first launch shows Doctor / Patient. **Settings › Switch view** goes back to it.
-2. **Doctor, Scans:** the server's records, newest first. Search by name or id; pull to refresh. Stop the server
-   and pull: the error screen shows the address with **Try again** and **Change server address**.
+2. **Doctor, Scans:** the server's records, newest first. Search by name or id; pull to refresh. The dot above the
+   list is green; stop the server and within 30 s it turns orange while the list stays. Pull to refresh: the error
+   screen shows the address with **Try again** and **Change server address**.
+   **Use a copy of the server's data (`HOLO_DATA_DIR`) to try these, as delete is permanent:** a scan's menu ›
+   **Rename…** changes its name here and on the server; **Delete from Server…** asks, then removes it.
 3. **Doctor, viewer:** tap a scan. The organs load in 3D (progress while downloading and separating). Drag to turn,
    pinch to zoom, tap an organ to see its name. Choose **Axial**: the CT downloads with a progress bar, then the
-   slice shows with organ colours; move the slider or tap the slice to move the crosshair.
-4. **Structures:** in the viewer, tap **Structures**. Search "Find an organ", **Show all** / **Show relevant**, tap
-   a name to show only it, the eye to hide it, and an opacity slider per group. A hidden organ disappears in 3D and
-   its colour goes from the slices.
+   slice shows with organ colours; move the slider or tap the slice to move the crosshair. **All** shows the three
+   slices and 3D in a grid. **Display**: the brightness and contrast presets (Lung, Bone…), **Organ colours** off for
+   the plain CT, and in 3D **Look from** a side. The pencil in the top bar renames the scan.
+4. **Structures:** in the viewer, tap **Structures**. Bones has **Vertebrae** and **Ribs** as parts with tick boxes
+   (a dash when some are shown). Search by the start of a word ("rib", "left lung"): **Show these** / **Hide these**
+   act on what it found. Tap a name to show only it, the eye to hide it; an opacity slider per group, and touch and
+   hold an organ for its own opacity (the group then says "Mixed"). Tap an organ in 3D: the sheet opens at it.
 5. **Find an organ:** in Structures, tap the find button on a row. The sheet closes, the organ stays bright while
    the rest dims, its name shows at the top (× stops), and the slices move to it.
 6. **Measure:** on a slice, turn on **Measure** and drag across the slice: the length in mm is drawn and read out.
@@ -134,11 +139,11 @@ install the app.
 - Unit tests: `./gradlew testDebugUnitTest`. They decode `app/src/test/resources/records.json`, a real
   `GET /records` response saved from the server, and check the address rules, the list's search and text, scan
   links (every form iOS accepts, and build then parse), My scans storage, how links open for each role, the viewer
-  bridge messages, the file cache (against a local test server), MZ3 and NIfTI reading, the organ split (coloured
-  and textured), organ names and tissues, the Structures and Find logic, and pin/measurement storage.
+  bridge messages, the file cache (against a local test server: error codes, the gzipped label map), MZ3 reading,
+  cutting organs from mesh parts, groups by tissue, organ names and volumes (with the real `mesh-parts.json` and
+  `label-table.json`), the Structures and Find logic, and pin/measurement storage.
 - CI (`.github/workflows/android-client.yml`) runs `./gradlew assembleDebug testDebugUnitTest` with JDK 17 on
-  pull requests and pushes to main that change `src/clients/android/**`, the iOS `Resources/Viewer/` folder or
-  `server_labels.json`. Test reports are uploaded if it fails.
+  pull requests and pushes to main that change `src/clients/android/**` or the iOS `Resources/Viewer/` folder. Test reports are uploaded if it fails.
 
 ## Features
 | Feature | Branch |
@@ -152,12 +157,17 @@ install the app.
 | Textured organs (the server's tissue textures) | 4 |
 | Structures sheet and Find an organ | 4 |
 | Patient guided view (Show more, plain-language card, tap to name) | 4 |
+| Rename and delete scans on the server, server dot | 6 |
+| Display (brightness and contrast presets, organ colours, Look from), All views | 6 |
+| Structures parts and tick boxes, search by word start, opacity per organ, tap in 3D to find | 6 |
 | Video Meeting and Reports | Coming soon (as iOS) |
 
 ## iOS and Android
 | | iOS | Android |
 | --- | --- | --- |
-| Roles, tabs, wording, server API (`GET /records`, `GET /files/{id}`) | ✓ | ✓ same |
+| Roles, tabs, wording, server API (`GET /records`, `GET /files/{id}`, `PATCH` / `DELETE /records/{id}`) | ✓ | ✓ same |
+| Rename and delete a scan | swipe or touch and hold | row menu |
+| Server dot, Display menu, All views, Structures parts, opacity per organ, tap to find | ✓ | ✓ |
 | Scan list, search, pull to refresh | ✓ | ✓ |
 | Scan QR, paste a link, `holorepository://` links | ✓ | ✓ |
 | Show QR to patient, local-address warning, share link | ✓ | ✓ |
@@ -177,7 +187,11 @@ install the app.
 - The role picker is not authentication; anyone can choose either role.
 - The server has no authentication: anyone with a QR code or record id can open that scan.
 - Measurements and pins are saved only on that phone.
-- Large CT downloads may be slow on mobile data; splitting large meshes may be slow on older phones.
+- Large CT downloads may be slow on mobile data.
+- Results with only a coloured mesh (very old jobs) can't be opened; results without `mesh_parts` show as one whole
+  model.
 - Cleartext http is allowed only for local addresses (debug: all).
 - The 57 texture images add about 4.5 MiB to the app.
+- The server has no accounts, so any doctor can rename or delete any scan, for everyone.
+- In **All**, measuring and pins work in the single slice views only; brightness and contrast are presets only.
 - Phone only (no tablet layouts). The launcher icon is still Android Studio's default.

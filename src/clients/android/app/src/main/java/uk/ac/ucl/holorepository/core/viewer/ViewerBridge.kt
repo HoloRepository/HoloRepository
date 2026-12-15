@@ -17,8 +17,9 @@ import uk.ac.ucl.holorepository.core.model.StructureGroup
  * The only way the app talks to the shared web viewer (holo_viewer.html), as iOS `ViewerBridge`.
  *
  * App → page: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`,
- * `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`, `setTool(tool)`,
- * `setMeasurements(list)`, `setPins(pins)`, `goTo(mm)`.
+ * `setStructureOpacity(id, value)`, `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`,
+ * `setTool(tool)`, `setMeasurements(list)`, `setPins(pins)`, `goTo(mm)`, `setWindow(min, max)`,
+ * `setLabelOpacity(value)`, `setCamera(side)`.
  * Page → app: [ViewerMessage]. Calls made before the page reports "ready" are queued and sent in order once it does.
  * Use it on the main thread; `ViewerWebView` delivers page messages there.
  */
@@ -32,6 +33,8 @@ class ViewerBridge(
         val page: Int = 0,
         /** The structure last tapped, or null after tapping empty space. */
         val tappedStructureId: String? = null,
+        /** Goes up with every tap the page reports, so tapping the same structure again is seen too. */
+        val tapCount: Int = 0,
         /** The id of the case the page last finished loading. */
         val loadedCaseId: String? = null,
         /** Why the page couldn't show the last case's meshes, if it couldn't. */
@@ -82,12 +85,16 @@ class ViewerBridge(
             structures = structures.map { StructurePayload.of(it, meshNames[it.id]?.let(::serverPath), it.id in texturedIds) },
             visible = visibleIds,
             mesh = wholeMeshName?.let(::serverPath),
+            meshTextured = wholeMeshName?.let { true },
         )
         startLoading()
         send("HoloViewer.loadCase(${json.encodeToString(CasePayload.serializer(), payload)})")
     }
 
-    /** Shows one whole mesh with every organ in it (nothing to show, hide or tap), as iOS `loadServerMesh`. */
+    /**
+     * Shows the record's whole textured mesh with the tissue shader (nothing to show, hide or tap), as iOS
+     * `loadServerMesh`.
+     */
     fun loadServerMesh(caseId: String, meshName: String) =
         loadCase(caseId, structures = emptyList(), visibleIds = emptyList(), wholeMeshName = meshName)
 
@@ -135,9 +142,23 @@ class ViewerBridge(
 
     fun resetView() = send("HoloViewer.resetView()")
 
-    /** Opacity 0...1 for every structure in a group. The viewer ignores this for lesions. */
+    /** Opacity 0...1 for every structure in a group (it replaces their own). The viewer ignores this for lesions. */
     fun setOpacity(group: StructureGroup, value: Double) =
         send("HoloViewer.setOpacity(${json.encodeToString(StructureGroup.serializer(), group)}, ${value.coerceIn(0.0, 1.0)})")
+
+    /** Opacity 0...1 for one structure; null goes back to its group's. The viewer ignores this for lesions. */
+    fun setStructureOpacity(id: String, value: Double?) =
+        send("HoloViewer.setStructureOpacity(${quote(id)}, ${value?.coerceIn(0.0, 1.0) ?: "null"})")
+
+    /** The CT's brightness and contrast on the slices. */
+    fun setWindow(preset: WindowPreset) = send("HoloViewer.setWindow(${preset.min}, ${preset.max})")
+
+    /** How strongly the organs are coloured in on the slices: 0 shows the plain CT, null the page's default. */
+    fun setLabelOpacity(value: Double?) =
+        send("HoloViewer.setLabelOpacity(${value?.coerceIn(0.0, 1.0) ?: "null"})")
+
+    /** Turns the 3D view to look from one side of the patient. */
+    fun setCamera(side: CameraSide) = send("HoloViewer.setCamera(${quote(side.value)})")
 
     // Wiring (used by ViewerWebView)
 
@@ -167,7 +188,7 @@ class ViewerBridge(
                 pending.clear()
                 scripts.forEach(::evaluate)
             }
-            is ViewerMessage.Tap -> _state.update { it.copy(tappedStructureId = message.id) }
+            is ViewerMessage.Tap -> _state.update { it.copy(tappedStructureId = message.id, tapCount = it.tapCount + 1) }
             is ViewerMessage.Loaded -> _state.update { it.copy(loadedCaseId = message.id) }
             is ViewerMessage.SlicesLoaded -> _state.update { it.copy(slicesLoaded = true) }
             is ViewerMessage.SlicesError ->
@@ -217,9 +238,43 @@ enum class ViewerView(val value: String, val displayName: String) {
     Axial("axial", "Axial"),
     Coronal("coronal", "Coronal"),
     Sagittal("sagittal", "Sagittal"),
-    ThreeD("3d", "3D");
+    ThreeD("3d", "3D"),
+    /** The three slices and 3D in a 2 x 2 grid. */
+    All("all", "All");
 
-    val isSlice: Boolean get() = this != ThreeD
+    /** For TalkBack. */
+    val spokenName: String get() = if (this == All) "All views" else displayName
+
+    /** One slice (axial, coronal or sagittal): the slider, measuring and pins work on it. */
+    val isSlice: Boolean get() = this == Axial || this == Coronal || this == Sagittal
+
+    /** Shows CT slices, so the CT has to be downloaded. */
+    val needsCt: Boolean get() = this != ThreeD
+
+    /** Shows the 3D model (in 3D, and in the grid's 3D tile). */
+    val showsModel: Boolean get() = this == ThreeD || this == All
+}
+
+/** CT brightness and contrast presets (Hounsfield units, centre and width), the same as iOS and the macOS app. */
+enum class WindowPreset(val displayName: String, val center: Double, val width: Double) {
+    SoftTissue("Soft tissue", 40.0, 400.0),
+    Lung("Lung", -600.0, 1500.0),
+    Bone("Bone", 400.0, 1800.0),
+    Brain("Brain", 40.0, 80.0),
+    Liver("Liver", 60.0, 160.0);
+
+    val min: Double get() = center - width / 2
+    val max: Double get() = center + width / 2
+}
+
+/** The sides the 3D view can look from (the patient's left and right), as iOS `CameraSide`. */
+enum class CameraSide(val value: String, val displayName: String, val spokenName: String) {
+    Front("front", "Front", "the front"),
+    Back("back", "Back", "the back"),
+    Left("left", "Left", "the patient's left"),
+    Right("right", "Right", "the patient's right"),
+    Top("top", "Top", "above the head"),
+    Bottom("bottom", "Bottom", "below the feet"),
 }
 
 /** What one finger does on a slice. */
@@ -253,6 +308,8 @@ private data class CasePayload(
     val structures: List<StructurePayload>,
     val visible: List<String>,
     val mesh: String?,
+    /** True when [mesh] is the textured style: the page draws it with the tissue shader. */
+    val meshTextured: Boolean? = null,
 )
 
 /**
@@ -267,7 +324,7 @@ private data class StructurePayload(
     val patientDescription: String?,
     val group: StructureGroup,
     val colorHex: String,
-    val volumeML: Double,
+    val volumeML: Double?,
     val mesh: String?,
     val textured: Boolean? = null,
 ) {

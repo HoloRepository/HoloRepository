@@ -6,11 +6,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import uk.ac.ucl.holorepository.core.model.Structure
 import uk.ac.ucl.holorepository.core.model.StructureGroup
+import uk.ac.ucl.holorepository.core.model.StructureGroupList
 import uk.ac.ucl.holorepository.core.model.StudyModel
 import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
 
 /**
- * Which structures are shown, how opaque each group is and which one is highlighted, for one scan's organs (iOS
+ * Which structures are shown, how opaque each group and structure is and which one is highlighted, for one scan's organs (iOS
  * `StudyViewerModel`). Every change is sent to the page, which keeps the slices and 3D in step. Kept while the viewer
  * is open.
  *
@@ -26,7 +27,19 @@ class StudyViewerModel(
         val opacity: Map<StructureGroup, Double>,
         /** The structure found with Find: kept bright while the rest dim, and the slices move to it. */
         val highlightedId: String? = null,
-    )
+        /** Structures with their own opacity, over their group's (cleared when the group's slider moves). */
+        val structureOpacity: Map<String, Double> = emptyMap(),
+        /** The structure to show in the Structures list (tapped in 3D): its row is marked and scrolled to. */
+        val focusedId: String? = null,
+    ) {
+        /** A structure's opacity in 3D: its own, else its group's. Lesions are always 1. */
+        fun opacity(structure: Structure): Double =
+            if (!structure.group.hasAdjustableOpacity) 1.0
+            else structureOpacity[structure.id] ?: opacity[structure.group] ?: 1.0
+    }
+
+    /** Whether all, some or none of a list of structures are shown (a tick box). */
+    enum class Shown { All, Some, None }
 
     private val _selection = MutableStateFlow(
         Selection(
@@ -38,6 +51,22 @@ class StudyViewerModel(
 
     /** Groups that have structures, in display order (lesions first). */
     val groups: List<StructureGroup> = StructureGroup.entries.filter { studyModel.structures(it).isNotEmpty() }
+
+    /** The groups as the Structures list shows them, with their parts (vertebrae, ribs, lung lobes). */
+    val groupLists: List<StructureGroupList> = groups.map { StructureGroupList.make(it, studyModel.structures(it)) }
+
+    fun shown(structures: List<Structure>): Shown {
+        val count = structures.count { it.id in selection.value.visibleIds }
+        return when (count) {
+            0 -> Shown.None
+            structures.size -> Shown.All
+            else -> Shown.Some
+        }
+    }
+
+    /** True when the group's structures don't all have the same opacity (its slider says "Mixed"). */
+    fun isOpacityMixed(group: StructureGroup): Boolean =
+        studyModel.structures(group).map { selection.value.opacity(it) }.toSet().size > 1
 
     /** Visible ids in the model's order, so the page call is stable. */
     val orderedVisibleIds: List<String>
@@ -58,6 +87,7 @@ class StudyViewerModel(
             val value = selection.value.opacity[group] ?: 1.0
             if (group.hasAdjustableOpacity && value != 1.0) bridge.setOpacity(group, value)
         }
+        selection.value.structureOpacity.toSortedMap().forEach { (id, value) -> bridge.setStructureOpacity(id, value) }
         selection.value.highlightedId?.let { bridge.highlight(it) }
     }
 
@@ -73,11 +103,35 @@ class StudyViewerModel(
         setVisible(if (structure.id in ids) ids - structure.id else ids + structure.id)
     }
 
+    /** Sets the whole group, its structures' own opacities included (as the page does). */
     fun setOpacity(value: Double, group: StructureGroup) {
         if (!group.hasAdjustableOpacity) return
-        _selection.update { it.copy(opacity = it.opacity + (group to value.coerceIn(0.0, 1.0))) }
+        val ids = studyModel.structures(group).map { it.id }.toSet()
+        _selection.update {
+            it.copy(opacity = it.opacity + (group to value.coerceIn(0.0, 1.0)),
+                    structureOpacity = it.structureOpacity.filterKeys { id -> id !in ids })
+        }
         bridge.setOpacity(group, value)
     }
+
+    /** One structure's opacity; null goes back to its group's. */
+    fun setOpacity(value: Double?, structure: Structure) {
+        if (!structure.group.hasAdjustableOpacity) return
+        _selection.update {
+            it.copy(structureOpacity = if (value == null) it.structureOpacity - structure.id
+                                       else it.structureOpacity + (structure.id to value.coerceIn(0.0, 1.0)))
+        }
+        bridge.setStructureOpacity(structure.id, value)
+    }
+
+    /** Shows or hides several structures at once (a group, a part, or what a search found). */
+    fun setVisible(structures: List<Structure>, shown: Boolean) {
+        val ids = structures.map { it.id }.toSet()
+        setVisible(if (shown) selection.value.visibleIds + ids else selection.value.visibleIds - ids)
+    }
+
+    /** Marks a structure in the Structures list (tapped in 3D), or nothing. */
+    fun focus(id: String?) = _selection.update { it.copy(focusedId = id) }
 
     /**
      * Find: highlights a structure (showing it if hidden) so the page keeps it bright, dims the rest and moves the
@@ -96,12 +150,4 @@ class StudyViewerModel(
         bridge.setVisible(orderedVisibleIds)
     }
 
-    companion object {
-        /** Search as iOS: every word of [query] is in the name, ignoring case. */
-        fun matches(structure: Structure, query: String): Boolean {
-            val words = query.lowercase().split(' ').filter { it.isNotEmpty() }
-            val name = structure.name.lowercase()
-            return words.all { name.contains(it) }
-        }
-    }
 }
