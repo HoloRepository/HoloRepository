@@ -17,8 +17,12 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 | Feature | Status |
 | --- | --- |
 | Scan list: the server's records, newest first, with name (or short id), search and pull to refresh | Built |
-| Viewer: one large view with an Axial / Coronal / Sagittal / 3D switcher | Built |
-| 3D: the server's mesh split into organs; show/hide, isolate, group opacity, tap to name | Built |
+| Server dot: whether the server answers, checked every 30 s | Built |
+| Rename and delete a scan on the server (as the desktop apps) | Built |
+| Viewer: one large view with an Axial / Coronal / Sagittal / 3D / All switcher | Built |
+| 3D: the server's mesh cut into organs; show/hide, isolate, group and structure opacity, tap to name and find in the list; look from each side | Built |
+| Structures: groups with parts (vertebrae, ribs, lung lobes, heart), tick boxes, search by word start | Built |
+| Slices: brightness and contrast presets; organ colours on or off | Built |
 | 2D: the CT (downloaded on first use, with progress) with the label map coloured over it; slice slider; tap to move the crosshair and name the structure | Built |
 | Find an organ: search, then highlight it (others dim) and move the slices to it | Built |
 | Measure: drag across a slice; the length in mm is drawn on that slice | Built |
@@ -47,9 +51,9 @@ The first screen asks **Doctor** or **Patient**. It is a demo choice, not authen
 ---
 
 ## How it works
-- **Server API used:** `GET /records` and `GET /files/{id}` only (`src/server/API contract.md`). No uploads, no authentication.
-- **Files:** `nifti` (CT), `nifti_segmented` (label map), `label_table` (names and volumes), `mz3` (mesh, `coloured` style used).
-- **Organs:** the server sends one mesh for all organs. The app splits it using the label map, as the Windows client does, and names the pieces from the record's label table. It falls back to the bundled copy of the server's labels.
+- **Server API used:** `GET /records`, `GET /files/{id}`, and `PATCH` and `DELETE /records/{id}` for renaming and deleting (`src/server/API contract.md`). No uploads, no authentication.
+- **Files:** `nifti` (CT), `nifti_segmented` (label map), `label_table` (names, volumes and tissues), `mesh_parts` (where each organ is in the mesh), `mz3` (mesh, `textured` style used).
+- **Organs:** the server sends one textured mesh for all organs and each organ's place in it (`mesh_parts`). The app cuts the organs out with it and names and groups them from the record's label table (by tissue, as the server's viewer). Older results without `mesh_parts` show as one whole model.
 - **Viewer:** a web viewer (`HoloRepository/Resources/Viewer`, NiiVue 0.69.0) in a web view. The Android app shows the same page.
 - **Stored on the phone:**
   - the role and server address

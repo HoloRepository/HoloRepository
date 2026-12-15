@@ -7,10 +7,10 @@
 
 import Foundation
 
-/// A server scan split into organs: the structures for the viewer and each one's mesh in `ServerFileCache`.
+/// A server scan cut into organs: the structures for the viewer and each one's mesh in `ServerFileCache`.
 nonisolated struct ServerOrgans: Codable, Sendable {
-    /// Bumped when the split or the structure details change, so older cached results are rebuilt.
-    static let version = 3
+    /// Bumped when the cut or the structure details change, so older cached results are rebuilt.
+    static let version = 5
 
     let version: Int
     let studyModel: StudyModel
@@ -18,8 +18,8 @@ nonisolated struct ServerOrgans: Codable, Sendable {
     let meshNames: [String: String]
     /// Structure id → its value in the label map, to colour it on the 2D views.
     let labelValues: [String: Int]
-    /// Structures whose mesh keeps the textured style's tissue data, for the viewer's tissue shader.
-    /// Empty when the coloured mesh was split. Lesions are never in it: they stay flat `Theme.lesion`.
+    /// Structures whose mesh keeps the textured style's tissue data, for the viewer's tissue shader. Lesions are
+    /// never in it: they stay flat `Theme.lesion`.
     let texturedIDs: [String]
 }
 
@@ -43,39 +43,39 @@ nonisolated enum ServerTissue {
     }
 }
 
-/// Names and groups for the server's label values. The names come from the record's own label table
-/// (`label_table`, the server's labels.json for that scan) when it has one, else from the bundled copy of the
-/// server's `src/server/src/holo/segmentation/labels.json` (`server_labels.json`; refresh it when that changes).
+/// Names and groups for the server's labels, from the record's label table (`label_table`).
 nonisolated enum ServerLabelCatalogue {
     struct Entry: Decodable, Sendable {
         let name: String
-        /// Volume in mL; in a record's label table only.
+        /// Volume in mL, measured by the server.
         let ml: Double?
+        /// What the structure is made of (`artery`, `vein`, `bone`, `muscle`, `nerve`, `brain`, an organ's kind or
+        /// `other`): the server groups by it.
+        var tissue: String? = nil
     }
 
-    /// Reads a label table, `{"<value>": {"name": …, "ml": …}}`. Nil if it isn't one.
+    /// Reads a label table, `{"<value>": {"name", "parent", "ml", "tissue"}}`. Nil if it isn't one.
     static func table(from data: Data) -> [Int: Entry]? {
         guard let table = try? JSONDecoder().decode([String: Entry].self, from: data) else { return nil }
         return Dictionary(table.compactMap { key, entry in Int(key).map { ($0, entry) } }, uniquingKeysWith: { a, _ in a })
     }
 
-    /// The bundled copy: label value → NV-Segment-CT label name, e.g. 5 → "right kidney". No volumes.
-    static let bundled: [Int: Entry] = {
-        guard let url = Bundle.main.url(forResource: "server_labels", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return [:] }
-        return table(from: data) ?? [:]
-    }()
-
-    /// The app's group for a label name. Lesions are checked first, so "bone lesion" is a lesion, not a bone.
-    static func group(for name: String) -> StructureGroup {
+    /// The app's group for a structure, from its tissue, as the server's viewer groups: `artery` and `vein` vessels,
+    /// `bone` bones, `muscle` muscles, `nerve` and `brain` the nervous system, an organ's kind (a tissue in
+    /// `ServerTissue.names`) organs, and `other` or anything the app doesn't know other structures.
+    /// Lesions come first, by name: the server gives tumours, cysts and masses the tissue `other`, as it does the
+    /// airway and the eyes, and the app shows lesions apart, in `Theme.lesion`.
+    static func group(for name: String, tissue: String?) -> StructureGroup {
         let n = name.lowercased()
-        func has(_ words: [String]) -> Bool { words.contains { n.contains($0) } }
-        if has(["tumor", "tumour", "cancer", "mass", "cyst", "lesion"]) { return .lesions }
-        if has(["aorta", "vena", "artery", "vein", "vessel", "brachiocephalic trunk"]) { return .vessels }
-        if has(["gluteus", "autochthon", "iliopsoas"]) { return .muscles }
-        if has(["vertebrae", "rib", "bone", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull",
-                "sternum", "costal cartilages"]) { return .bones }
-        return .organs
+        if ["tumor", "tumour", "cancer", "mass", "cyst", "lesion"].contains(where: n.contains) { return .lesions }
+        switch tissue {
+        case "artery", "vein": return .vessels
+        case "bone": return .bones
+        case "muscle": return .muscles
+        case "nerve", "brain": return .nervousSystem
+        case let tissue? where tissue != "other" && ServerTissue.names.contains(tissue): return .organs
+        default: return .other
+        }
     }
 
     /// Display name: the label name with a capital first letter, e.g. "Right kidney".
@@ -86,16 +86,16 @@ nonisolated enum ServerLabelCatalogue {
 
 extension ServerFileCache {
     nonisolated private static let lesionHex = "#FF2D95" // Theme.lesion; the viewer needs it as text
+    nonisolated private static let fallbackHex = "#C8A28C"
 
-    /// Splits a record's mesh (in `style`) into organs with its label map, once, and keeps the result in the cache.
-    /// Returns nil when the record has no label map, or nothing could be matched: show the whole mesh instead.
-    static func organs(for record: APIRecord, meshName: String, style: APIMeshStyle,
+    /// Cuts the record's textured mesh (`meshName`) into organs with its `mesh_parts`, names them from its label
+    /// table, once, and keeps the result in the cache. Returns nil when the record has no mesh parts or label table
+    /// (jobs meshed before they existed), or nothing could be cut: show the whole model instead.
+    static func organs(for record: APIRecord, meshName: String,
                        using client: HoloServerClient) async throws -> ServerOrgans? {
-        let textured = style == .textured
-        guard let labelsFile = record.labelMap,
-              let labelsName = fileName(forFileID: labelsFile.id, extension: "nii", server: client.cacheKey),
-              let manifestName = fileName(forFileID: "\(record.id)-organs\(textured ? "-textured" : "")",
-                                          extension: "json", server: client.cacheKey) else { return nil }
+        guard let partsFile = record.meshParts, let tableFile = record.labelTable,
+              let manifestName = fileName(forFileID: "\(record.id)-organs", extension: "json",
+                                          server: client.cacheKey) else { return nil }
 
         if let url = url(forName: manifestName), let data = try? Data(contentsOf: url),
            let cached = try? JSONDecoder().decode(ServerOrgans.self, from: data),
@@ -104,62 +104,51 @@ extension ServerFileCache {
             return cached
         }
 
-        _ = try await file(labelsFile, extension: "nii", using: client)
-        guard let meshURL = url(forName: meshName), let labelsURL = url(forName: labelsName) else { return nil }
-        let (names, isFallback) = await labelNames(for: record, using: client)
+        let partsName = try await file(partsFile, extension: "json", using: client)
+        let tableName = try await file(tableFile, extension: "json", using: client)
+        guard let meshURL = url(forName: meshName), let partsURL = url(forName: partsName),
+              let tableURL = url(forName: tableName) else { return nil }
 
         let recordID = record.id
         let server = client.cacheKey
         let organs = try await Task.detached(priority: .userInitiated) {
-            try split(recordID: recordID, server: server, meshURL: meshURL, labelsURL: labelsURL, names: names,
-                      textured: textured)
+            try cut(recordID: recordID, server: server, meshURL: meshURL, partsURL: partsURL, tableURL: tableURL)
         }.value
         guard let organs else { return nil }
-        // If the record's own table couldn't be read this time, don't keep the bundled names: try again next time.
-        if !(isFallback && record.labelTable != nil) {
-            try JSONEncoder().encode(organs).write(to: directory.appending(path: manifestName), options: .atomic)
-        }
+        try JSONEncoder().encode(organs).write(to: directory.appending(path: manifestName), options: .atomic)
         return organs
     }
 
-    /// The record's label table if it has one and it can be read, else the bundled one (`isFallback`).
-    private static func labelNames(for record: APIRecord, using client: HoloServerClient) async
-        -> (names: [Int: ServerLabelCatalogue.Entry], isFallback: Bool) {
-        guard let tableFile = record.labelTable else { return (ServerLabelCatalogue.bundled, true) }
-        do {
-            let name = try await file(tableFile, extension: "json", using: client)
-            if let url = url(forName: name), let table = ServerLabelCatalogue.table(from: try Data(contentsOf: url)),
-               !table.isEmpty {
-                return (table, false)
-            }
-            print("ServerOrgans: the label table isn't valid; using the bundled names")
-        } catch {
-            print("ServerOrgans: couldn't download the label table (\(error)); using the bundled names")
-        }
-        return (ServerLabelCatalogue.bundled, true)
-    }
-
     /// Runs off the main actor (from `Task.detached`).
-    nonisolated private static func split(recordID: String, server: String, meshURL: URL, labelsURL: URL,
-                              names: [Int: ServerLabelCatalogue.Entry], textured: Bool) throws -> ServerOrgans? {
+    nonisolated private static func cut(recordID: String, server: String, meshURL: URL, partsURL: URL,
+                                        tableURL: URL) throws -> ServerOrgans? {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let parts = try? decoder.decode([APIMeshPart].self, from: Data(contentsOf: partsURL)),
+              let names = ServerLabelCatalogue.table(from: try Data(contentsOf: tableURL)) else {
+            print("ServerOrgans: the mesh parts or label table aren't valid")
+            return nil
+        }
         let mesh = try MZ3.read(Data(contentsOf: meshURL))
-        let labels = try LabelMap(contentsOf: labelsURL)
-        let counts = labels.labelCounts()
-        let present = (1..<256).filter { counts[$0] > 0 }
-        let pieces = ServerMeshSplitter.split(mesh, labels: labels, presentLabels: present)
-        guard !pieces.isEmpty else { return nil }
 
         var structures: [Structure] = []
         var meshNames: [String: String] = [:]
         var labelValues: [String: Int] = [:]
         var texturedIDs: [String] = []
-        for label in pieces.keys.sorted() {
-            guard let piece = pieces[label], let entry = names[label], meshNames[entry.name] == nil,
-                  let file = fileName(forFileID: "\(recordID)-organ-\(label)\(textured ? "-textured" : "")",
-                                      extension: "mz3", server: server) else { continue }
+        for range in parts.sorted(by: { $0.label < $1.label }) {
+            let label = range.label
+            guard let entry = names[label], meshNames[entry.name] == nil,
+                  let file = fileName(forFileID: "\(recordID)-organ-\(label)", extension: "mz3", server: server)
+            else { continue }
+            guard let piece = mesh.part(range) else {
+                print("ServerOrgans: mesh part \(label) is outside the mesh; left out")
+                continue
+            }
             let name = entry.name
-            let group = ServerLabelCatalogue.group(for: name)
-            let tissue = textured && group != .lesions ? ServerTissue.index(of: piece) : nil
+            let baked = ServerTissue.index(of: piece)
+            // The table's tissue; older tables have none, so the tissue in the mesh, as the server's viewer does.
+            let group = ServerLabelCatalogue.group(for: name, tissue: entry.tissue ?? baked.map { ServerTissue.names[$0] })
+            let tissue = group != .lesions ? baked : nil
             try MZ3.write(piece, colours: tissue != nil).write(to: directory.appending(path: file), options: .atomic)
             if tissue != nil { texturedIDs.append(name) }
             structures.append(Structure(
@@ -168,10 +157,8 @@ extension ServerFileCache {
                 patientFriendlyName: nil,
                 patientDescription: nil,
                 group: group,
-                colorHex: group == .lesions ? lesionHex
-                    : tissue.map { ServerTissue.averageHex[$0] } ?? (textured ? "#C8A28C" : hex(of: piece)),
-                // The server's volume when its table gives one, else counted from the label map.
-                volumeML: entry.ml ?? Double(counts[label]) * labels.voxelVolume / 1000
+                colorHex: group == .lesions ? lesionHex : tissue.map { ServerTissue.averageHex[$0] } ?? fallbackHex,
+                volumeML: entry.ml
             ))
             meshNames[name] = file
             labelValues[name] = label
@@ -184,13 +171,5 @@ extension ServerFileCache {
                                relevantStructureIDs: relevant.isEmpty ? structures.map(\.id) : relevant)
         return ServerOrgans(version: ServerOrgans.version, studyModel: model, meshNames: meshNames,
                             labelValues: labelValues, texturedIDs: texturedIDs)
-    }
-
-    /// The server's colour for an organ (its first vertex: the coloured style is one flat colour per tissue).
-    /// Never the lesion colour, which is kept for lesions.
-    nonisolated private static func hex(of mesh: SurfaceMesh) -> String {
-        guard let c = mesh.colours, c.count >= 3 else { return "#C8A28C" }
-        let text = String(format: "#%02X%02X%02X", c[0], c[1], c[2])
-        return text == lesionHex ? "#C8A28C" : text
     }
 }

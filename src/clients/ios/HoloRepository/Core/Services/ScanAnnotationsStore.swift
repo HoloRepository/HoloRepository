@@ -51,6 +51,12 @@ final class ScanAnnotationsStore {
         URL.applicationSupportDirectory.appending(path: "ScanAnnotations", directoryHint: .isDirectory)
     }
 
+    /// Deletes a record's pins and measurements from this phone (after the scan is deleted from the server).
+    static func removeAll(forRecord recordID: String) {
+        guard ScanLink.isValidRecordID(recordID) else { return }
+        try? FileManager.default.removeItem(at: directory.appending(path: "\(recordID).json"))
+    }
+
     /// `persists` false keeps everything in memory (previews).
     init(recordID: String, persists: Bool = true) {
         self.recordID = recordID

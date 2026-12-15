@@ -12,6 +12,8 @@ import SwiftUI
 /// No slices, volumes, opacity sliders or structure lists: those are clinician tools.
 struct GuidedViewerView: View {
     let scan: OpenedScan
+    /// Called with the server's current name for the scan, which may have changed since it was saved.
+    var onName: ((String?) -> Void)? = nil
 
     private enum Phase: Equatable {
         case loading(String)
@@ -24,6 +26,8 @@ struct GuidedViewerView: View {
     @State private var phase: Phase = .loading("Getting your scan…")
     @State private var viewerModel: StudyViewerModel?
     @State private var isShowingMore = false
+    /// The server's current name, once the record has been read.
+    @State private var serverTitle: String?
 
     var body: some View {
         ZStack {
@@ -40,7 +44,7 @@ struct GuidedViewerView: View {
         }
         // The viewer is always dark, whatever the phone's setting.
         .environment(\.colorScheme, .dark)
-        .navigationTitle(scan.title)
+        .navigationTitle(serverTitle ?? scan.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.viewerBackground, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
@@ -188,6 +192,8 @@ struct GuidedViewerView: View {
                 phase = .failed("This scan isn't available any more. Ask your doctor for a new QR code.")
                 return
             }
+            serverTitle = record.title
+            onName?(record.name)
             let content = try await ServerScanLoader.load(record, using: client) {
                 phase = .loading("Getting your 3D picture ready…")
             }
@@ -208,6 +214,8 @@ struct GuidedViewerView: View {
             return
         } catch HoloServerError.unreachable {
             phase = .failed("We can't reach the hospital's computer right now. Check you're on the same Wi-Fi as your doctor's computer, then try again.")
+        } catch HoloServerError.scanDeleted {
+            phase = .failed("This scan has been deleted from the hospital's computer. Ask your doctor about it.")
         } catch HoloServerError.fileNotFound {
             phase = .failed("The 3D picture for this scan isn't available. Ask your doctor about it.")
         } catch {
