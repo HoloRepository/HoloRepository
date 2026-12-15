@@ -53,6 +53,15 @@ final class OpenedScansStore {
         save()
     }
 
+    /// Keeps a saved scan's name in step with the server's (it may have been renamed since it was opened).
+    func updateName(of recordID: String, to name: String?) {
+        guard let index = scans.firstIndex(where: { $0.recordID == recordID }), scans[index].name != name else { return }
+        let old = scans[index]
+        scans[index] = OpenedScan(recordID: old.recordID, serverAddress: old.serverAddress, name: name,
+                                  openedAt: old.openedAt)
+        save()
+    }
+
     func scan(id: String) -> OpenedScan? {
         scans.first { $0.id == id }
     }

@@ -8,7 +8,7 @@
 import Foundation
 import Observation
 
-/// Which structures are shown and how opaque each group is, for one study's 3D model.
+/// Which structures are shown and how opaque each group and structure is, for one study's 3D model.
 /// Every change is sent to the web viewer through the bridge.
 @Observable
 final class StudyViewerModel {
@@ -25,6 +25,10 @@ final class StudyViewerModel {
 
     private(set) var visibleIDs: Set<String>
     private(set) var opacity: [StructureGroup: Double]
+    /// Structures with their own opacity, over their group's (cleared when the group's slider moves).
+    private(set) var structureOpacity: [String: Double] = [:]
+    /// The structure to show in the Structures list (tapped in 3D): its row is marked and scrolled to.
+    var focusedID: String?
     /// The structure found with search: kept bright while the rest dim, and the 2D views move to it.
     private(set) var highlightedID: String?
 
@@ -45,6 +49,31 @@ final class StudyViewerModel {
     /// Groups that have structures, in display order (lesions first).
     var groups: [StructureGroup] {
         StructureGroup.allCases.filter { !studyModel.structures(in: $0).isEmpty }
+    }
+
+    /// The groups as the Structures list shows them, with their parts (vertebrae, ribs, lung lobes).
+    var groupLists: [StructureGroupList] {
+        groups.map { StructureGroupList.make($0, structures: studyModel.structures(in: $0)) }
+    }
+
+    /// Whether all, some or none of these structures are shown.
+    enum Shown { case all, some, none }
+
+    func shown(_ structures: [Structure]) -> Shown {
+        let count = structures.filter { visibleIDs.contains($0.id) }.count
+        return count == 0 ? .none : count == structures.count ? .all : .some
+    }
+
+    /// A structure's opacity in 3D: its own, else its group's. Lesions are always 1.
+    func opacity(of structure: Structure) -> Double {
+        guard structure.group.hasAdjustableOpacity else { return 1 }
+        return structureOpacity[structure.id] ?? opacity[structure.group] ?? 1
+    }
+
+    /// True when the group's structures don't all have the same opacity (its slider says "Mixed").
+    func isOpacityMixed(in group: StructureGroup) -> Bool {
+        let values = Set(studyModel.structures(in: group).map { opacity(of: $0) })
+        return values.count > 1
     }
 
     /// Name of the structure last tapped in the 3D view, or nil once it's hidden (the viewer clears it too).
@@ -76,6 +105,9 @@ final class StudyViewerModel {
         for group in StructureGroup.allCases where group.hasAdjustableOpacity && opacity[group] != 1 {
             bridge.setOpacity(group, opacity[group] ?? 1)
         }
+        for (id, value) in structureOpacity.sorted(by: { $0.key < $1.key }) {
+            bridge.setStructureOpacity(id, value)
+        }
     }
 
     func showAll() {
@@ -101,10 +133,25 @@ final class StudyViewerModel {
         setVisible(ids)
     }
 
+    /// Sets the whole group, its structures' own opacities included (as the page does).
     func setOpacity(_ value: Double, for group: StructureGroup) {
         guard group.hasAdjustableOpacity else { return }
         opacity[group] = value
+        for structure in studyModel.structures(in: group) { structureOpacity[structure.id] = nil }
         bridge.setOpacity(group, value)
+    }
+
+    /// One structure's opacity; nil goes back to its group's.
+    func setOpacity(_ value: Double?, for structure: Structure) {
+        guard structure.group.hasAdjustableOpacity else { return }
+        structureOpacity[structure.id] = value
+        bridge.setStructureOpacity(structure.id, value)
+    }
+
+    /// Shows or hides several structures at once (a group, a part, or what a search found).
+    func setVisible(_ structures: [Structure], _ shown: Bool) {
+        let ids = Set(structures.map(\.id))
+        setVisible(shown ? visibleIDs.union(ids) : visibleIDs.subtracting(ids))
     }
 
     func resetView() {

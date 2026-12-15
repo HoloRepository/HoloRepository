@@ -49,7 +49,7 @@ struct MyScansView: View {
             .background(Theme.background)
             .navigationTitle("My scans")
             .navigationDestination(for: OpenedScan.self) { scan in
-                GuidedViewerView(scan: scan)
+                GuidedViewerView(scan: scan) { name in store.updateName(of: scan.recordID, to: name) }
             }
         }
         #if DEBUG
