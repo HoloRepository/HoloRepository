@@ -28,7 +28,7 @@ from holo.processing.meshing import mesh_labels
 from holo.processing.occlusion import Occlusion
 from holo.processing.texturing import LABELS, Tissue
 from holo.segmentation import labels
-from holo.segmentation.addons import ADDONS, AddOn, second_labels, sharing_runs
+from holo.segmentation.addons import ADDONS, AddOn, TotalSegmentatorAddOn, second_labels, sharing_runs
 from holo.segmentation.engines import ENGINES, Engine
 from holo.segmentation.postprocess import clean_up, missing_organs, spine_scale
 from holo.timing import StageTimer
@@ -169,8 +169,12 @@ def _run_addons(
 ) -> tuple[sitk.Image, list[AddOn]]:
     """Record the outcome of each requested add-on in ADDONS order and continue even if one fails; the merged map and
     the add-ons that ran."""
-    # add-ons of one model (venous sinuses, brain regions) run it once; each reach is measured on the base map
-    with sharing_runs(label_map):
+    # add-ons of one model (venous sinuses, brain regions) run it once; each reach is measured on the base map; on a
+    # GPU their models run ahead, several at once, while each merges in turn
+    ahead = [
+        a for name in ADDONS if name in job.addons and isinstance(a := loaded.addons.get(name), TotalSegmentatorAddOn)
+    ]
+    with sharing_runs(label_map, job.ct, ahead):
         return _run_each_addon(job, loaded, label_map, timer, outcome, progress)
 
 

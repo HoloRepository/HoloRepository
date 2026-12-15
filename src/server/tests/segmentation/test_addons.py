@@ -794,3 +794,106 @@ def test_a_reach_is_measured_on_the_base_map_whatever_ran_before():
         np.testing.assert_array_equal(wall.near_main(image(carved)), alone)
     with sharing_runs(base):  # the wall first, on the carved map: the same
         np.testing.assert_array_equal(wall.near_main(image(carved)), alone)
+
+
+@pytest.fixture
+def threads(predict, monkeypatch):
+    """`predict`, with each model call's thread recorded too, and several add-on models at once on the CPU."""
+    import threading
+
+    fake = TotalSegmentatorAddOn.segment_box
+
+    def recorded(addon, ct, box, device):
+        found = fake(addon, ct, box, device)
+        predict.calls[-1]["thread"] = threading.current_thread().name
+        return found
+
+    monkeypatch.setattr(TotalSegmentatorAddOn, "segment_box", recorded)
+    monkeypatch.setattr(addons, "ADDON_WORKERS", {"cpu": 3})
+    return predict
+
+
+def run_in_order(classes, m, ahead=True):
+    """Each add-on run on the map the one before left, inside one job's `sharing_runs`, with their models run ahead
+    or not; the merged map."""
+    ct, merged = image(m), image(m)
+    run = [ready(c) for c in classes]
+    with sharing_runs(merged, ct, run if ahead else ()):
+        for addon in run:
+            merged = addon.run(ct, merged) or merged
+    return sitk.GetArrayFromImage(merged)
+
+
+def test_add_on_models_run_ahead_and_merge_as_one_at_a_time(threads):
+    m = heart_map()
+    threads.output[10:12, 20:22, 0:2] = 2  # a kidney cyst; to the liver add-on, nothing it keeps
+    threads.output[0:2, 0:4, 20:24] = 1  # in the heart: a chamber
+    threads.output[2:4, 2:6, 0:4] = 1  # in the liver: a vessel
+    classes = (KidneyAddOn, LiverAddOn, HeartChambersAddOn)
+    one_at_a_time = run_in_order(classes, m, ahead=False)
+    assert {c["thread"] for c in threads.calls} == {"MainThread"}
+    threads.calls.clear()
+    ahead = run_in_order(classes, m)
+    assert len(threads.calls) == 3 and all(c["thread"].startswith("add-on") for c in threads.calls)
+    assert np.array_equal(ahead, one_at_a_time)
+    assert (ahead[2:4, 2:6, 0:4] == VESSEL).all()  # something was merged
+
+
+def test_add_ons_run_ahead_share_one_run_of_their_model(threads):
+    m = base_map()
+    m[0:10, 20:40, :] = labels.id_of("brain")
+    threads.output[2, 25, 5] = 3  # venous sinuses
+    threads.output[5, 30, 10] = 12  # frontal lobe
+    result = run_in_order((KidneyAddOn, VenousSinusesAddOn, BrainRegionsAddOn), m)
+    assert len(threads.calls) == 2  # the kidney's model, and one for both
+    assert result[2, 25, 5] == labels.id_of("venous sinuses") and result[5, 30, 10] == labels.id_of("frontal lobe")
+
+
+def test_an_add_on_without_its_organ_is_not_run_ahead(threads):
+    m = base_map()  # no heart
+    run_in_order((KidneyAddOn, HeartChambersAddOn, LiverAddOn), m)
+    assert sorted(type(c["addon"]).__name__ for c in threads.calls) == ["KidneyAddOn", "LiverAddOn"]
+
+
+def test_a_model_failing_ahead_fails_its_own_add_on_only(threads, monkeypatch):
+    fake = TotalSegmentatorAddOn.segment_box
+
+    def failing(addon, ct, box, device):
+        if addon.name == "kidney":
+            raise RuntimeError("broken model")
+        return fake(addon, ct, box, device)
+
+    monkeypatch.setattr(TotalSegmentatorAddOn, "segment_box", failing)
+    threads.output[2:4, 2:6, 0:4] = 1  # in the liver: a vessel
+    ct, merged = image(base_map()), image(base_map())
+    kidney, liver = ready(KidneyAddOn), ready(LiverAddOn)
+    with sharing_runs(merged, ct, [kidney, liver]):
+        with pytest.raises(RuntimeError, match="broken model"):
+            kidney.run(ct, merged)
+        merged = liver.run(ct, merged)
+    assert (sitk.GetArrayFromImage(merged)[2:4, 2:6, 0:4] == VESSEL).all()
+
+
+def test_a_passed_add_ons_run_is_let_go(threads):
+    ct, base = image(base_map()), image(base_map())
+    kidney, liver = ready(KidneyAddOn), ready(LiverAddOn)
+    with sharing_runs(base, ct, [kidney, liver]):
+        liver.run(ct, base)  # the kidney add-on passed over (as when it isn't asked for after all)
+        assert not addons._AHEAD.running
+    assert addons._AHEAD is None
+
+
+def test_add_on_models_run_one_at_a_time_where_not_measured(predict, monkeypatch):
+    """The CPU (and MPS) run them in turn, in the job's own thread, as before."""
+    import threading
+
+    names = []
+    fake = TotalSegmentatorAddOn.segment_box
+
+    def recorded(addon, ct, box, device):
+        names.append(threading.current_thread().name)
+        return fake(addon, ct, box, device)
+
+    monkeypatch.setattr(TotalSegmentatorAddOn, "segment_box", recorded)
+    run_in_order((KidneyAddOn, LiverAddOn), base_map())
+    assert names == ["MainThread", "MainThread"]
