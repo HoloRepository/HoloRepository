@@ -28,6 +28,8 @@ final class ViewerBridge {
     private(set) var isReady = false
     /// The structure last tapped in the 3D view, or nil after tapping empty space.
     private(set) var tappedStructureID: String?
+    /// Goes up with every tap the page reports, so tapping the same structure again is seen too.
+    private(set) var tapCount = 0
     /// The id of the case the page last finished loading (from its "loaded" message).
     private(set) var loadedCaseID: String?
     /// Why the page couldn't show the last case's mesh, if it couldn't.
@@ -195,6 +197,7 @@ final class ViewerBridge {
             scripts.forEach(evaluate)
         case "tap":
             tappedStructureID = message["id"] as? String
+            tapCount += 1
         case "loaded":
             loadedCaseID = message["id"] as? String
         case "slicesLoaded":

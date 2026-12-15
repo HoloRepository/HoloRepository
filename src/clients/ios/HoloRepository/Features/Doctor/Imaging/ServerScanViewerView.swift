@@ -213,6 +213,13 @@ struct ServerScanViewerView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
                 .presentationBackground(Theme.card)
         }
+        // Tapping a structure in 3D finds it in the Structures list.
+        .onChange(of: bridge.tapCount) { _, _ in
+            guard view == .threeD, let id = bridge.tappedStructureID, let viewerModel,
+                  viewerModel.studyModel.structures.contains(where: { $0.id == id }) else { return }
+            viewerModel.focusedID = id
+            isShowingStructures = true
+        }
         .onChange(of: selectedName) { _, name in
             if let name {
                 AccessibilityNotification.Announcement(name).post()
@@ -563,6 +570,12 @@ struct ServerScanViewerView: View {
                 waited += 1
             }
             bridge.setCamera(side)
+        }
+        // -demoFind <label name> finds that structure in the Structures list, as tapping it in 3D does.
+        if let id = defaults.string(forKey: "demoFind"),
+           viewerModel?.studyModel.structures.contains(where: { $0.id == id }) == true {
+            viewerModel?.focusedID = id
+            isShowingStructures = true
         }
         // -demoAnnotations YES opens the pins and measurements list.
         if UserDefaults.standard.bool(forKey: "demoAnnotations") { isShowingAnnotations = true }
