@@ -19,6 +19,8 @@ public sealed class DemoSegmentationService : ISegmentationService
         [Lesion] = "Lesion candidate",
     };
 
+    private static readonly Dictionary<byte, string> Tissues = new() { [Lungs] = "lung", [Bones] = "bone", [Vessels] = "artery" };
+
     public string Name => "Offline demo";
 
     public Task<SegmentationResult> SegmentAsync(SegmentationRequest request, IProgress<SegmentationProgress>? progress = null,
@@ -48,7 +50,8 @@ public sealed class DemoSegmentationService : ISegmentationService
         MarkLesions(volume, labels, ct);
 
         progress?.Report(new SegmentationProgress(SegmentationStage.Building, "Building 3D surfaces…"));
-        var structures = SegmentationResult.DescribeLabels(volume, labels, l => Names.GetValueOrDefault(l, $"Structure {l}"));
+        var structures = SegmentationResult.DescribeLabels(volume, labels, l => Names.GetValueOrDefault(l, $"Structure {l}"),
+            tissueOf: l => Tissues.GetValueOrDefault(l));
         progress?.Report(new SegmentationProgress(SegmentationStage.Done, "Done"));
 
         return new SegmentationResult

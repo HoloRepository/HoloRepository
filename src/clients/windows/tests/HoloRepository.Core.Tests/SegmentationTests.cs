@@ -202,7 +202,8 @@ public class SegmentationModelTests
     public void Models_and_addons_match_server_contract_ids()
     {
         Assert.Equal(["nv-segment-ct"], SegmentationModelInfo.All.Select(m => m.Id));
-        Assert.Equal(["kidney", "heart_chambers", "coronary_arteries", "lung_vessels", "neck_vessels", "abdominal_arteries", "liver", "venous_sinuses"],
+        Assert.Equal(["kidney", "heart_chambers", "coronary_arteries", "lung_vessels", "neck_vessels", "abdominal_arteries", "liver", "venous_sinuses",
+            "brain_regions", "larynx", "airway_wall", "head_glands"],
             SegmentationAddonInfo.All.Select(a => a.Id));
         Assert.DoesNotContain(SegmentationAddonInfo.Kidney, SegmentationAddonInfo.HeartAndVessels);
         Assert.Equal("Liver vessels", SegmentationAddonInfo.FromId("liver").DisplayName);
@@ -227,7 +228,7 @@ public class SegmentationModelTests
         string Describe(params SegmentationAddonInfo[] addons) =>
             new SegmentationResult { SeriesId = "s", Model = SegmentationModelInfo.WholeBodyCt, Source = "t", Addons = addons }.Description;
         Assert.Equal("Organs and structures (CT) + heart and blood vessels", Describe([.. SegmentationAddonInfo.HeartAndVessels]));
-        Assert.Equal("Organs and structures (CT) + kidney cysts, heart and blood vessels", Describe([.. SegmentationAddonInfo.All]));
+        Assert.Equal("Organs and structures (CT) + kidney cysts, heart and blood vessels, other structures", Describe([.. SegmentationAddonInfo.All]));
         Assert.Equal("Organs and structures (CT) + lung vessels, neck vessels", Describe(SegmentationAddonInfo.LungVessels, SegmentationAddonInfo.NeckVessels));
     }
 
@@ -344,6 +345,7 @@ internal sealed class FakeServer : HttpMessageHandler
     public const string OtherJobId = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
     public List<string> LastAddons = new();
     public HttpStatusCode? RejectUpload;
+    public string RejectCode = "scan_too_large";
     public string? AuthHeader;
     public int StatusPolls;
     public bool FailJob;
@@ -355,14 +357,13 @@ internal sealed class FakeServer : HttpMessageHandler
     /// <summary>The whole openapi.json when set.</summary>
     public string? OpenApi;
     public byte[] Nifti = [];
-    public byte[] Mesh = [];
-    /// <summary>The textured-style mesh; null answers 404, as an older server would.</summary>
-    public byte[]? TexturedMesh;
+    /// <summary>The textured mesh; null answers 404.</summary>
+    public byte[]? Mesh;
 
     /// <summary>The job's scan as the server stores it (its <c>nifti</c> file).</summary>
     public byte[]? Ct;
 
-    /// <summary>The job's mesh-parts.json; null answers 404, as an older server would.</summary>
+    /// <summary>The job's <c>mesh_parts</c> file; null leaves it out of the record, as for older jobs.</summary>
     public string? MeshParts;
 
     /// <summary>The job's label table (<c>label_table</c> file); null leaves it out of the record, as older servers do.</summary>
@@ -400,7 +401,7 @@ internal sealed class FakeServer : HttpMessageHandler
             case "new-job":
             {
                 if (RejectUpload is { } rejected)
-                    return Json(rejected, """{"detail":"The scan has 300,000,000 voxels, over this server's limit of 200,000,000."}""");
+                    return Json(rejected, $$"""{"detail":"The scan has 300,000,000 voxels, over this server's limit of 200,000,000.","code":"{{RejectCode}}"}""");
                 LastAddons.Clear();
                 var multipart = (MultipartFormDataContent)request.Content!;
                 foreach (var part in multipart)
@@ -430,7 +431,7 @@ internal sealed class FakeServer : HttpMessageHandler
             case $"records/{JobId}" when NoRecordEdits:
                 return Json(HttpStatusCode.NotFound, """{"detail":"Not Found"}""");
             case $"records/{JobId}" when request.Method != HttpMethod.Get && (!_done || _deleted):
-                return Json(HttpStatusCode.NotFound, $$"""{"detail":"No record {{JobId}}."}""");
+                return Json(HttpStatusCode.NotFound, $$"""{"detail":"No record {{JobId}}.","code":"record_not_found"}""");
             case $"records/{JobId}" when request.Method == HttpMethod.Patch && _done && !_deleted:
             {
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
@@ -441,7 +442,7 @@ internal sealed class FakeServer : HttpMessageHandler
                 return new HttpResponseMessage(HttpStatusCode.NoContent);
             }
             case $"records/{JobId}" when request.Method == HttpMethod.Delete && _done && !_deleted:
-                if (RefuseDelete is { } refused) return Json(refused, $$"""{"detail":"Job {{JobId}} is queued or running."}""");
+                if (RefuseDelete is { } refused) return Json(refused, $$"""{"detail":"Job {{JobId}} is queued or running.","code":"job_not_finished"}""");
                 _deleted = true;
                 return new HttpResponseMessage(HttpStatusCode.NoContent);
             case "records" when _deleted:
@@ -450,19 +451,17 @@ internal sealed class FakeServer : HttpMessageHandler
                 // As the server does: finished jobs only, newest first, record id = job id, file ids "<job>-<kind>".
                 // Another person's newer job is listed first, to check the client picks its own.
                 return Json(HttpStatusCode.OK, _done
-                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}],"name":null},{"id":"{{JobId}}"{{(RecordName is null ? "" : ",\"name\":" + JsonSerializer.Serialize(RecordName))}},"files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}{{(LabelTable is null ? "" : $$$""",{"id":"{{{JobId}}}-label-table","file_type":"label_table"}""")}},{"id":"{{JobId}}-future","file_type":"something_new"}]}]"""
+                    ? $$"""[{"id":"{{OtherJobId}}","files":[{"id":"{{OtherJobId}}-labels","file_type":"nifti_segmented"}],"name":null},{"id":"{{JobId}}"{{(RecordName is null ? "" : ",\"name\":" + JsonSerializer.Serialize(RecordName))}},"files":[{"id":"{{JobId}}-ct","file_type":"nifti"},{"id":"{{JobId}}-labels","file_type":"nifti_segmented"},{"id":"{{JobId}}-mesh-textured","file_type":"mz3","mesh_style":"textured"},{"id":"{{JobId}}-mesh-coloured","file_type":"mz3","mesh_style":"coloured"}{{(MeshParts is null ? "" : $$$""",{"id":"{{{JobId}}}-mesh-parts","file_type":"mesh_parts"}""")}}{{(LabelTable is null ? "" : $$$""",{"id":"{{{JobId}}}-label-table","file_type":"label_table"}""")}},{"id":"{{JobId}}-future","file_type":"something_new"}]}]"""
                     : """[]""");
             case $"files/{JobId}-labels":
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Nifti) };
             case $"files/{JobId}-ct" when Ct is not null:
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Ct) };
-            case $"files/{JobId}-mesh-coloured":
+            case $"files/{JobId}-mesh-textured" when Mesh is not null:
                 return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Mesh) };
-            case $"files/{JobId}-mesh-textured" when TexturedMesh is not null:
-                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(TexturedMesh) };
             case $"files/{JobId}-label-table" when LabelTable is not null:
                 return Json(HttpStatusCode.OK, LabelTable);
-            case $"viewer/mesh-parts/{JobId}" when MeshParts is not null:
+            case $"files/{JobId}-mesh-parts" when MeshParts is not null:
                 return Json(HttpStatusCode.OK, MeshParts);
             default:
                 return Json(HttpStatusCode.NotFound, """{"detail":"Not Found"}""");
@@ -575,13 +574,43 @@ public class ApiClientTests
     }
 
     [Fact]
+    public async Task Asks_for_the_label_map_gzipped_and_unpacks_it()
+    {
+        // Over a real connection: the client's own handler does the asking and the unpacking.
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        byte[] labels = Enumerable.Range(0, 5000).Select(i => (byte)(i / 1000)).ToArray();
+        var server = Task.Run(async () =>
+        {
+            using var connection = await listener.AcceptTcpClientAsync();
+            var stream = connection.GetStream();
+            using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+            var request = new StringBuilder();
+            while (await reader.ReadLineAsync() is { Length: > 0 } line) request.AppendLine(line);
+            using var packed = new MemoryStream();
+            using (var gzip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+                gzip.Write(labels);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {packed.Length}\r\nConnection: close\r\n\r\n"));
+            await stream.WriteAsync(packed.ToArray());
+            return request.ToString();
+        });
+        using var api = new HoloRepositoryApiClient(new Uri($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/"));
+
+        Assert.Equal(labels, await api.DownloadFileAsync("job-labels"));
+        Assert.Contains("Accept-Encoding: gzip", await server);
+        listener.Stop();
+    }
+
+    [Fact]
     public void Enums_use_contract_wire_values()
     {
-        var file = JsonSerializer.Deserialize<ApiFileRecord>("""{"id":"m","file_type":"mz3","mesh_style":"coloured"}""", HoloRepositoryApiClient.Json)!;
-        Assert.Equal(ApiMeshStyle.Coloured, file.MeshStyle);
+        var file = JsonSerializer.Deserialize<ApiFileRecord>("""{"id":"m","file_type":"mz3","mesh_style":"textured"}""", HoloRepositoryApiClient.Json)!;
+        Assert.Equal(ApiFileRecord.TexturedMesh, file.MeshStyle);
         Assert.Null(JsonSerializer.Deserialize<ApiFileRecord>("""{"id":"n","file_type":"nifti"}""", HoloRepositoryApiClient.Json)!.MeshStyle);
         Assert.Equal("nifti_segmented", HoloRepositoryApiClient.ToWire(ApiFileType.NiftiSegmented));
         Assert.Equal("mz3", HoloRepositoryApiClient.ToWire(ApiFileType.Mz3));
+        Assert.Equal("mesh_parts", HoloRepositoryApiClient.ToWire(ApiFileType.MeshParts));
         Assert.Equal("dicom", HoloRepositoryApiClient.ToWire(ApiFileType.Dicom));
     }
 }
@@ -601,8 +630,9 @@ public class RemoteSegmentationTests
         NiftiImage.Write(nifti, v.Width, v.Height, v.Depth, labels,
             [-v.Spacing.X, 0, 0, 0, 0, -v.Spacing.Y, 0, 0, 0, 0, v.Spacing.Z, 0], asLabels: true);
 
-        // A small mesh in RAS millimetres around the labelled cube.
-        var mesh = new SurfaceMesh([-60, -60, 40, -70, -60, 40, -60, -70, 50], [0, 1, 2]);
+        // A small mesh in RAS millimetres around the labelled cube; per vertex: light (R) and the tissue's index (G), kidney.
+        var mesh = new SurfaceMesh([-60, -60, 40, -70, -60, 40, -60, -70, 50], [0, 1, 2],
+            [200, 2, 0, 255, 180, 2, 0, 255, 160, 2, 0, 255]);
         var mz3 = new MemoryStream();
         Mz3.Write(mz3, mesh);
 
@@ -611,7 +641,14 @@ public class RemoteSegmentationTests
         NiftiImage.Write(ct, v.Width, v.Height, v.Depth, v.Voxels.Select(x => (float)x).ToArray(),
             [-v.Spacing.X, 0, 0, 0, 0, -v.Spacing.Y, 0, 0, 0, 0, v.Spacing.Z, 0]);
 
-        return (new FakeServer { Nifti = nifti.ToArray(), Mesh = mz3.ToArray(), Ct = ct.ToArray() }, series);
+        return (new FakeServer
+        {
+            Nifti = nifti.ToArray(),
+            Mesh = mz3.ToArray(),
+            MeshParts = """[{"label":2,"first_vertex":0,"vertex_count":3,"first_face":0,"face_count":1}]""",
+            LabelTable = """{"2": {"name": "kidney", "parent": null, "ml": 151.25, "tissue": "kidney"}, "9": {"name": "unused", "parent": 2, "ml": 1.0, "tissue": "other"}}""",
+            Ct = ct.ToArray(),
+        }, series);
     }
 
     [Fact]
@@ -662,6 +699,7 @@ public class RemoteSegmentationTests
         var gone = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => service.DeleteScanAsync(scan));
         Assert.Equal(HttpStatusCode.NotFound, gone.Status);
         Assert.False(gone.Unsupported); // the record is gone, not the route
+        Assert.Equal(ApiErrorCode.RecordNotFound, gone.Code);
         Assert.Equal($"No record {FakeServer.JobId}.", gone.Message);
     }
 
@@ -688,7 +726,7 @@ public class RemoteSegmentationTests
 
         var busy = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.DeleteRecordAsync(FakeServer.JobId));
         Assert.Equal(HttpStatusCode.Conflict, busy.Status);
-        Assert.Contains("queued or running", busy.Message);
+        Assert.Equal(ApiErrorCode.JobNotFinished, busy.Code);
 
         server.NoRecordEdits = true; // a server from before rename and delete: FastAPI answers 404 "Not Found"
         var old = await Assert.ThrowsAsync<HoloRepositoryApiException>(() => api.RenameRecordAsync(FakeServer.JobId, "Chest"));
@@ -737,14 +775,19 @@ public class RemoteSegmentationTests
         Assert.Equal(2, result.Labels![v.IndexOf(6, 6, 6)]);
         var structure = Assert.Single(result.Structures);
         Assert.Equal(216, structure.VoxelCount);
-        Assert.Equal("Kidney", structure.Name); // label 2 in the server's table
-        Assert.Contains($"GET files/{FakeServer.JobId}-mesh-coloured", server.Calls);
-        // The textured mesh is asked for; when it is missing the organs keep their plain colours.
-        Assert.Contains($"GET files/{FakeServer.JobId}-mesh-textured", server.Calls);
-        Assert.False(result.TexturedSurfaces);
+        // The server's name, volume, tissue and that tissue's colour.
+        Assert.Equal("Kidney", structure.Name);
+        Assert.Equal((151.25, true, "151 mL"), (structure.VolumeMl, structure.VolumeFromServer, structure.VolumeText));
+        Assert.Equal("kidney", structure.Tissue);
+        Assert.Equal(ServerTissues.ColourOf("kidney"), structure.Colour);
+        Assert.True(result.TexturedSurfaces);
+        Assert.Equal([200, 2, 0, 255], structure.Mesh!.Colours![..4]);
+        // Only the textured mesh is fetched, and only from the API's own routes.
+        Assert.DoesNotContain($"GET files/{FakeServer.JobId}-mesh-coloured", server.Calls);
+        Assert.DoesNotContain(server.Calls, c => c.Contains("viewer"));
         Assert.DoesNotContain($"GET files/{FakeServer.OtherJobId}-labels", server.Calls);
-        // Single structure: the server's own mesh is used, converted from RAS to volume space.
-        Assert.Equal(1, structure.Mesh!.TriangleCount);
+        // The server's own mesh is used, converted from RAS to volume space.
+        Assert.Equal(1, structure.Mesh.TriangleCount);
         var p = structure.Mesh.Vertex(0);
         var expected = v.FromPatient(new Point3(60, 60, 40));
         Assert.Equal(expected.X, p.X, 3);
@@ -889,39 +932,24 @@ public class RemoteSegmentationTests
     }
 
     [Fact]
-    public async Task Uses_the_textured_mesh_when_the_server_has_one()
+    public async Task Builds_the_surfaces_here_for_a_record_without_mesh_parts()
     {
+        // As for jobs from before the server listed the parts, or named tissues.
         var (server, series) = Setup();
-        // Same triangle as the coloured mesh; per vertex: light (R) and tissue (G).
-        var textured = new SurfaceMesh([-60, -60, 40, -70, -60, 40, -60, -70, 50], [0, 1, 2],
-            [200, 3, 0, 255, 180, 3, 0, 255, 160, 3, 0, 255]);
-        var mz3 = new MemoryStream();
-        Mz3.Write(mz3, textured);
-        server.TexturedMesh = mz3.ToArray();
+        server.MeshParts = null;
+        server.LabelTable = """{"2": {"name": "left kidney", "parent": null}}""";
         using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
         var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
 
         var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
 
-        Assert.True(result.TexturedSurfaces);
         var structure = Assert.Single(result.Structures);
-        Assert.Equal((byte)3, structure.Mesh!.Colours![1]);
-    }
-
-    [Fact]
-    public async Task Splits_the_mesh_by_the_servers_table_of_parts()
-    {
-        var (server, series) = Setup();
-        // One triangle for label 2, as the server's mesh-parts.json says.
-        server.MeshParts = """[{"label":2,"first_vertex":0,"vertex_count":3,"first_face":0,"face_count":1}]""";
-        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
-        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
-
-        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
-
-        Assert.Contains($"GET viewer/mesh-parts/{FakeServer.JobId}", server.Calls);
-        var structure = Assert.Single(result.Structures);
-        Assert.Equal(1, structure.Mesh!.TriangleCount);
+        Assert.Equal("Left kidney", structure.Name);
+        Assert.True(structure.Mesh!.TriangleCount > 1);
+        Assert.False(result.TexturedSurfaces);
+        Assert.Equal(ServerTissues.Other, structure.Tissue);
+        Assert.Equal(LabelPalette.ColourFor(2, "Left kidney"), structure.Colour); // told apart, not all one "other" colour
+        Assert.False(structure.VolumeFromServer);
     }
 
     [Fact]
@@ -934,25 +962,7 @@ public class RemoteSegmentationTests
         var record = (await api.GetRecordsAsync()).Single(r => r.Id == FakeServer.JobId);
 
         Assert.DoesNotContain(record.Files, f => f.Id.EndsWith("-future", StringComparison.Ordinal));
-        Assert.Equal(4, record.Files.Count);
-    }
-
-    [Fact]
-    public async Task Uses_the_servers_names_and_volumes()
-    {
-        var (server, series) = Setup();
-        server.LabelTable = """{"2": {"name": "left kidney", "parent": null, "ml": 151.25}, "9": {"name": "unused", "parent": 2, "ml": 1.0}}""";
-        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
-        var service = new RemoteSegmentationService(api, (_, _) => Task.CompletedTask);
-
-        var result = await service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt));
-
-        Assert.Contains($"GET files/{FakeServer.JobId}-label-table", server.Calls);
-        var structure = Assert.Single(result.Structures);
-        Assert.Equal("Left kidney", structure.Name);
-        Assert.Equal(151.25, structure.VolumeMl);
-        Assert.True(structure.VolumeFromServer);
-        Assert.Equal("151 mL", structure.VolumeText);
+        Assert.Equal(4, record.Files.Count); // the older, coloured mesh is listed but never fetched
     }
 
     [Fact]
@@ -967,18 +977,9 @@ public class RemoteSegmentationTests
 
         var structure = Assert.Single(result.Structures);
         Assert.False(structure.VolumeFromServer);
-        Assert.Equal(ServerLabels.DisplayName(2), structure.Name);
+        Assert.Equal("Structure 2", structure.Name);
+        Assert.Equal("kidney", structure.Tissue); // from its surface
         Assert.True(structure.VolumeMl > 0);
-    }
-
-    [Fact]
-    public async Task Reads_no_parts_from_an_older_server()
-    {
-        var server = new FakeServer();
-        using var api = new HoloRepositoryApiClient(new Uri("http://server.test/"), server);
-        Assert.Null(await api.GetMeshPartsAsync(FakeServer.JobId));
-        server.MeshParts = """[{"label":5,"first_vertex":3,"vertex_count":4,"first_face":1,"face_count":2}]""";
-        Assert.Equal(new ApiMeshPart(5, 3, 4, 1, 2), Assert.Single((await api.GetMeshPartsAsync(FakeServer.JobId))!));
     }
 
     [Fact]
@@ -1005,18 +1006,6 @@ public class RemoteSegmentationTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.SegmentAsync(new SegmentationRequest("s1", series, SegmentationModelInfo.WholeBodyCt)));
         Assert.Contains("model crashed", ex.Message);
-    }
-
-    [Fact]
-    public void Server_label_table_names_organs()
-    {
-        Assert.Equal(192, ServerLabels.Count);
-        Assert.Equal("Venous sinuses", ServerLabels.DisplayName(144));
-        Assert.Equal("liver", ServerLabels.NameOf(1));
-        Assert.Equal("Right kidney", ServerLabels.DisplayName(5));
-        Assert.Equal("Hepatic vessel", ServerLabels.DisplayName(25));
-        Assert.Equal("Left kidney cyst", ServerLabels.DisplayName(116));
-        Assert.Equal("Structure 200", ServerLabels.DisplayName(200));
     }
 
     [Fact]
@@ -1059,6 +1048,41 @@ public class RemoteSegmentationTests
     }
 
     [Fact]
+    public void Explains_server_errors_by_their_code()
+    {
+        string Describe(string? code, HttpStatusCode status) =>
+            RemoteSegmentationService.DescribeFailure(new HoloRepositoryApiException(status, "The ZIP has 60,000 files.") { Code = code });
+        Assert.Equal("This scan is over the server's upload limit. The ZIP has 60,000 files.",
+            Describe("upload_too_large", HttpStatusCode.RequestEntityTooLarge));
+        Assert.StartsWith("This scan is too large for the server.", Describe(null, HttpStatusCode.RequestEntityTooLarge)); // an older server
+        Assert.Contains("Press Find organs", Describe("job_not_found", HttpStatusCode.NotFound));
+        Assert.Contains("no longer on the server", Describe("file_not_found", HttpStatusCode.NotFound));
+        Assert.Equal("The ZIP has 60,000 files.", Describe("something_new", HttpStatusCode.Conflict));
+    }
+
+    [Fact]
+    public void Refuses_a_scan_over_the_upload_limits_before_zipping_it()
+    {
+        using var dir = new TempDir();
+        string file = System.IO.Path.Combine(dir.Path, "slice.dcm");
+        File.WriteAllBytes(file, new byte[1 << 20]);
+        var series = PhantomGenerator.CreateChestSeries(8, 8, 3);
+        string Refusal(int files)
+        {
+            var large = series with { Metadata = series.Metadata with { SourceFormat = SeriesFormat.Dicom, SourceFiles = Enumerable.Repeat(file, files).ToList() } };
+            string message = Assert.Throws<InvalidOperationException>(() => RemoteSegmentationService.PrepareZip(large, dir.Path, CancellationToken.None)).Message;
+            Assert.Empty(Directory.GetFiles(dir.Path, "*.zip"));
+            return message;
+        }
+        Assert.StartsWith("This scan has 50,001 files, and the server takes up to 50,000.", Refusal(50_001));
+        Assert.StartsWith("This scan's files come to 16.1 GB, and the server takes up to 16 GB.", Refusal(16 * 1024 + 1)); // 1 MB each
+
+        RemoteSegmentationService.CheckUploadSize(RemoteSegmentationService.MaxUploadBytes);
+        Assert.StartsWith("This scan is 8.1 GB to send, and the server takes up to 8 GB.", Assert.Throws<InvalidOperationException>(() =>
+            RemoteSegmentationService.CheckUploadSize(RemoteSegmentationService.MaxUploadBytes + 1)).Message);
+    }
+
+    [Fact]
     public void Describes_connection_failures_for_clinicians()
     {
         Assert.StartsWith("Could not reach the HoloRepository server",
@@ -1066,16 +1090,6 @@ public class RemoteSegmentationTests
         Assert.StartsWith("The server did not accept the request",
             RemoteSegmentationService.DescribeFailure(new HoloRepositoryApiException(HttpStatusCode.UnprocessableEntity, "bad addon")));
         Assert.Equal("boom", RemoteSegmentationService.DescribeFailure(new InvalidOperationException("boom")));
-    }
-
-    [Fact]
-    public void Builds_structures_from_mesh_only_results()
-    {
-        var v = new Volume(4, 4, 4, VoxelSpacing.Isotropic(1));
-        var mesh = new SurfaceMesh([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]);
-        var only = Assert.Single(RemoteSegmentationService.BuildStructures(v, null, mesh));
-        Assert.Same(mesh, only.Mesh);
-        Assert.Empty(RemoteSegmentationService.BuildStructures(v, null, null));
     }
 
     [Fact]
@@ -1298,169 +1312,8 @@ public class ServerMeshSplitterTests
         return (new SurfaceMesh(vertices.ToArray(), indices.ToArray()), parts);
     }
 
-    [Fact]
-    public void Splits_the_combined_mesh_back_into_each_label()
+    private static List<ApiMeshPart> Table(IEnumerable<KeyValuePair<byte, SurfaceMesh>> parts)
     {
-        var (v, labels) = Phantom();
-        var (combined, parts) = ServerStyleMesh(v, labels);
-
-        var split = ServerMeshSplitter.SplitByLabel(combined, v, labels);
-
-        Assert.Equal(new byte[] { 3, 5, 7, 9 }, split.Keys.Order());
-        foreach (var (label, mesh) in parts)
-        {
-            Assert.Equal(mesh.VertexCount, split[label].VertexCount);
-            Assert.Equal(mesh.TriangleCount, split[label].TriangleCount);
-            Assert.Equal(mesh.Vertices, split[label].Vertices);
-        }
-    }
-
-    [Fact]
-    public void Keeps_the_server_tissue_colours_per_organ()
-    {
-        var (v, labels) = Phantom();
-        var (combined, parts) = ServerStyleMesh(v, labels);
-        // Colour each label's vertices as the server does (one tissue colour per label).
-        var colours = new byte[combined.VertexCount * 4];
-        int at = 0;
-        foreach (var (label, mesh) in parts)
-            for (int i = 0; i < mesh.VertexCount; i++, at++)
-            {
-                colours[at * 4] = (byte)(label * 20); colours[at * 4 + 1] = 100; colours[at * 4 + 2] = 50; colours[at * 4 + 3] = 255;
-            }
-        var coloured = new SurfaceMesh(combined.Vertices, combined.Indices, colours);
-
-        // Through MZ3, as the app receives it.
-        var stream = new MemoryStream();
-        Mz3WithColours(stream, coloured);
-        stream.Position = 0;
-        var read = Mz3.Read(stream);
-        Assert.Equal(colours, read.Colours);
-
-        var split = ServerMeshSplitter.SplitByLabel(read, v, labels);
-        Assert.Equal(new Rgba(140, 100, 50, 1), RemoteSegmentationService.ServerColour(split[7]));
-        Assert.Null(RemoteSegmentationService.ServerColour(parts[7]));
-        var structures = SegmentationResult.DescribeLabels(v, labels, colourOf: (l, n) => RemoteSegmentationService.ServerColour(split[l]) ?? LabelPalette.ColourFor(l, n),
-            meshOf: l => split[l]);
-        Assert.Equal(new Rgba(60, 100, 50, 1), structures.Single(s => s.Label == 3).Colour);
-    }
-
-    /// <summary>An MZ3 with per-vertex RGBA, laid out as the server's export.py writes it.</summary>
-    private static void Mz3WithColours(Stream stream, SurfaceMesh mesh)
-    {
-        var w = new BinaryWriter(stream);
-        w.Write((ushort)0x5A4D); w.Write((ushort)(1 | 2 | 4)); w.Write((uint)mesh.TriangleCount); w.Write((uint)mesh.VertexCount); w.Write(0u);
-        foreach (int i in mesh.Indices) w.Write(i);
-        foreach (float f in mesh.Vertices) w.Write(f);
-        w.Write(mesh.Colours!);
-        w.Flush();
-    }
-
-    [Fact]
-    public void Finds_blocks_no_triangle_crosses()
-    {
-        var mesh = new SurfaceMesh(new float[18], [0, 1, 2, 2, 1, 0, 3, 5, 4]);
-        var blocks = ServerMeshSplitter.FindBlocks(mesh);
-        Assert.Equal([(0, 2), (3, 5)], blocks.Select(b => (b.First, b.Last)));
-        Assert.Equal([0, 1], blocks[0].Triangles);
-    }
-
-    [Fact]
-    public void Keeps_labels_in_increasing_order_along_the_blocks()
-    {
-        // Block 1 looks more like label 0 than label 1, but it comes after a block of label 1, so it must be 1 or 2.
-        int[][] votes = [[0, 10, 0], [6, 5, 0], [0, 0, 9], [0, 0, 0]];
-        Assert.Equal([1, 1, 2, -1], ServerMeshSplitter.AssignInOrder(votes, 3));
-    }
-
-    [Fact]
-    public void A_block_forced_under_another_label_is_not_trusted()
-    {
-        // As in review: the order puts both blocks under label 0, though the second looks partly like label 1.
-        int[][] votes = [[10, 0], [7, 4]];
-        var assigned = ServerMeshSplitter.AssignInOrder(votes, 2);
-        Assert.Equal([0, 0], assigned);
-        Assert.Equal([0, 1], ServerMeshSplitter.UnsureLabels(votes, assigned, 2).Order());
-        // Every label has its own block: nothing to doubt.
-        Assert.Empty(ServerMeshSplitter.UnsureLabels([[10, 2], [3, 9]], [0, 1], 2));
-    }
-
-    private static (Volume Volume, byte[] Labels) AdjacentOrgans()
-    {
-        var v = new Volume(30, 20, 20, VoxelSpacing.Isotropic(1));
-        var labels = new byte[v.Voxels.Length];
-        for (int z = 4; z < 16; z++)
-        for (int y = 4; y < 16; y++)
-        for (int x = 3; x < 27; x++)
-            labels[v.IndexOf(x, y, z)] = x < 15 ? (byte)4 : (byte)6; // two organs sharing a face at x = 15
-        return (v, labels);
-    }
-
-    private static SurfaceMesh Append(params SurfaceMesh[] meshes)
-    {
-        var vertices = new List<float>();
-        var indices = new List<int>();
-        foreach (var mesh in meshes)
-        {
-            int offset = vertices.Count / 3;
-            vertices.AddRange(mesh.Vertices);
-            indices.AddRange(mesh.Indices.Select(i => i + offset));
-        }
-        return new SurfaceMesh(vertices.ToArray(), indices.ToArray());
-    }
-
-    [Fact]
-    public void Adjacent_organs_split_at_their_shared_boundary()
-    {
-        var (v, labels) = AdjacentOrgans();
-        var four = SurfaceExtractor.Extract(v, labels, 4, step: 1)!;
-        var six = SurfaceExtractor.Extract(v, labels, 6, step: 1)!;
-
-        var split = ServerMeshSplitter.SplitByLabel(Append(four, six), v, labels);
-        Assert.Equal(four.Vertices, split[4].Vertices);
-        Assert.Equal(six.Vertices, split[6].Vertices);
-    }
-
-    [Fact]
-    public void Adjacent_organs_out_of_order_fall_back_to_the_label_map()
-    {
-        var (v, labels) = AdjacentOrgans();
-        var four = SurfaceExtractor.Extract(v, labels, 4, step: 1)!;
-        var six = SurfaceExtractor.Extract(v, labels, 6, step: 1)!;
-
-        // Not in increasing label order, so the order rule would put both organs' surfaces under one label.
-        var split = ServerMeshSplitter.SplitByLabel(Append(six, four), v, labels);
-        Assert.Empty(split);
-        // Each organ then gets its own surface from the label map.
-        var structures = SegmentationResult.DescribeLabels(v, labels, meshOf: l => split.GetValueOrDefault(l));
-        Assert.Equal(2, structures.Count);
-        Assert.All(structures, s => Assert.NotNull(s.Mesh));
-    }
-
-    [Fact]
-    public async Task Remote_results_use_the_server_mesh_per_structure()
-    {
-        var series = PhantomGenerator.CreateChestSeries(40, 40, 40);
-        var v = series.Volume;
-        // The phantom label map, copied voxel for voxel onto the series' grid.
-        var labels = new byte[v.Voxels.Length];
-        var (pv, plabels) = Phantom();
-        for (int z = 0; z < 40; z++) for (int y = 0; y < 40; y++) for (int x = 0; x < 40; x++)
-            labels[v.IndexOf(x, y, z)] = plabels[pv.IndexOf(x, y, z)];
-        var mesh = ServerStyleMesh(v, labels).Combined;
-
-        var structures = RemoteSegmentationService.BuildStructures(v, labels, mesh);
-
-        Assert.Equal([3, 5, 7, 9], structures.Select(s => (int)s.Label));
-        Assert.Equal(mesh.TriangleCount, structures.Sum(s => s.Mesh!.TriangleCount));
-        Assert.Equal("Right kidney", structures.Single(s => s.Label == 5).Name);
-    }
-
-    [Fact]
-    public void Splits_by_the_servers_parts_exactly()
-    {
-        var (v, labels) = Phantom();
-        var (combined, parts) = ServerStyleMesh(v, labels);
         var table = new List<ApiMeshPart>();
         int vertex = 0, face = 0;
         foreach (var (label, mesh) in parts)
@@ -1469,6 +1322,15 @@ public class ServerMeshSplitterTests
             vertex += mesh.VertexCount;
             face += mesh.TriangleCount;
         }
+        return table;
+    }
+
+    [Fact]
+    public void Splits_by_the_servers_parts_exactly()
+    {
+        var (v, labels) = Phantom();
+        var (combined, parts) = ServerStyleMesh(v, labels);
+        var table = Table(parts);
 
         var split = ServerMeshSplitter.SplitByParts(combined, table)!;
 
@@ -1478,8 +1340,7 @@ public class ServerMeshSplitterTests
             Assert.Equal(mesh.Vertices, split[label].Vertices);
             Assert.Equal(mesh.Indices, split[label].Indices);
         }
-        // Labelled even where the label map alone would leave it out: the server says which surface is which.
-        var structures = RemoteSegmentationService.BuildStructures(v, labels, combined, null, table);
+        var structures = RemoteSegmentationService.BuildStructures(v, labels, combined, table);
         Assert.Equal(combined.TriangleCount, structures.Sum(s => s.Mesh!.TriangleCount));
     }
 
@@ -1500,9 +1361,11 @@ public class ServerMeshSplitterTests
             new ApiMeshPart(3, 0, 1, 0, combined.TriangleCount),
             new ApiMeshPart(5, 1, combined.VertexCount - 1, 0, 0),
         ]));
-        // Falls back to matching pieces to the label map.
-        var structures = RemoteSegmentationService.BuildStructures(v, labels, combined, null, [new ApiMeshPart(3, 0, 1, 0, 1)]);
+        // Every organ then gets a surface from the label map.
+        var structures = RemoteSegmentationService.BuildStructures(v, labels, combined, [new ApiMeshPart(3, 0, 1, 0, 1)]);
         Assert.Equal([3, 5, 7, 9], structures.Select(s => (int)s.Label));
+        Assert.All(structures, s => Assert.NotNull(s.Mesh));
+        Assert.Empty(RemoteSegmentationService.BuildStructures(v, null, combined));
     }
 
     [Fact]
@@ -1523,86 +1386,62 @@ public class ServerMeshSplitterTests
         }
         var textured = new SurfaceMesh(vertices.ToArray(), indices.ToArray(), colours.ToArray());
 
-        var structures = RemoteSegmentationService.BuildStructures(v, labels, null, textured);
+        var table = new Dictionary<int, ApiLabel> { [7] = new("left rib 1", Tissue: "bone") };
+
+        var structures = RemoteSegmentationService.BuildStructures(v, labels, textured, Table(parts.Where(p => p.Key != 7)), table);
 
         var built = structures.Single(s => s.Label == 7);
-        int tissue = ServerTissues.IndexOf(built.Name);
-        Assert.Equal(ServerTissues.ColourOf(built.Name), built.Colour);
+        int tissue = ServerTissues.IndexOf("bone");
+        Assert.Equal(("Left rib 1", "bone", ServerTissues.ColourOf("bone")), (built.Name, built.Tissue, built.Colour));
         Assert.All(Enumerable.Range(0, built.Mesh!.VertexCount), i => Assert.Equal(new Rgba(255, (byte)tissue, 0, 1), built.Mesh.VertexColour(i)));
-        Assert.Equal((byte)2, structures.Single(s => s.Label == 5).Mesh!.Colours![1]); // the server's own data is kept
+        var five = structures.Single(s => s.Label == 5);
+        Assert.Equal((byte)2, five.Mesh!.Colours![1]); // the server's own data is kept
+        // No tissue in its table (an older record): the surface says it.
+        Assert.Equal(("kidney", ServerTissues.ColourOf("kidney")), (five.Tissue, five.Colour));
     }
 }
 
 public class ServerTissuesTests
 {
-    [Theory]
-    [InlineData("Right lung middle lobe", "lung")]
-    [InlineData("Lung tumor", "other")]
-    [InlineData("Portal vein and splenic vein", "vein")]
-    [InlineData("Left rib 4", "bone")]
-    [InlineData("Gallbladder", "gallbladder")]
-    [InlineData("Urinary bladder", "bladder")]
-    [InlineData("Spinal cord", "nerve")]
-    [InlineData("Lung arteries", "artery")]
-    [InlineData("Lung veins", "vein")]
-    [InlineData("Coronary arteries", "artery")]
-    [InlineData("Celiac trunk", "artery")]
-    [InlineData("Renal arteries", "artery")]
-    [InlineData("Venous sinuses", "vein")]
-    [InlineData("Left ventricle", "heart")]
-    [InlineData("Brain ventricles", "brain")]
-    [InlineData("Left optic nerve", "nerve")]
-    [InlineData("Left parotid gland", "thyroid")]
-    [InlineData("Hard palate", "bone")]
-    [InlineData("Something new", "other")]
-    public void Matches_the_server_tissue_of_a_name(string name, string tissue) =>
-        Assert.Equal(tissue, ServerTissues.All[ServerTissues.IndexOf(name)].Name);
-
     [Fact]
     public void Keeps_the_server_order()
     {
         // The shader indexes its texture layers by the server's Tissue enum order.
         Assert.Equal(11, ServerTissues.IndexOf("lung"));
-        Assert.Equal(18, ServerTissues.IndexOf("unknown"));
+        Assert.Equal(18, ServerTissues.IndexOf("other"));
+        Assert.Equal(18, ServerTissues.IndexOf("a tissue from a newer server"));
         Assert.Equal(19, ServerTissues.All.Count);
     }
 }
 
 public class StructureGroupsTests
 {
-    private static SegmentedStructure S(byte label, string name) => new(label, name, new Rgba(1, 2, 3), 1, 1, null);
+    private static IReadOnlyList<StructureGroup> Arrange(string tissue, params string[] names) =>
+        Arrange(names.Select(name => (name, tissue)).ToArray());
 
-    private static IReadOnlyList<StructureGroup> Arrange(params string[] names) =>
-        StructureGroups.Arrange(names.Select((name, i) => S((byte)(i + 1), name)));
+    private static IReadOnlyList<StructureGroup> Arrange(params (string Name, string Tissue)[] structures) =>
+        StructureGroups.Arrange(structures.Select((s, i) => new SegmentedStructure((byte)(i + 1), s.Name, new Rgba(1, 2, 3), 1, 1, null) { Tissue = s.Tissue }));
 
     private static string[] Names(StructureGroup group) => group.Structures.Select(s => s.Name).ToArray();
 
     [Theory]
-    [InlineData("Liver", StructureGroups.Organs)]
-    [InlineData("Heart", StructureGroups.Organs)]
-    [InlineData("Gallbladder", StructureGroups.Organs)]
-    [InlineData("Left adrenal gland", StructureGroups.Organs)]
-    [InlineData("Right lung middle lobe", StructureGroups.Organs)]
-    [InlineData("Portal vein and splenic vein", StructureGroups.Vessels)]
-    [InlineData("Hepatic vessel", StructureGroups.Vessels)]
-    [InlineData("Coronary arteries", StructureGroups.Vessels)]
-    [InlineData("Venous sinuses", StructureGroups.Vessels)]
-    [InlineData("Left rib 7", StructureGroups.Bones)]
-    [InlineData("Left hip", StructureGroups.Bones)]
-    [InlineData("Skull", StructureGroups.Bones)]
-    [InlineData("Left iliopsoas", StructureGroups.Muscles)]
-    [InlineData("Brain", StructureGroups.Nerves)]
-    [InlineData("Spinal cord", StructureGroups.Nerves)]
-    [InlineData("Left kidney cyst", StructureGroups.Other)]
-    [InlineData("Liver tumor", StructureGroups.Other)]
-    [InlineData("Trachea", StructureGroups.Other)]
-    [InlineData("Structure 250", StructureGroups.Other)]
-    public void Groups_by_tissue(string name, string group) => Assert.Equal(group, StructureGroups.GroupOf(name));
+    [InlineData("liver", StructureGroups.Organs)]
+    [InlineData("heart", StructureGroups.Organs)]
+    [InlineData("lung", StructureGroups.Organs)]
+    [InlineData("artery", StructureGroups.Vessels)]
+    [InlineData("vein", StructureGroups.Vessels)]
+    [InlineData("bone", StructureGroups.Bones)]
+    [InlineData("muscle", StructureGroups.Muscles)]
+    [InlineData("brain", StructureGroups.Nerves)]
+    [InlineData("nerve", StructureGroups.Nerves)]
+    [InlineData("other", StructureGroups.Other)]
+    [InlineData("a tissue from a newer server", StructureGroups.Other)]
+    public void Groups_by_tissue(string tissue, string group) => Assert.Equal(group, StructureGroups.GroupOf(tissue));
 
     [Fact]
     public void Lists_groups_in_the_server_viewers_order()
     {
-        var groups = Arrange("Trachea", "Brain", "Left gluteus maximus", "Sternum", "Aorta", "Liver");
+        var groups = Arrange(("Trachea", "other"), ("Brain", "brain"), ("Left gluteus maximus", "muscle"), ("Sternum", "bone"), ("Aorta", "artery"), ("Liver", "liver"));
         Assert.Equal(["Internal Organs", "Blood Vessels", "Bones", "Muscles", "Nervous System", "Other Structures"], groups.Select(g => g.Name));
         Assert.All(groups, g => Assert.Empty(g.Subgroups));
     }
@@ -1610,7 +1449,7 @@ public class StructureGroupsTests
     [Fact]
     public void Puts_vertebrae_then_ribs_in_their_own_groups_within_the_bones()
     {
-        var bones = Assert.Single(Arrange("Left rib 10", "Sacrum", "Vertebrae S1", "Vertebrae L1", "Right rib 1", "Vertebrae T10", "Left rib 2", "Vertebrae T2", "Vertebrae C7"));
+        var bones = Assert.Single(Arrange("bone", "Left rib 10", "Sacrum", "Vertebrae S1", "Vertebrae L1", "Right rib 1", "Vertebrae T10", "Left rib 2", "Vertebrae T2", "Vertebrae C7"));
         Assert.Equal(["Vertebrae", "Ribs"], bones.Subgroups.Select(g => g.Name));
         Assert.Equal(["Vertebrae C7", "Vertebrae T2", "Vertebrae T10", "Vertebrae L1", "Vertebrae S1"], Names(bones.Subgroups[0]));
         Assert.Equal(["Left rib 2", "Left rib 10", "Right rib 1"], Names(bones.Subgroups[1]));
@@ -1620,21 +1459,12 @@ public class StructureGroupsTests
     [Fact]
     public void Groups_the_heart_only_once_it_is_split_into_chambers()
     {
-        var whole = Assert.Single(Arrange("Heart", "Left lung upper lobe", "Liver"));
+        var whole = Assert.Single(Arrange("heart", "Heart", "Left lung upper lobe", "Liver"));
         Assert.Equal(["Lung Lobes"], whole.Subgroups.Select(g => g.Name));
         Assert.Equal(["Left lung upper lobe", "Heart", "Liver"], Names(whole));
 
-        var split = Assert.Single(Arrange("Myocardium", "Left atrium", "Right ventricle", "Liver"));
+        var split = Assert.Single(Arrange("heart", "Myocardium", "Left atrium", "Right ventricle", "Liver"));
         Assert.Equal(["Left atrium", "Myocardium", "Right ventricle"], Names(Assert.Single(split.Subgroups)));
-    }
-
-    [Fact]
-    public void Lists_every_server_label_once()
-    {
-        var all = Enumerable.Range(1, ServerLabels.Count).Select(i => S((byte)i, ServerLabels.DisplayName(i))).ToList();
-        var groups = StructureGroups.Arrange(all);
-        Assert.Equal(all.Select(s => s.Label), groups.SelectMany(g => g.Structures).Select(s => s.Label).Order());
-        Assert.All(groups, g => Assert.Subset(g.Structures.ToHashSet(), g.Subgroups.SelectMany(x => x.Structures).ToHashSet()));
     }
 }
 

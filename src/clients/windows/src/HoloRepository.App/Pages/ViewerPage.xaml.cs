@@ -743,45 +743,51 @@ public sealed partial class ViewerPage : Page
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             });
         }
-        foreach (var addon in SegmentationAddonInfo.All.Except(SegmentationAddonInfo.HeartAndVessels)) AddAddon(addonPanel, addon);
+        foreach (var addon in SegmentationAddonInfo.All.Except(SegmentationAddonInfo.HeartAndVessels).Except(SegmentationAddonInfo.OtherStructures))
+            AddAddon(addonPanel, addon);
 
-        // The heart and vessel add-ons under one box that ticks them all; opened, it picks single ones.
-        var vesselPanel = new StackPanel { Spacing = 2 };
-        foreach (var addon in SegmentationAddonInfo.HeartAndVessels) AddAddon(vesselPanel, addon);
-        var vesselBoxes = addonBoxes.Where(a => SegmentationAddonInfo.HeartAndVessels.Contains(a.Addon) && Offered(a.Addon)).Select(a => a.Box).ToList();
-        var allVessels = new CheckBox { Content = "Heart and blood vessels", IsEnabled = vesselBoxes.Count > 0 };
-        var vesselCount = new TextBlock
+        // The other add-ons are in groups, each under one box that ticks them all; opened, it picks single ones.
+        void AddAddonGroup(string name, IReadOnlyList<SegmentationAddonInfo> addons)
         {
-            VerticalAlignment = VerticalAlignment.Center,
-            Foreground = secondary,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-        };
-        void ShowVesselChoice()
-        {
-            int ticked = vesselBoxes.Count(b => b.IsChecked == true);
-            allVessels.IsChecked = ticked == 0 ? false : ticked == vesselBoxes.Count ? true : null;
-            int all = SegmentationAddonInfo.HeartAndVessels.Count; // with any this server doesn't know
-            vesselCount.Text = ticked == 0 ? "None" : ticked == all ? "All" : $"{ticked} of {all}";
+            var panel = new StackPanel { Spacing = 2 };
+            foreach (var addon in addons) AddAddon(panel, addon);
+            var boxes = addonBoxes.Where(a => addons.Contains(a.Addon) && Offered(a.Addon)).Select(a => a.Box).ToList();
+            var all = new CheckBox { Content = name, IsEnabled = boxes.Count > 0 };
+            var count = new TextBlock
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Foreground = secondary,
+                Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            };
+            void ShowChoice()
+            {
+                int ticked = boxes.Count(b => b.IsChecked == true);
+                all.IsChecked = ticked == 0 ? false : ticked == boxes.Count ? true : null;
+                // Out of all of them, with any this server doesn't know.
+                count.Text = ticked == 0 ? "None" : ticked == addons.Count ? "All" : $"{ticked} of {addons.Count}";
+            }
+            foreach (var box in boxes) box.Click += (_, _) => ShowChoice();
+            all.Click += (_, _) =>
+            {
+                bool tick = boxes.Any(b => b.IsChecked != true);
+                foreach (var box in boxes) box.IsChecked = tick;
+                ShowChoice();
+            };
+            ShowChoice();
+            var header = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+            Grid.SetColumn(count, 1);
+            header.Children.Add(all);
+            header.Children.Add(count);
+            addonPanel.Children.Add(new Expander
+            {
+                Header = header,
+                Content = panel,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            });
         }
-        foreach (var box in vesselBoxes) box.Click += (_, _) => ShowVesselChoice();
-        allVessels.Click += (_, _) =>
-        {
-            bool tick = vesselBoxes.Any(b => b.IsChecked != true);
-            foreach (var box in vesselBoxes) box.IsChecked = tick;
-            ShowVesselChoice();
-        };
-        ShowVesselChoice();
-        var vesselHeader = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
-        Grid.SetColumn(vesselCount, 1);
-        vesselHeader.Children.Add(allVessels);
-        vesselHeader.Children.Add(vesselCount);
-        addonPanel.Children.Add(new Expander
-        {
-            Header = vesselHeader,
-            Content = vesselPanel,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-        });
+        AddAddonGroup("Heart and blood vessels", SegmentationAddonInfo.HeartAndVessels);
+        AddAddonGroup("Other structures", SegmentationAddonInfo.OtherStructures);
         if (!SegmentationAddonInfo.All.All(Offered))
             addonPanel.Children.Add(new TextBlock
             {

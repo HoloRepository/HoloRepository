@@ -53,11 +53,11 @@ Pages never touch voxel data directly. They ask `IComputeDaemonClient` for slice
 2. `POST /new-job` with the chosen `SegmentationModel`.
 3. Poll `GET /job-status`. `JobProgress` turns the job's `eta_seconds` into the Viewer's progress bar: the time waited against the time left, held from going back when the server's estimate grows, and never full until the job is done.
 4. Find the new record with `GET /records`.
-5. Download the `nifti_segmented` and `mz3` files.
+5. Download the `nifti_segmented`, `label_table`, `mz3` and `mesh_parts` files.
 
 The Server page's *Scans* list is `GET /records` (the records holding a `nifti` scan). Opening one downloads that scan, then reads its labels and meshes the same way (`RemoteSegmentationService.OpenScanAsync`), so it opens with its organs without running the model again. Its ⋯ menu renames the record (`PATCH /records/{id}`, shown as `Record.name`) or deletes it (`DELETE /records/{id}`), through `RemoteSegmentationService.RenameScanAsync` and `DeleteScanAsync`.
 
-The Viewer lists a result's structures in the same groups, subgroups and order as the server's own viewer (`organGroups` and `organSubgroups` in `viewer.py`): `StructureGroups` places each structure by its tissue (`ServerTissues`). Keep the two in step. A group can be hidden at once or opened to hide single organs. Names and volumes come from the record's `label_table` file when the server lists one (`HoloRepositoryApiClient.GetLabelTableAsync`, applied in `RemoteSegmentationService.BuildStructures`); `GetRecordsAsync` drops file types it does not know. In 3D, the NiiVue page (`NiiVue/holo-niivue.js`) picks the organ under the cursor with an off-screen 1×1 draw, shows its name on hover and posts `select:<label>` on a click, which the viewer turns into a highlighted, scrolled-to row; per-organ opacity goes the other way with `holo.setOrganOpacity`.
+The Viewer lists a result's structures in the same groups, subgroups and order as the server's own viewer (`organGroups` and `organSubgroups` in `viewer.py`): `StructureGroups` places each structure by the tissue the server gives it (`ServerTissues`). Keep the two in step. A group can be hidden at once or opened to hide single organs. Names, volumes and tissues come from the record's `label_table` file (`HoloRepositoryApiClient.GetLabelTableAsync`, applied in `RemoteSegmentationService.BuildStructures`); `GetRecordsAsync` drops file types it does not know. In 3D, the NiiVue page (`NiiVue/holo-niivue.js`) picks the organ under the cursor with an off-screen 1×1 draw, shows its name on hover and posts `select:<label>` on a click, which the viewer turns into a highlighted, scrolled-to row; per-organ opacity goes the other way with `holo.setOrganOpacity`.
 
 Touch in the NiiVue view is handled by `NiiVue/holo-touch.js` instead of NiiVue, whose own handling redraws for every movement and ignores movements under a pixel. It adds up the fingers' movement and draws once per screen refresh, easing towards it so that shaky hand tracking still turns smoothly. The slice views and the built-in 3D view use `TouchGesture` in the core library.
 
@@ -68,7 +68,7 @@ Each `Volume` carries a `PatientFrame` (DICOM LPS origin and axis directions) ta
 
 **Notes for the server team.**
 - `JobStatus` does not say which record a job produced. The client compares `GET /records` before and after the job, which works for one user at a time. Returning a `record_id` with a finished job would make this exact.
-- The server's mesh merges every label into one surface. When the label map has several structures, the client builds one coloured surface per label from the label map, and uses the server mesh directly only when there is a single structure.
+- The server's mesh merges every label into one surface. The record's `mesh_parts` file says which part is which label, and `ServerMeshSplitter` splits it by that.
 
 ## Threading
 

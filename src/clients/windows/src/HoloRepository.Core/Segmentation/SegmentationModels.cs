@@ -19,7 +19,7 @@ public sealed record SegmentationModelInfo(string Id, string DisplayName, string
 
 /// <summary>
 /// An optional add-on the server runs after the model (`SegmentationAddon` in the API contract) to add detail to
-/// one organ. The server skips it when that organ is not in the scan.
+/// a part of the body. The server skips it when that part is not in the scan.
 /// </summary>
 public sealed record SegmentationAddonInfo(string Id, string DisplayName, string Description)
 {
@@ -51,7 +51,22 @@ public sealed record SegmentationAddonInfo(string Id, string DisplayName, string
     public static IReadOnlyList<SegmentationAddonInfo> HeartAndVessels { get; } =
         [HeartChambers, CoronaryArteries, LungVessels, NeckVessels, AbdominalArteries, Liver, VenousSinuses];
 
-    public static IReadOnlyList<SegmentationAddonInfo> All { get; } = [Kidney, .. HeartAndVessels];
+    public static SegmentationAddonInfo BrainRegions { get; } =
+        new("brain_regions", "Brain regions", $"Splits the brain into its lobes and deeper regions. {Licensed}");
+
+    public static SegmentationAddonInfo Larynx { get; } =
+        new("larynx", "Larynx and cartilages", "Adds the thyroid and cricoid cartilages, hyoid, cheekbone arches and styloid processes. Skipped when the scan shows no neck.");
+
+    public static SegmentationAddonInfo AirwayWall { get; } =
+        new("airway_wall", "Airway wall", "Adds the walls of the airways inside the lungs. Skipped when the scan shows no lungs.");
+
+    public static SegmentationAddonInfo HeadGlands { get; } =
+        new("head_glands", "Eyes, glands and head cavities", "Adds the eyes, optic nerves, salivary glands, throat, nose, ear canals and palate. Skipped when the scan shows no skull.");
+
+    /// <summary>The add-ons for everything else, together as in the server's viewer (its "Other structure add-ons").</summary>
+    public static IReadOnlyList<SegmentationAddonInfo> OtherStructures { get; } = [BrainRegions, Larynx, AirwayWall, HeadGlands];
+
+    public static IReadOnlyList<SegmentationAddonInfo> All { get; } = [Kidney, .. HeartAndVessels, .. OtherStructures];
 
     // The server runs these only with its own TotalSegmentator licence, and the API doesn't say whether it has one.
     private const string Licensed = "Left out if the server has no licence for it.";
@@ -65,6 +80,9 @@ public sealed record SegmentationAddonInfo(string Id, string DisplayName, string
 /// counted on the label map here.</param>
 public sealed record SegmentedStructure(byte Label, string Name, Rgba Colour, int VoxelCount, double VolumeMl, SurfaceMesh? Mesh)
 {
+    /// <summary>What it is made of, as the server names it ("liver", "bone", "artery"); it decides the group it is listed in.</summary>
+    public string Tissue { get; init; } = ServerTissues.Other;
+
     /// <summary>The volume is the server's (from the record's label table), not counted on this computer.</summary>
     public bool VolumeFromServer { get; init; }
 
@@ -86,11 +104,16 @@ public sealed class SegmentationResult
     {
         get
         {
-            var names = Addons.Select(a => a.DisplayName.ToLowerInvariant());
-            // All seven would fill the heading, so they go by their group's name.
-            if (SegmentationAddonInfo.HeartAndVessels.All(Addons.Contains))
-                names = Addons.Except(SegmentationAddonInfo.HeartAndVessels).Select(a => a.DisplayName.ToLowerInvariant())
-                    .Append("heart and blood vessels");
+            // A whole group would fill the heading, so it goes by its name.
+            var single = Addons.AsEnumerable();
+            var groups = new List<string>();
+            foreach (var (name, group) in new[] { ("heart and blood vessels", SegmentationAddonInfo.HeartAndVessels), ("other structures", SegmentationAddonInfo.OtherStructures) })
+            {
+                if (!group.All(Addons.Contains)) continue;
+                single = single.Except(group);
+                groups.Add(name);
+            }
+            var names = single.Select(a => a.DisplayName.ToLowerInvariant()).Concat(groups);
             return Addons.Count == 0 ? Model.DisplayName : $"{Model.DisplayName} + {string.Join(", ", names)}";
         }
     }
@@ -123,7 +146,7 @@ public sealed class SegmentationResult
     /// </summary>
     public static IReadOnlyList<SegmentedStructure> DescribeLabels(Volume volume, byte[] labels,
         Func<byte, string>? nameOf = null, Func<byte, string, Rgba>? colourOf = null, int meshStep = 2,
-        Func<byte, SurfaceMesh?>? meshOf = null)
+        Func<byte, SurfaceMesh?>? meshOf = null, Func<byte, string?>? tissueOf = null)
     {
         // One pass finds every label's voxel count and bounding box; each label is then meshed inside its own box, and
         // labels are meshed in parallel, so a whole-body result does not scan the full volume once per label.
@@ -140,7 +163,10 @@ public sealed class SegmentationResult
             // A ready-made surface (the server's) when there is one. Otherwise small structures (e.g. lesions) get
             // full-resolution surfaces and large organs are meshed at half resolution.
             var mesh = meshOf?.Invoke(label) ?? SurfaceExtractor.Extract(volume, labels, label, box, box.Count < 20000 ? 1 : meshStep);
-            structures[i] = new SegmentedStructure(label, name, colour, box.Count, box.Count * voxelMl, mesh);
+            structures[i] = new SegmentedStructure(label, name, colour, box.Count, box.Count * voxelMl, mesh)
+            {
+                Tissue = tissueOf?.Invoke(label) ?? ServerTissues.Other,
+            };
         });
         return structures;
     }

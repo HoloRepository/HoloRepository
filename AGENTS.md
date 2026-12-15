@@ -53,9 +53,9 @@ Run each from the part's folder. CI (`.github/workflows/`) runs the same command
 
 | What | Source | Copies |
 |---|---|---|
-| Label names | `src/server/src/holo/segmentation/labels.json` | Windows `ServerLabels.json`, macOS `WebViewer/labels.json`, iOS `Resources/Server/server_labels.json` (the fallback for servers without a label table) |
+| Label names | `src/server/src/holo/segmentation/labels.json` | macOS `WebViewer/labels.json`, iOS `Resources/Server/server_labels.json` (the fallback for servers without a label table) |
 | Tissue order (the textured mesh's green channel indexes it) | `Tissue` in `src/server/src/holo/processing/texturing.py` | Windows `NiiVue/holo-niivue.js` (`TISSUES`) and `ServerTissues.cs`, macOS `WebViewer/tissueShader.js`, iOS `Resources/Viewer/holo_tissue.js` and `ServerTissue` in `ServerOrgans.swift` |
-| Splitting the server's combined mesh per organ | Windows `ServerMeshSplitter.cs` | iOS `ServerMeshSplitter.swift` and Android `ServerMeshSplitter.kt` (ports) |
+| Splitting the server's combined mesh per organ, by the label map | iOS `ServerMeshSplitter.swift` | Android `ServerMeshSplitter.kt` (port). Windows splits by the server's `mesh_parts` only |
 | NiiVue | 0.69.0, bundled in the Windows, macOS and iOS clients and loaded by the server's `viewer.py` | update all of them together |
 
 If you change one of these, update the copies or open an issue for each one you leave.
