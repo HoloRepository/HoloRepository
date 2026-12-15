@@ -27,10 +27,14 @@
                 </Grid.RowDefinitions>
                 <CheckBox IsChecked="{x:Bind IsVisible, Mode=OneWay}" Tag="{x:Bind Label}" MinWidth="0" Padding="4,0,0,0"
                           Click="StructureCheck_Click" AutomationProperties.Name="{x:Bind Name}" />
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Grid Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <Ellipse Width="10" Height="10" Fill="{x:Bind Brush}" />
-                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
+                    <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextWrapping="Wrap" />
+                </Grid>
                 <TextBlock Grid.Column="2" Text="{x:Bind VolumeText}" Style="{StaticResource CaptionTextBlockStyle}"
                            ToolTipService.ToolTip="{x:Bind VolumeTip}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
@@ -40,6 +44,44 @@
                 <TextBlock Grid.Row="1" Grid.Column="2" Text="{x:Bind OpacityText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
             </Grid>
+        </DataTemplate>
+        <!-- A group of organs: its tick box, opacity and, once expanded, its subgroups and organs. -->
+        <DataTemplate x:Key="StructureGroupTemplate" x:DataType="local:StructureGroupRow">
+            <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                      IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}" Padding="6,4" Margin="0,2">
+                <Expander.Header>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox IsChecked="{x:Bind State, Mode=OneWay}" Tag="{x:Bind}" MinWidth="0" Padding="4,0,0,0"
+                                  Click="GroupCheck_Click" AutomationProperties.Name="{x:Bind Name}" />
+                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind CountText}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                    </Grid>
+                </Expander.Header>
+                <StackPanel Spacing="2">
+                    <!-- The whole group's opacity; "Mixed" once its organs differ. -->
+                    <Grid ColumnSpacing="8" Padding="4,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="All" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                        <Slider Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5" Value="{x:Bind Opacity, Mode=OneWay}"
+                                Tag="{x:Bind}" ValueChanged="GroupOpacity_ValueChanged"
+                                AutomationProperties.Name="{x:Bind Name}" ToolTipService.ToolTip="How solid the whole group is in 3D" />
+                        <TextBlock Grid.Column="2" Text="{x:Bind OpacityText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                    </Grid>
+                    <ItemsControl ItemsSource="{x:Bind Subgroups}" Loading="Subgroups_Loading" />
+                    <ItemsControl ItemsSource="{x:Bind SingleRows}" ItemTemplate="{StaticResource StructureRowTemplate}" />
+                </StackPanel>
+            </Expander>
         </DataTemplate>
     </Page.Resources>
 
@@ -158,51 +200,8 @@
                         </StackPanel>
                         <!-- Scrolls when a result has more structures than fit (the server finds dozens). -->
                         <ScrollViewer x:Name="StructureScroll" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto" MaxHeight="320" Padding="0,0,12,0">
-                        <!-- Organs in body groups (Ribcage, Spine, …): a group's tick box shows or hides all of it; expand it for single organs. -->
-                        <ItemsControl x:Name="StructureList">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="local:StructureGroupRow">
-                                    <Grid>
-                                        <Expander Visibility="{x:Bind GroupVisibility}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                                  IsExpanded="{x:Bind IsExpanded, Mode=TwoWay}" Padding="12,4,8,4" Margin="0,2">
-                                            <Expander.Header>
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <CheckBox IsChecked="{x:Bind State, Mode=OneWay}" Tag="{x:Bind}" MinWidth="0" Padding="4,0,0,0"
-                                                              Click="GroupCheck_Click" AutomationProperties.Name="{x:Bind Name}" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                                    <TextBlock Grid.Column="2" Text="{x:Bind CountText}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                                </Grid>
-                                            </Expander.Header>
-                                            <StackPanel Spacing="2">
-                                                <!-- The whole group's opacity; "Mixed" once its organs differ. -->
-                                                <Grid ColumnSpacing="8" Padding="4,0">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="All" Style="{StaticResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                                    <Slider Grid.Column="1" Minimum="0" Maximum="100" StepFrequency="5" Value="{x:Bind Opacity, Mode=OneWay}"
-                                                            Tag="{x:Bind}" ValueChanged="GroupOpacity_ValueChanged"
-                                                            AutomationProperties.Name="{x:Bind Name}" ToolTipService.ToolTip="How solid the whole group is in 3D" />
-                                                    <TextBlock Grid.Column="2" Text="{x:Bind OpacityText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
-                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                                </Grid>
-                                                <ItemsControl ItemsSource="{x:Bind Rows}" ItemTemplate="{StaticResource StructureRowTemplate}" />
-                                            </StackPanel>
-                                        </Expander>
-                                        <ItemsControl Visibility="{x:Bind SingleVisibility}" ItemsSource="{x:Bind Rows}"
-                                                      ItemTemplate="{StaticResource StructureRowTemplate}" />
-                                    </Grid>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        <!-- Organs in the server viewer's groups (Internal Organs, Blood Vessels, …): a group's tick box shows or hides all of it; expand it for its subgroups and single organs. -->
+                        <ItemsControl x:Name="StructureList" ItemTemplate="{StaticResource StructureGroupTemplate}" />
                         </ScrollViewer>
 
                         <!-- View controls, as in the server's own viewer: how strongly the organs are drawn. -->

@@ -4,8 +4,8 @@ using System.Text.Json;
 namespace HoloRepository.Core.Segmentation;
 
 /// <summary>
-/// The HoloRepository server's shared label table (src/server/src/segmentation/labels.json): the same ids and
-/// names for every model and add-on. Bundled because the API contract does not return organ names with a result.
+/// The HoloRepository server's shared label table (src/server/src/holo/segmentation/labels.json): the same ids and
+/// names for every model and add-on. Bundled for servers that send no label table with a result.
 /// Copy the server's file over ServerLabels.json when it changes.
 /// </summary>
 public static class ServerLabels
