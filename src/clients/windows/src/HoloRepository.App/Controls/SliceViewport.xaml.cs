@@ -1,5 +1,6 @@
 using HoloRepository.App.Services;
 using HoloRepository.Core.Imaging;
+using HoloRepository.Core.Input;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -10,7 +11,8 @@ namespace HoloRepository.App.Controls;
 
 /// <summary>
 /// Displays one MPR plane. Mouse wheel scrolls slices, right-drag adjusts window/level, and hovering shows a readout
-/// for the point under the cursor.
+/// for the point under the cursor. By touch, dragging one finger up or down scrolls slices and dragging two fingers
+/// adjusts window/level.
 /// </summary>
 public sealed partial class SliceViewport : UserControl
 {
@@ -18,6 +20,10 @@ public sealed partial class SliceViewport : UserControl
     private byte[] _buffer = Array.Empty<byte>();
     private SliceImage? _slice;
     private Windows.Foundation.Point? _rightDragOrigin;
+
+    private const double TouchPixelsPerSlice = 6;
+    private readonly TouchGesture _touch = new();
+    private double _touchScroll; // movement not yet worth a whole slice
 
     public SliceViewport()
     {
@@ -141,6 +147,14 @@ public sealed partial class SliceViewport : UserControl
     private void Surface_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var point = e.GetCurrentPoint(Surface);
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            _touch.Down(point.PointerId, point.Position.X, point.Position.Y);
+            _touchScroll = 0;
+            Surface.CapturePointer(e.Pointer);
+            e.Handled = true;
+            return;
+        }
         if (!point.Properties.IsRightButtonPressed) return;
         Surface.CapturePointer(e.Pointer);
         _rightDragOrigin = point.Position;
@@ -161,6 +175,12 @@ public sealed partial class SliceViewport : UserControl
             CursorBadge.Visibility = Visibility.Collapsed;
         }
 
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            TouchMoved(_touch.Move(point.PointerId, point.Position.X, point.Position.Y));
+            return;
+        }
+
         if (_rightDragOrigin is Windows.Foundation.Point origin)
         {
             double dx = point.Position.X - origin.X, dy = point.Position.Y - origin.Y;
@@ -169,13 +189,34 @@ public sealed partial class SliceViewport : UserControl
         }
     }
 
+    private void TouchMoved(TouchChange change)
+    {
+        if (change.Fingers == 2)
+        {
+            if (change.X != 0 || change.Y != 0) WindowDragged?.Invoke(this, (change.X * 4, -change.Y * 4));
+        }
+        else if (change.Fingers == 1)
+        {
+            _touchScroll -= change.Y / TouchPixelsPerSlice; // up for the next slice, as the mouse wheel
+            int slices = (int)_touchScroll;
+            if (slices == 0) return;
+            _touchScroll -= slices;
+            SliceScrolled?.Invoke(this, slices);
+        }
+    }
+
     private void Surface_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        _touch.Up(e.Pointer.PointerId);
         EndDrag();
         Surface.ReleasePointerCapture(e.Pointer);
     }
 
-    private void Surface_PointerCaptureLost(object sender, PointerRoutedEventArgs e) => EndDrag();
+    private void Surface_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _touch.Up(e.Pointer.PointerId);
+        EndDrag();
+    }
 
     private void EndDrag()
     {

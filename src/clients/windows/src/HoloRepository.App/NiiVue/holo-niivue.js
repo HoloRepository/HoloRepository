@@ -405,11 +405,26 @@ void main() {
       return (solid.length > 0 ? pickMesh(solid, x, y) : null) ?? pickMesh(meshes, x, y);
     };
 
-    // Click or tap (not drag) on an organ in 3D: the app selects it in the organ list ("select:<label>", 0 for none).
+    const select = (at) => {
+      const mesh = organAt(at);
+      post('select:' + (mesh ? meshLabels.get(mesh.name) ?? 0 : 0));
+    };
+
+    // Touch: turned and zoomed by holo-touch.js, which also tells a tap from a drag.
+    holoTouch.attach(canvas, {
+      active: () => mode === '3d',
+      get: () => ({ azimuth: nv.scene.renderAzimuth, elevation: nv.scene.renderElevation, zoom: nv.scene.volScaleMultiplier }),
+      set: (azimuth, elevation, zoom) => {
+        nv.scene.volScaleMultiplier = zoom;
+        nv.setRenderAzimuthElevation(azimuth, elevation); // draws
+      }
+    }, (clientX, clientY) => select({ clientX, clientY }));
+
+    // Click (not drag) on an organ in 3D: the app selects it in the organ list ("select:<label>", 0 for none).
     // A press that leaves the canvas or is cancelled doesn't count, so a press outside and release inside isn't a click.
     let pressed = null;
     canvas.addEventListener('pointerdown', (event) => {
-      pressed = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+      pressed = event.button === 0 && event.pointerType !== 'touch' ? { x: event.clientX, y: event.clientY } : null;
     });
     canvas.addEventListener('pointerleave', () => { pressed = null; });
     canvas.addEventListener('pointercancel', () => { pressed = null; });
@@ -418,8 +433,7 @@ void main() {
       pressed = null;
       if (!start || mode !== '3d' || event.button !== 0) return;
       if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return; // a drag rotates
-      const mesh = organAt(event);
-      post('select:' + (mesh ? meshLabels.get(mesh.name) ?? 0 : 0));
+      select(event);
     });
 
     const meshOpacityOf = (mesh) => meshOpacity * (organOpacity.get(meshLabels.get(mesh.name)) ?? 1);
