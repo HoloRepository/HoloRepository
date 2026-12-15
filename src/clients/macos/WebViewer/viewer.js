@@ -7,6 +7,13 @@
 import { Niivue, NVMesh, SLICE_TYPE, SHOW_RENDER, DRAG_MODE } from './vendor/niivue/niivue.js'
 import { Dcm2niix } from './vendor/dcm2niix/index.jpeg.js'
 import { addTissueShader } from './tissueShader.js'
+import { scanFileError, ReceivedBytes } from './downloads.js'
+import { findOrgans, labelEntry, labelName, organTitle, readLabelTable } from './labels.js'
+import { KeptInMemory } from './memory.js'
+import { partCentre, partsFit, readMeshParts } from './meshParts.js'
+import { guardPage, startPage } from './pageGuards.js'
+import { locationText, sliceNumbers } from './readout.js'
+import { dragModesFor, zoomOnScroll } from './tools.js'
 
 // ---- Native bridge -------------------------------------------------------
 // macOS: window.webkit.messageHandlers.holo   Windows (WebView2): window.chrome.webview
@@ -67,50 +74,13 @@ const state = {
 }
 
 nv.onLocationChange = (data) => {
-  native({ type: 'location', text: describeLocation(data), slices: sliceNumbers() })
+  const text = locationText(data, state.looksLikeCT, (label) => (state.result ? nameOf(label) : null))
+  native({ type: 'location', text, slices: sliceNumbers(nv.volumes[0]?.dimsRAS, nv.scene.crosshairPos) })
 }
 
-/**
- * Which slice the crosshair is on in each view, counted from 1, and how many there are:
- * `{ axial: [12, 240], coronal: [...], sagittal: [...] }`. Null with no scan open.
- */
-function sliceNumbers() {
-  const vol = nv.volumes[0]
-  const dims = vol?.dimsRAS // the scan's size turned to the patient's axes, as the views show it
-  const frac = nv.scene.crosshairPos
-  if (!dims || !frac) return null
-  const slice = (axis) => {
-    const count = dims[axis + 1]
-    return [Math.min(Math.max(Math.floor(frac[axis] * count), 0), count - 1) + 1, count]
-  }
-  return { sagittal: slice(0), coronal: slice(1), axial: slice(2) }
-}
-
-/**
- * "x 12.3  y −45.6  z 78.9 mm · −983 HU": the crosshair position and the value under it.
- * In a server result, followed by the organ there ("· Liver").
- */
-function describeLocation(data) {
-  const mm = data?.mm
-  const value = data?.values?.[0]?.value
-  if (!mm || value === undefined) return ''
-  const n = (v, digits = 1) => Number(v).toFixed(digits).replace('-', '\u2212')
-  const valueText = Number.isInteger(value) ? n(value, 0) : n(value, 2)
-  let text = `x ${n(mm[0])}  y ${n(mm[1])}  z ${n(mm[2])} mm · ${valueText}${state.looksLikeCT ? ' HU' : ''}`
-  const label = Math.round(data.values?.[1]?.value ?? 0)
-  if (state.result && label > 0) text += ` · ${labelName(label)}`
-  return text
-}
-
-// Zoom in 2D: pinch on a trackpad (any tool), or scroll with the Pan tool. NiiVue only zooms
-// on scroll when its *right*-button mode is Pan, but here the right button always adjusts
-// brightness, so for this one scroll event NiiVue is told Pan is active.
-document.getElementById('gl').addEventListener('wheel', (event) => {
-  if (!(event.ctrlKey || state.tool === 'pan') || state.layout === SLICE_TYPE.RENDER) return
-  const previous = nv.opts.dragMode
-  nv.opts.dragMode = DRAG_MODE.pan
-  setTimeout(() => { nv.opts.dragMode = previous }) // after NiiVue has handled this event
-}, { capture: true })
+// Zoom in 2D: pinch on a trackpad (any tool), or scroll with the Pan tool (see `zoomOnScroll`).
+zoomOnScroll(document.getElementById('gl'), nv.opts, DRAG_MODE,
+  (event) => (event.ctrlKey || state.tool === 'pan') && state.layout !== SLICE_TYPE.RENDER)
 
 // Trackpad pinch arrives in WebKit as gesture events: zoom the 2D views, or the 3D view.
 let pinchStart = 1
@@ -207,12 +177,7 @@ async function getConverter() {
 
 async function fetchBuffer(url) {
   const response = await fetch(url)
-  if (response.status === 404) {
-    // The app says why when it knows (a file kept only in iCloud, say).
-    const reason = (await response.text().catch(() => '')).trim()
-    throw new Error(reason && reason !== 'Unreadable' ? reason : "The scan's files couldn't be read. They may have been moved, renamed or deleted, or their drive isn't connected.")
-  }
-  if (!response.ok) throw new Error(`Could not read the scan's files (error ${response.status}).`)
+  if (!response.ok) throw new Error(scanFileError(response.status, await response.text().catch(() => '')))
   return await response.arrayBuffer()
 }
 
@@ -300,46 +265,8 @@ let currentLoad = 0           // id of the scan that should be on screen; 0 = no
 let volumeQueue = Promise.resolve()
 
 // Converting DICOM and downloading results take a while, so the last few are kept in memory (never on
-// disk) and switching back to one is instant: up to two converted scans and two server results, within
-// one budget for all of them. Anything bigger than the budget isn't kept, to limit memory use.
-const recentVolumes = new Map() // key → { bytes, value }; a scan's value is { buffer, fileName }
-const MAX_KEPT_SCANS = 2
-const MAX_KEPT_RESULTS = 2
-const MAX_KEPT_BYTES = 400 * 1024 * 1024
-const isResultKey = (key) => key.startsWith('result|')
-
-function keep(key, value, bytes) {
-  recentVolumes.delete(key)
-  if (bytes > MAX_KEPT_BYTES) return
-  recentVolumes.set(key, { bytes, value })
-  let total = 0, scans = 0, results = 0
-  for (const [k, v] of recentVolumes) {
-    total += v.bytes
-    if (isResultKey(k)) results++; else scans++
-  }
-  for (const [oldKey, v] of recentVolumes) { // oldest first
-    if (total <= MAX_KEPT_BYTES && scans <= MAX_KEPT_SCANS && results <= MAX_KEPT_RESULTS) break
-    if (oldKey === key) continue
-    const result = isResultKey(oldKey)
-    if (total <= MAX_KEPT_BYTES && (result ? results <= MAX_KEPT_RESULTS : scans <= MAX_KEPT_SCANS)) continue
-    recentVolumes.delete(oldKey)
-    total -= v.bytes
-    if (result) results--; else scans--
-  }
-}
-
-/** A kept value, marked as just used. */
-function kept(key) {
-  const entry = recentVolumes.get(key)
-  if (!entry) return null
-  recentVolumes.delete(key)
-  recentVolumes.set(key, entry)
-  return entry.value
-}
-
-function keepVolume(key, volume) {
-  keep(key, volume, volume.buffer.byteLength)
-}
+// disk) and switching back to one is instant (see memory.js). A scan's value is { buffer, fileName }.
+const recentVolumes = new KeptInMemory()
 
 /** Takes the viewer back to the default zoom, position and 3D camera. */
 function resetCamera() {
@@ -366,12 +293,12 @@ async function runLoad(job, key, name, format, urls, names) {
     const started = performance.now()
     clearVolumes()
     let buffer, fileName
-    const keptVolume = kept(key)
+    const keptVolume = recentVolumes.get(key)
     if (keptVolume) {
       ;({ buffer, fileName } = keptVolume)
     } else if (format === 'dicom') {
       ({ buffer, fileName } = await dicomToNifti(urls, names, job))
-      keepVolume(key, { buffer, fileName })
+      recentVolumes.keep(key, { buffer, fileName }, buffer.byteLength)
     } else {
       job.send({ type: 'progress', message: 'Reading NIfTI file…' })
       buffer = await fetchBuffer(urls[0])
@@ -434,89 +361,18 @@ async function runLoad(job, key, name, format, urls, names) {
 let bundledLabels = {}
 const bundledLabelsLoaded = fetch('labels.json').then((r) => r.json()).then((table) => { bundledLabels = table }).catch(() => {})
 
-/**
- * Reads a result's label table (a file the server lists as `label_table`): `{"<id>": {name, parent, ml}}`,
- * with the volume in mL the server measured. Returns null when it can't be read, so the bundled names are used.
- */
+/** Fetches a result's label table (see `readLabelTable`); null when it can't be read, so the bundled names are used. */
 async function fetchLabelTable(url) {
   try {
     const response = await fetch(url)
-    if (!response.ok) return null
-    const table = await response.json()
-    if (!table || typeof table !== 'object' || Array.isArray(table)) return null
-    const entries = Object.entries(table).filter(([id, entry]) =>
-      /^\d+$/.test(id) && typeof entry?.name === 'string' && entry.name.length > 0)
-    return entries.length ? Object.fromEntries(entries) : null
+    return response.ok ? readLabelTable(await response.json()) : null
   } catch {
     return null
   }
 }
 
-/** The names on screen: the result's own label table when it has one, else the bundled copy. */
-function labelEntry(id) {
-  return state.result?.labels?.[id] ?? bundledLabels[id]
-}
-
-function labelName(id) {
-  const name = labelEntry(id)?.name ?? `Structure ${id}`
-  return name.charAt(0).toUpperCase() + name.slice(1)
-}
-
-// Each organ is coloured on the slices as it looks in the 3D model. The server gives each label a
-// tissue from its name (src/server/src/holo/processing/texturing.py, `KEYWORDS` and `tissue_of`), and
-// draws all organs of one tissue alike. Checked in order: findings, then vessels, then organs.
-const BONE_WORDS = ['bone', 'vertebrae', 'rib', 'humerus', 'scapula', 'clavicula', 'femur', 'hip', 'sacrum', 'skull', 'sternum', 'cartilage']
-const TISSUE_WORDS = [
-  [['tumor', 'cyst', 'mass', 'lesion', 'cancer'], 'other'],
-  [['artery', 'aorta', 'trunk'], 'artery'],
-  [['vein', 'vena', 'vessel'], 'vein'],
-  [['liver', 'hepatic'], 'liver'],
-  [['kidney'], 'kidney'],
-  [['spleen'], 'spleen'],
-  [BONE_WORDS, 'bone'],
-  [['heart'], 'heart'],
-  [['gluteus', 'autochthon', 'iliopsoas'], 'muscle'],
-  [['lung'], 'lung'],
-  [['gallbladder'], 'gallbladder'],
-  [['bladder'], 'bladder'],
-  [['stomach', 'duodenum', 'bowel', 'colon', 'esophagus', 'rectum'], 'gut'],
-  [['pancreas'], 'pancreas'],
-  [['adrenal'], 'adrenal'],
-  [['thyroid'], 'thyroid'],
-  [['prostate'], 'prostate'],
-  [['brain'], 'brain'],
-  [['spinal cord'], 'nerve'],
-]
-
-function tissueOf(name) {
-  const words = name.toLowerCase()
-  return TISSUE_WORDS.find(([keys]) => keys.some((key) => words.includes(key)))?.[1] ?? 'other'
-}
-
-// Textured models: the average colour of each tissue's texture (textures/<tissue>.jpg).
-// Coloured models (older results): the server's flat colour per tissue (`TISSUES` in texturing.py).
-const TISSUE_COLOURS = {
-  textured: {
-    liver: [130, 50, 38], spleen: [103, 35, 52], kidney: [131, 52, 39], pancreas: [178, 143, 106],
-    adrenal: [204, 144, 57], thyroid: [138, 57, 45], prostate: [184, 132, 115], gallbladder: [64, 94, 59],
-    heart: [121, 33, 37], muscle: [117, 34, 35], bone: [223, 212, 182], lung: [212, 139, 141],
-    gut: [198, 142, 128], bladder: [213, 171, 162], artery: [180, 65, 60], vein: [78, 67, 122],
-    nerve: [223, 209, 172], brain: [213, 178, 168], other: [189, 148, 134],
-  },
-  coloured: {
-    liver: [150, 60, 50], spleen: [130, 50, 70], kidney: [170, 80, 70], pancreas: [225, 185, 140],
-    adrenal: [215, 170, 80], thyroid: [160, 80, 65], prostate: [205, 160, 140], gallbladder: [95, 125, 65],
-    heart: [140, 50, 45], muscle: [180, 70, 70], bone: [230, 220, 195], lung: [225, 150, 160],
-    gut: [210, 150, 130], bladder: [225, 195, 185], artery: [185, 60, 58], vein: [80, 72, 135],
-    nerve: [235, 220, 175], brain: [215, 180, 175], other: [200, 170, 150],
-  },
-}
-
-/** An organ's colour on the slices: its tissue's colour in the model on screen. */
-function labelColour(id, style) {
-  const name = labelEntry(id)?.name ?? ''
-  return (TISSUE_COLOURS[style] ?? TISSUE_COLOURS.textured)[tissueOf(name)]
-}
+/** A label's name on screen: from the result's own label table when it has one, else the bundled copy. */
+const nameOf = (id) => labelName(labelEntry(id, state.result?.labels, bundledLabels), id)
 
 /**
  * Downloads one result file from the server, through the app. `progress(received, total)` is told how far
@@ -535,10 +391,7 @@ async function download(url, what, job, progress, signal) {
   if (!response.ok) throw new Error((await response.text()) || `Couldn't download ${what} (error ${response.status}).`)
   const total = Number(response.headers.get('Content-Length')) || 0
   const reader = response.body.getReader()
-  // With the size known, the pieces go straight into one buffer, so a big file isn't held twice.
-  let bytes = new Uint8Array(total)
-  const parts = []
-  let received = 0, written = 0
+  const received = new ReceivedBytes(total)
   progress(0, total)
   for (;;) {
     if (job.id !== currentLoad || signal?.aborted) {
@@ -554,114 +407,10 @@ async function download(url, what, job, progress, signal) {
     }
     const { done, value } = chunk
     if (done) break
-    if (!parts.length && written + value.length <= bytes.length) {
-      bytes.set(value, written)
-      written += value.length
-    } else {
-      parts.push(value)
-    } // more than announced (or no size given): joined at the end
-    received += value.length
-    progress(received, total)
+    received.add(value)
+    progress(received.count, total)
   }
-  if (parts.length) {
-    const joined = new Uint8Array(received)
-    joined.set(bytes.subarray(0, written))
-    let offset = written
-    for (const part of parts) {
-      joined.set(part, offset)
-      offset += part.length
-    }
-    bytes = joined
-  }
-  // fewer bytes than announced: only what arrived
-  return received === bytes.length ? bytes.buffer : bytes.slice(0, received).buffer
-}
-
-/**
- * The organs in a label map: for each label id, its name, colour, the volume the server measured
- * (when its label table says), and a point inside it that "go to" moves the crosshair to (its
- * centre, or the nearest voxel of it for curved ones). `style` is the model's, for the colours.
- */
-function findOrgans(vol, style) {
-  const [, nx, ny, nz] = vol.hdr.dims
-  const img = vol.img
-  // One pass over every voxel (a big CT has over 100 million). Whole-number label maps (the server's) are
-  // read as they are; only a map stored as decimals needs rounding. Label ids are counted up to the
-  // highest one found, read from the voxels: NiiVue's global_max can fall short of it, which would leave
-  // that organ out of the list, uncoloured on the slices and impossible to hide.
-  const whole = img instanceof Uint8Array || img instanceof Int8Array || img instanceof Uint16Array || img instanceof Int16Array
-  const MAX_LABEL = 65535
-  let size = whole && img instanceof Uint8Array ? 256 : 1024
-  let count = new Float64Array(size), sumX = new Float64Array(size), sumY = new Float64Array(size), sumZ = new Float64Array(size)
-  const grow = (needed) => {
-    const bigger = Math.min(MAX_LABEL + 1, Math.max(needed + 1, size * 2))
-    const copy = (a) => { const b = new Float64Array(bigger); b.set(a); return b }
-    count = copy(count); sumX = copy(sumX); sumY = copy(sumY); sumZ = copy(sumZ)
-    size = bigger
-  }
-  let i = 0
-  for (let z = 0; z < nz; z++) {
-    for (let y = 0; y < ny; y++) {
-      for (let x = 0; x < nx; x++) {
-        const v = whole ? img[i++] : Math.round(img[i++])
-        if (v <= 0) continue
-        if (v >= size) {
-          if (v > MAX_LABEL) continue // not a label map's value
-          grow(v)
-        }
-        count[v]++
-        sumX[v] += x
-        sumY[v] += y
-        sumZ[v] += z
-      }
-    }
-  }
-  let highest = 0
-  for (let id = size - 1; id > 0; id--) if (count[id]) { highest = id; break }
-  size = highest + 1
-  const centre = new Map() // id → voxel [x, y, z]
-  const offCentre = new Set() // ids whose centre isn't inside them
-  for (let id = 1; id < size; id++) {
-    if (!count[id]) continue
-    const c = [sumX[id] / count[id], sumY[id] / count[id], sumZ[id] / count[id]].map(Math.round)
-    centre.set(id, c)
-    if (Math.round(img[c[0] + nx * (c[1] + ny * c[2])]) !== id) offCentre.add(id)
-  }
-  if (offCentre.size) {
-    const best = new Map()
-    i = 0
-    for (let z = 0; z < nz; z++) {
-      for (let y = 0; y < ny; y++) {
-        for (let x = 0; x < nx; x++) {
-          const v = whole ? img[i++] : Math.round(img[i++])
-          if (!offCentre.has(v)) continue
-          const [cx, cy, cz] = centre.get(v)
-          const d = (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2
-          if (!(best.get(v)?.d <= d)) best.set(v, { d, at: [x, y, z] })
-        }
-      }
-    }
-    for (const [id, { at }] of best) centre.set(id, at)
-  }
-  // voxel → mm with the file's own affine (the voxel order above is the file's)
-  const a = vol.hdr.affine
-  const toMM = ([x, y, z]) => [0, 1, 2].map((r) => a[r][0] * x + a[r][1] * y + a[r][2] * z + a[r][3])
-  const organs = [...centre.keys()].map((id) => {
-    const entry = labelEntry(id)
-    return {
-      id,
-      name: labelName(id),
-      parent: Number.isInteger(entry?.parent) ? entry.parent : null,
-      rgb: labelColour(id, style),
-      tissue: tissueOf(entry?.name ?? ''), // which group the app lists it in
-      // Only the server's own measurement, from the result's label table; none for older servers.
-      millilitres: Number.isFinite(state.result?.labels?.[id]?.ml) ? state.result.labels[id].ml : null,
-      mm: toMM(centre.get(id)),
-    }
-  })
-  // Numbers in order: "Right rib 5" before "Right rib 10".
-  organs.sort((p, q) => p.name.localeCompare(q.name, undefined, { numeric: true }))
-  return { organs, maxId: size - 1 }
+  return received.buffer()
 }
 
 /** Colours the label overlay: each organ in its colour, hidden ones and the background clear. */
@@ -721,42 +470,14 @@ function applyLabelOpacitySoon() {
 
 let tissueShader = null
 
-/**
- * Reads the server's table of where each organ is in the model (`GET /viewer/mesh-parts/{job}`):
- * one entry per label, `{label, first_vertex, vertex_count, first_face, face_count}`, in the order the
- * organs were joined. Returns null when the server has none (an older server, say), so the 3D model
- * then always shows every organ, all equally see-through.
- */
+/** Fetches the server's table of where each organ is in the model (see `readMeshParts`); null when it has none (an older server, say). */
 async function fetchMeshParts(url) {
   try {
     const response = await fetch(url)
-    if (!response.ok) return null
-    const parts = await response.json()
-    const whole = (n) => Number.isInteger(n) && n >= 0
-    const valid = Array.isArray(parts) && parts.length > 0 && parts.every((part) =>
-      whole(part?.label) && whole(part.first_face) && whole(part.face_count))
-    return valid ? parts : null
+    return response.ok ? readMeshParts(await response.json()) : null
   } catch {
     return null
   }
-}
-
-/** Whether the table matches the model: its organs' faces, one after another, cover every face. */
-function partsFit(parts, triangles) {
-  let next = 0
-  for (const { first_face, face_count } of parts) {
-    if (first_face !== next) return false
-    next += face_count
-  }
-  return next * 3 === triangles.length
-}
-
-/** The middle of an organ's corners in the model, which sorts see-through organs from far to near. */
-function partCentre(mesh, { first_face, face_count }) {
-  const sum = [0, 0, 0]
-  const corners = mesh.tris.subarray(first_face * 3, (first_face + face_count) * 3)
-  for (const corner of corners) for (let axis = 0; axis < 3; axis++) sum[axis] += mesh.pts[corner * 3 + axis]
-  return sum.map((total) => total / Math.max(corners.length, 1))
 }
 
 /** How see-through an organ is in 3D, from 0 (gone) to 1 (solid). Missing means solid. */
@@ -1023,12 +744,7 @@ function organUnder(event) {
 }
 
 /** "Liver · 1,520 mL", as in the app's list. */
-function organTitle(label) {
-  const ml = state.result?.labels?.[label]?.ml
-  if (!Number.isFinite(ml)) return labelName(label)
-  const volume = ml < 0.05 ? '< 0.1 mL' : `${ml.toLocaleString('en-GB', { maximumFractionDigits: ml < 10 ? 1 : 0, minimumFractionDigits: ml < 10 ? 1 : 0 })} mL`
-  return `${labelName(label)} · ${volume}`
-}
+const organTitleOf = (label) => organTitle(nameOf(label), state.result?.labels?.[label]?.ml)
 
 const organNameTip = document.getElementById('organ-name')
 // In the 3D view, finding the organ means drawing the model again and waiting for the graphics card to hand
@@ -1061,7 +777,7 @@ function nameOrgan() {
     organNameTip.hidden = true
     return
   }
-  organNameTip.textContent = organTitle(label)
+  organNameTip.textContent = organTitleOf(label)
   organNameTip.hidden = false
   placeOrganName(hoverEvent)
 }
@@ -1168,13 +884,13 @@ async function runResultLoad(job, files, style, options) {
     const report = (message) => job.send({ type: 'progress', message })
     // A result shown a moment ago is still in memory: no need to download it again.
     const key = options.cacheKey ? `result|${options.cacheKey}` : null
-    let downloaded = key ? kept(key) : null
+    let downloaded = key ? recentVolumes.get(key) : null
     const fromMemory = downloaded !== null
     if (!downloaded) {
       downloaded = await downloadResult(files, job, report)
       if (key) {
         const bytes = [downloaded.ct, downloaded.labels, downloaded.mesh].reduce((sum, b) => sum + (b?.byteLength ?? 0), 0)
-        keep(key, downloaded, bytes)
+        recentVolumes.keep(key, downloaded, bytes)
       }
     }
     // NiiVue gets its own copies of what is kept, so the kept ones stay untouched.
@@ -1212,7 +928,7 @@ async function runResultLoad(job, files, style, options) {
       meshOpacity: options.meshOpacity ?? 1,
       parts: null, // where each organ is in the model, so organs can be hidden and faded one by one in 3D
     }
-    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], style || 'textured'))
+    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], style || 'textured', names, bundledLabels))
     if (mesh) {
       await showMesh(mesh, style)
       job.check()
@@ -1328,16 +1044,15 @@ window.holo = {
 
   /** Drops what is kept in memory for a scan (all its versions) or a result. */
   forget(key) {
-    for (const k of [...recentVolumes.keys()]) {
-      if (k === key || k.startsWith(`${key}|`)) recentVolumes.delete(k)
-    }
+    recentVolumes.forget(key)
   },
 
   setTool(mode) {
     state.tool = mode
     // Left-drag does the chosen tool; right-drag always adjusts window/level.
-    nv.opts.dragModePrimary = DRAG_MODE[mode] ?? DRAG_MODE.crosshair
-    nv.setDragMode(DRAG_MODE.windowing)
+    const modes = dragModesFor(mode, DRAG_MODE)
+    nv.opts.dragModePrimary = modes.primary
+    nv.setDragMode(modes.secondary)
   },
 
   setWindow(center, width) {
@@ -1372,7 +1087,6 @@ window.holo = {
   setCamera(azimuth, elevation) {
     nv.setRenderAzimuthElevation(azimuth, elevation) // also turns the cut-away with it
   },
-
 
   // Server results
   loadResult,
@@ -1441,7 +1155,9 @@ window.holo = {
   },
 }
 
-await nv.attachTo('gl')
-nv.setSliceType(SLICE_TYPE.MULTIPLANAR)
-window.holo.setTool('crosshair')
-native({ type: 'ready' })
+guardPage(document, document.getElementById('gl'), native)
+await startPage(async () => {
+  await nv.attachTo('gl') // fails if WebGL2 can't be used
+  nv.setSliceType(SLICE_TYPE.MULTIPLANAR)
+  window.holo.setTool('crosshair')
+}, native)
