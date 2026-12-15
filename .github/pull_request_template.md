@@ -1,6 +1,6 @@
 <!--
 Title: "<Area>: <what changes>", e.g. "Server: rename and delete records" or "Windows client: see-through organs no longer vanish in 3D".
-Never include real patient scans, screenshots of them, or anything that identifies a patient.
+Never include real patient scans, screenshots of them, or anything that identifies a patient. Never include licence keys, passwords or tokens.
 -->
 
 Closes #

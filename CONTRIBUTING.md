@@ -6,15 +6,19 @@ HoloRepository turns CT scans into labelled 3D organs. A FastAPI server segments
 
 **Never commit, attach or paste real patient data:** no scans, no screenshots of them, and no names, IDs or dates of birth. This goes for issues, pull requests, test fixtures and logs. Use the built-in sample chest CT, a public dataset (the server's slow tests use KiTS23 and MSD Task08), or a description of the scan.
 
+## Secrets
+
+**Never commit or paste licence keys or credentials:** the TotalSegmentator licence (set it with `HOLO_TOTALSEG_LICENSE`), the MSIX signing certificate and its password, Android keystores, or API tokens. If one gets out, tell the team and replace it. Deleting the commit isn't enough.
+
 ## Repository layout
 
 | Folder | What | Docs |
 |---|---|---|
 | `src/server` | FastAPI server: uploads, segmentation, meshes, the records API | [README](src/server/README.md), [API contract](src/server/API%20contract.md) |
 | `src/clients/windows` | WinUI 3 app (.NET 8), NiiVue in WebView2 | [README](src/clients/windows/README.md), [architecture](src/clients/windows/docs/ARCHITECTURE.md) |
-| `src/clients/macos` | macOS app (SwiftUI) | [README](src/clients/macos/README.md) |
+| `src/clients/macos` | macOS app (SwiftUI), NiiVue in a web view | [README](src/clients/macos/README.md), [architecture](src/clients/macos/docs/ARCHITECTURE.md) |
 | `src/clients/ios` | iOS app (SwiftUI), NiiVue in WKWebView | [README](src/clients/ios/README.md) |
-| `src/clients/android` | Placeholder for an Android client (empty) | |
+| `src/clients/android` | Android app (Jetpack Compose), showing the iOS viewer page | [README](src/clients/android/README.md) |
 | `.github/workflows` | One CI workflow per part, run on pull requests that change it | |
 
 ## Issues
@@ -25,8 +29,9 @@ Open an issue before starting anything bigger than a small fix, using the **Bug 
 
 ## Branches and commits
 
-- Branch from an up-to-date `main`, one branch per pull request, named `<area>/<short-description>`. For example: `server/rename-delete-records`, `windows/see-through-organs`, `macos/7-server-results`.
-- Once a pull request is open, keep pushing review fixes to the same branch. Start new work on a new branch from `main`.
+- Use one branch per pull request, named `<issue-number>-<area>/<short-description>`. For example: `44-server/rename-delete-records`, `58-windows/rename-records`.
+- Branch from an up-to-date `main`. When your work builds on a pull request that isn't merged yet, stack it: branch from that branch, open your pull request against it, and say so in the description. Pull requests in a stack for one issue share its number.
+- Once a pull request is open, keep pushing review fixes to the same branch. Start new work on a new branch.
 - Don't push to `main` directly. Everything goes through a pull request.
 - Commit subjects say what changes, in the area's words: `Windows client: rename and delete scans on the server`. Use the body for why, and for anything a reviewer would otherwise have to work out.
 
@@ -52,16 +57,29 @@ CI also builds and signs the MSIX package (`scripts/Build-Msix.ps1`). Close the 
 
 **macOS client**, from `src/clients/macos`:
 ```sh
-xcodebuild build -project HoloRepository2027.xcodeproj -scheme HoloRepository2027 -destination "platform=macOS" CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project HoloRepository.xcodeproj -scheme HoloRepository -destination "platform=macOS"
+(cd WebViewerTests && npm test)   # the viewer page's JavaScript, needs Node 22.8 or later
 ```
+CI also fails if the tests cover less than 80% of the app's logic or of the page's JavaScript. The README says how to see the numbers.
 
 **iOS client**, from `src/clients/ios`:
 ```sh
 xcodebuild build -project HoloRepository.xcodeproj -scheme HoloRepository -destination "generic/platform=iOS Simulator" CODE_SIGNING_ALLOWED=NO
 ```
-Neither has unit tests yet, so CI only builds them, without code signing.
+It has no unit tests yet, so CI only builds it, without code signing.
+
+**Android client**, from `src/clients/android`, needs JDK 17 or later and the Android SDK:
+```sh
+./gradlew assembleDebug testDebugUnitTest
+```
 
 Tests are only part of the check. Run the server or the app and try the change: open a scan, use the feature, and look at the result.
+
+To run the server, from `src/server`:
+```sh
+uv run fastapi run src/holo/main.py --host 127.0.0.1
+```
+Keep the `--host`. Without it, `fastapi run` listens on every network address, and the server has no sign-in, so anyone on the network could open its scans. To test from a phone, leave it out only on a network you trust.
 
 ## The API
 

@@ -71,5 +71,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: The relevant part of the server's `logs/server.log`, or a job's `run.json`. Remove anything that identifies a patient.
+      description: The relevant part of the server's `logs/server.log`, or a job's `run.json`. Remove anything that identifies a patient, and any licence keys or tokens.
       render: text
