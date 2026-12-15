@@ -41,7 +41,7 @@ struct StructuresSheet: View {
                                 Button("Hide all") { model.setVisible(listed, false) }
                                     .frame(maxWidth: .infinity, minHeight: 44)
                             } else {
-                                Button("Show these") { model.setVisible(listed, true) }
+                                Button("Show these") { model.show(listed) }
                                     .frame(maxWidth: .infinity, minHeight: 44)
                                     .accessibilityHint("Shows every structure the search found.")
                                 Button("Hide these") { model.setVisible(listed, false) }

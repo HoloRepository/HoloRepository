@@ -474,8 +474,16 @@ final class ViewerController {
         sendHiddenOrgansSoon()
     }
 
-    func setAllOrgansHidden(_ hidden: Bool) {
-        setHidden(organs, hidden)
+    /// Shows these organs again, fully solid in the 3D model (Show All).
+    func show(_ some: [Organ]) {
+        let faded = some.filter { opacity(of: $0) < 1 }
+        if !faded.isEmpty { setOpacity(faded, 1) }
+        setHidden(some, false)
+    }
+
+    /// Whether any of these organs is hidden or see-through, so Show All has something to do.
+    func canShow(_ some: [Organ]) -> Bool {
+        some.contains { hiddenOrgans.contains($0.id) || opacity(of: $0) < 1 }
     }
 
     /// Hides every organ but these (one organ, or a group).

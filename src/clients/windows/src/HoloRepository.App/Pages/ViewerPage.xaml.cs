@@ -1008,6 +1008,7 @@ public sealed partial class ViewerPage : Page
     /// <summary>Sends the organs' opacities to 3D once per batch of slider moves.</summary>
     private void PushOrganOpacity()
     {
+        UpdateShowHideAll();
         if (_organOpacityPending) return;
         _organOpacityPending = true;
         DispatcherQueue.TryEnqueue(async () =>
@@ -1064,7 +1065,7 @@ public sealed partial class ViewerPage : Page
     {
         var structures = _services.SegmentationFor(_seriesId)?.Structures ?? [];
         bool several = structures.Count > 1;
-        ShowAllButton.Visibility = several && _hiddenStructures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowAllButton.Visibility = several && (_hiddenStructures.Count > 0 || _organOpacity.Count > 0) ? Visibility.Visible : Visibility.Collapsed;
         HideAllButton.Visibility = several && structures.Any(s => !_hiddenStructures.Contains(s.Label)) ? Visibility.Visible : Visibility.Collapsed;
         ResetOrgansButton.Visibility = several ? Visibility.Visible : Visibility.Collapsed;
         ViewControls.Visibility = structures.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1098,22 +1099,8 @@ public sealed partial class ViewerPage : Page
         else Request3D();
     }
 
+    /// <summary>Show all (and Reset): every organ shown again, at full opacity.</summary>
     private async void ShowAllStructures_Click(object sender, RoutedEventArgs e)
-    {
-        _hiddenStructures.Clear();
-        SyncStructureRows();
-        await RefreshAllAsync();
-    }
-
-    private async void HideAllStructures_Click(object sender, RoutedEventArgs e)
-    {
-        foreach (var s in _services.SegmentationFor(_seriesId)?.Structures ?? []) _hiddenStructures.Add(s.Label);
-        SyncStructureRows();
-        await RefreshAllAsync();
-    }
-
-    /// <summary>Reset: every organ shown again, at full opacity.</summary>
-    private async void ResetOrgans_Click(object sender, RoutedEventArgs e)
     {
         _hiddenStructures.Clear();
         _organOpacity.Clear();
@@ -1123,6 +1110,13 @@ public sealed partial class ViewerPage : Page
         SyncStructureRows();
         await RefreshAllAsync();
         PushOrganOpacity();
+    }
+
+    private async void HideAllStructures_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var s in _services.SegmentationFor(_seriesId)?.Structures ?? []) _hiddenStructures.Add(s.Label);
+        SyncStructureRows();
+        await RefreshAllAsync();
     }
 
     /// <summary>The organ list takes up to half the side panel and scrolls beyond that, leaving room for the view controls.</summary>

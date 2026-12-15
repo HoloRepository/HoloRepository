@@ -91,7 +91,20 @@ class StudyViewerModel(
         selection.value.highlightedId?.let { bridge.highlight(it) }
     }
 
-    fun showAll() = setVisible(studyModel.structures.map { it.id }.toSet())
+    /** Shows every structure again, fully solid. */
+    fun showAll() {
+        for (group in groups) {
+            val faded = studyModel.structures(group).any { selection.value.opacity(it) != 1.0 }
+            if (faded || selection.value.opacity[group] != 1.0) setOpacity(1.0, group)
+        }
+        setVisible(studyModel.structures.map { it.id }.toSet())
+    }
+
+    /** Shows these structures, fully solid (what a search found). */
+    fun show(structures: List<Structure>) {
+        structures.filter { selection.value.opacity(it) != 1.0 }.forEach { setOpacity(1.0, it) }
+        setVisible(structures, true)
+    }
 
     fun showRelevant() = setVisible(studyModel.relevantStructureIds.toSet())
 

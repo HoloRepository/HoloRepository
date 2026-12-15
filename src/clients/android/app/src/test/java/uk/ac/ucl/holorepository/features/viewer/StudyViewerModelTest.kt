@@ -116,6 +116,43 @@ class StudyViewerModelTest {
         assertEquals(0.5, model.selection.value.opacity(liver), 0.0)
     }
 
+    @Test fun showAllMakesEveryStructureSolidAgain() {
+        val model = StudyViewerModel(study, bridge)
+        model.setOpacity(0.4, StructureGroup.Bones)
+        model.setOpacity(0.0, liver)
+        model.toggleVisibility(rib)
+        sent.clear()
+        model.showAll()
+        assertEquals(
+            listOf("HoloViewer.setOpacity(\"organs\", 1.0)", "HoloViewer.setOpacity(\"bones\", 1.0)",
+                   "HoloViewer.setVisible([\"liver\",\"kidney cyst\",\"left rib 1\"])"),
+            sent,
+        )
+        assertTrue(study.structures.all { model.selection.value.opacity(it) == 1.0 })
+
+        // With nothing see-through, only the visibility is sent.
+        sent.clear()
+        model.showAll()
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun showTheseMakesOnlyWhatTheSearchFoundSolid() {
+        val model = StudyViewerModel(study, bridge)
+        model.setOpacity(0.4, StructureGroup.Bones)
+        model.setOpacity(0.0, liver)
+        model.toggleVisibility(liver)
+        model.show(listOf(liver))
+        assertTrue(model.isVisible(liver))
+        assertEquals(1.0, model.selection.value.opacity(liver), 0.0)
+        assertEquals(0.4, model.selection.value.opacity(rib), 0.0)
+
+        // The bones are solid one by one, but their group's slider still says 40% until Show all.
+        model.show(listOf(rib))
+        assertEquals(0.4, model.selection.value.opacity[StructureGroup.Bones]!!, 0.0)
+        model.showAll()
+        assertEquals(1.0, model.selection.value.opacity[StructureGroup.Bones]!!, 0.0)
+    }
+
     @Test fun tickBoxesShowAndHideSeveral() {
         val model = StudyViewerModel(study, bridge)
         assertEquals(StudyViewerModel.Shown.All, model.shown(listOf(liver, rib)))

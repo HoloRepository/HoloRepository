@@ -205,3 +205,22 @@ result = { order, mode, status: statuses.at(-1) };
 """
     )
     assert run_in_node(script) == {"order": ["/files/a-mesh-textured", "volumes, mesh up"], "mode": "3d", "status": ""}
+
+
+def test_show_all_makes_every_organ_visible_and_solid_again():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("setOrganAlpha", "setOrgansVisible", "showAllOrgans")
+        + """
+let redraws = 0;
+const redrawOrgans = () => { redraws++; };
+parts = [{ label: 1 }, { label: 2 }, { label: 3 }];
+setOrganAlpha([parts[0]], 0);
+setOrganAlpha([parts[1]], 0.4);
+setOrgansVisible([parts[2]], false);
+redraws = 0;
+showAllOrgans();
+result = { hidden: [...hiddenLabels], alphas: [...organAlpha], redraws };
+"""
+    )
+    assert run_in_node(script) == {"hidden": [], "alphas": [], "redraws": 1}

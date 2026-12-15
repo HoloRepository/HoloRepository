@@ -27,7 +27,7 @@ The app reads scans from the server, and the doctor can rename or delete them th
   - the volume the server measured for each
   - show or hide one structure, or show only it; a tick box shows or hides a whole group or part (a dash when only some of it is shown)
   - make a whole group see-through with its slider, or one structure (touch and hold it); the group's slider says "Mixed" while they differ
-  - **Show all**, **Show relevant** (hides bones and muscles so the organs can be seen) and **Hide all**; while searching, **Show these** and **Hide these** act on what was found
+  - **Show all** (every organ shown and fully solid again), **Show relevant** (hides bones and muscles so the organs can be seen) and **Hide all**; while searching, **Show these** and **Hide these** act on what was found
 - **Find an organ:** search the structures by the start of any word ("rib", "left lung"), then highlight one. The others are dimmed and the slices move to it.
 - **Measure:** drag across a slice. The length in mm is drawn on that slice.
 - **Pins:** a numbered pin with a short note at the crosshair. It shows in 3D and on the slices through it.

@@ -402,9 +402,13 @@ private struct OrgansSection: View {
                 Spacer()
                 if !shownOrgans.isEmpty {
                     // While searching, these act on what the search shows.
-                    let anyHidden = shownOrgans.contains { viewer.hiddenOrgans.contains($0.id) }
-                    Button(anyHidden ? "Show All" : "Hide All") {
-                        viewer.setHidden(shownOrgans, !anyHidden)
+                    Group {
+                        if viewer.canShow(shownOrgans) {
+                            Button("Show All") { viewer.show(shownOrgans) }
+                        }
+                        if shownOrgans.contains(where: { !viewer.hiddenOrgans.contains($0.id) }) {
+                            Button("Hide All") { viewer.setHidden(shownOrgans, true) }
+                        }
                     }
                     .buttonStyle(.link)
                     .font(.caption)
@@ -495,8 +499,8 @@ private struct OrganGroupView: View {
         }
         .contextMenu {
             Button("Show Only \(group.name)") { viewer.showOnly(organs) }
-            Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
-                .disabled(viewer.hiddenOrgans.isEmpty)
+            Button("Show All Organs") { viewer.show(viewer.organs) }
+                .disabled(!viewer.canShow(viewer.organs))
             if viewer.hidesOrgansIn3D {
                 Divider()
                 Button("Make \(group.name) Solid") { viewer.setOpacity(organs, 1) }
@@ -588,8 +592,8 @@ private struct OrganRow: View {
         }
         .contextMenu {
             Button("Show Only \(organ.name)") { viewer.showOnly([organ]) }
-            Button("Show All Organs") { viewer.setAllOrgansHidden(false) }
-                .disabled(viewer.hiddenOrgans.isEmpty)
+            Button("Show All Organs") { viewer.show(viewer.organs) }
+                .disabled(!viewer.canShow(viewer.organs))
             if viewer.hidesOrgansIn3D {
                 Button("Make \(organ.name) Solid") { viewer.setOpacity([organ], 1) }
                     .disabled(viewer.opacity(of: organ) >= 1)
