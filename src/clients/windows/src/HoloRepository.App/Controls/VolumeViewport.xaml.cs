@@ -1,5 +1,6 @@
 using HoloRepository.App.Services;
 using HoloRepository.Core.Imaging;
+using HoloRepository.Core.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -8,12 +9,13 @@ using System.IO;
 
 namespace HoloRepository.App.Controls;
 
-/// <summary>Shows the 3D render; left-drag rotates, wheel zooms. Rendering itself is done by the daemon.</summary>
+/// <summary>Shows the 3D render; left-drag or one finger rotates, the wheel or two fingers zoom. Rendering itself is done by the daemon.</summary>
 public sealed partial class VolumeViewport : UserControl
 {
     private WriteableBitmap? _bitmap;
     private RenderedImage? _image;
     private Windows.Foundation.Point? _dragOrigin;
+    private readonly TouchGesture _touch = new();
 
     private TaskCompletionSource<bool>? _niivueReady;
     private TaskCompletionSource<string>? _niivueLoad;
@@ -301,7 +303,9 @@ public sealed partial class VolumeViewport : UserControl
 
     private void Surface_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        _dragOrigin = e.GetCurrentPoint(Surface).Position;
+        var point = e.GetCurrentPoint(Surface);
+        _dragOrigin = point.Position;
+        if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch) _touch.Down(point.PointerId, point.Position.X, point.Position.Y);
         Surface.CapturePointer(e.Pointer);
         e.Handled = true;
     }
@@ -309,22 +313,35 @@ public sealed partial class VolumeViewport : UserControl
     private void Surface_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (_dragOrigin is not Windows.Foundation.Point origin) return;
-        var p = e.GetCurrentPoint(Surface).Position;
+        var point = e.GetCurrentPoint(Surface);
+        var p = point.Position;
+        if (_touch.Active)
+        {
+            var change = _touch.Move(point.PointerId, p.X, p.Y);
+            if (change.Fingers == 1) Rotated?.Invoke(this, (change.X * 0.5, change.Y * 0.5));
+            else if (change.Zoom != 1) Zoomed?.Invoke(this, change.Zoom);
+            return;
+        }
         _dragOrigin = p;
         Rotated?.Invoke(this, ((p.X - origin.X) * 0.5, (p.Y - origin.Y) * 0.5));
     }
 
     private void Surface_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        _touch.Up(e.Pointer.PointerId);
         Surface.ReleasePointerCapture(e.Pointer);
         FinishDrag();
     }
 
-    private void Surface_PointerCaptureLost(object sender, PointerRoutedEventArgs e) => FinishDrag();
+    private void Surface_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _touch.Up(e.Pointer.PointerId);
+        FinishDrag();
+    }
 
     private void FinishDrag()
     {
-        if (_dragOrigin is null) return;
+        if (_dragOrigin is null || _touch.Active) return; // another finger is still down
         _dragOrigin = null;
         RotationFinished?.Invoke(this, EventArgs.Empty);
     }

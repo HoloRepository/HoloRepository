@@ -9,7 +9,8 @@
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1116; }
     body { position: relative; }
-    canvas { display: block; width: 100%; height: 100%; }
+    /* Touches go to holo-touch.js: the browser must not pan or zoom the page with them. */
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     /* Position, value and organ name under the cursor on the slices, as in the server's viewer. */
     #hover { position: absolute; left: 12px; bottom: 10px; color: #8b95a3; pointer-events: none;
              font: 12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -24,6 +25,7 @@
   <div id="hover"></div>
   <div id="meshHover" hidden></div>
   <script src="niivue.umd.js"></script>
+  <script src="holo-touch.js"></script>
   <script src="holo-niivue.js"></script>
 </body>
 </html>

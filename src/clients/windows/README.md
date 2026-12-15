@@ -84,9 +84,10 @@ Day-to-day builds run **unpackaged**, so no certificate or Developer Mode is nee
 dotnet test tests/HoloRepository.Core.Tests --collect:"XPlat Code Coverage"
 ```
 
-The core library has 221 unit tests, with over 90% line coverage. They cover:
+The core library has 227 unit tests, with over 90% line coverage. They cover:
 
 - DICOM reading (compressed syntaxes, Enhanced multi-frame, ZIP archives, scouts), NIfTI reading and opening, MPR geometry and rendering
+- one- and two-finger touch gestures
 - grouping the server's structures for the organ list, and each structure's tissue look
 - MZ3 meshes, surface extraction, and splitting the server's mesh per organ (by its table of parts, or by the label map)
 - the server API client, run against an in-memory fake of the contract: uploads (DICOM and NIfTI), the job progress estimate, listing, opening, renaming and deleting the server's scans, the label table's names and volumes, and ignoring unknown file types
@@ -117,7 +118,7 @@ Pushes and pull requests that touch `src/clients/windows/` run the [Windows clie
 
 1. **Studies**: choose *Open sample chest CT*, *Open scan folder…* or *Open scan files…* (DICOM files, `.zip` archives, or a NIfTI `.nii` / `.nii.gz` file), or drag a scan onto the page. If several series are found, pick the one to open.
 2. **Server**: connect to the server, or start one on this computer. The *Scans* list shows the scans already on it, newest first; click one to open it in the Viewer with the organs found on it. Its ⋯ menu renames or deletes it on the server.
-3. **Viewer**: use the mouse wheel to change slice and right-drag for brightness and contrast. Drag the 3D view to rotate it. Use the corner button on any view (or double-click the 3D view) for full screen, and press Esc to return.
+3. **Viewer**: use the mouse wheel to change slice and right-drag for brightness and contrast. Drag the 3D view to rotate it. By touch (a touch screen, or hand tracking such as MotionInput set to send Windows touch points), drag one finger to rotate the 3D view or change slice, pinch to zoom in 3D, drag two fingers on a slice for brightness and contrast, and tap an organ in 3D to find it in the list. Use the corner button on any view (or double-click the 3D view) for full screen, and press Esc to return.
 4. **Find organs**: optionally tick extra detail (kidney cysts, liver vessels; server only), then *Start*. With the server, a progress bar shows how far along the scan is and the time left. Structures appear in colour on the slices and in 3D, and the side panel lists them in body groups. Untick a group (for example *Ribcage*) to hide all of it, or expand it to show and hide single organs; each shows its volume. Hover over an organ in 3D to see its name, click it to find it in the list, and use the sliders to make single organs or whole groups see-through.
 
 ![3D view in full screen](docs/images/fullscreen-3d.png)

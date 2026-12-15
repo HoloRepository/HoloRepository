@@ -59,6 +59,8 @@ The Server page's *Scans* list is `GET /records` (the records holding a `nifti` 
 
 The Viewer lists a result's structures in the same groups, subgroups and order as the server's own viewer (`organGroups` and `organSubgroups` in `viewer.py`): `StructureGroups` places each structure by its tissue (`ServerTissues`). Keep the two in step. A group can be hidden at once or opened to hide single organs. Names and volumes come from the record's `label_table` file when the server lists one (`HoloRepositoryApiClient.GetLabelTableAsync`, applied in `RemoteSegmentationService.BuildStructures`); `GetRecordsAsync` drops file types it does not know. In 3D, the NiiVue page (`NiiVue/holo-niivue.js`) picks the organ under the cursor with an off-screen 1×1 draw, shows its name on hover and posts `select:<label>` on a click, which the viewer turns into a highlighted, scrolled-to row; per-organ opacity goes the other way with `holo.setOrganOpacity`.
 
+Touch in the NiiVue view is handled by `NiiVue/holo-touch.js` instead of NiiVue, whose own handling redraws for every movement and ignores movements under a pixel. It adds up the fingers' movement and draws once per screen refresh, easing towards it so that shaky hand tracking still turns smoothly. The slice views and the built-in 3D view use `TouchGesture` in the core library.
+
 `DemoSegmentationService` is an offline stand-in that uses CT thresholds. Both return a `SegmentationResult` whose label map is aligned voxel-for-voxel with the open series. The Viewer tints slices with it, and `MeshRenderer` draws its surfaces over the volume render, blending up to four translucent layers per pixel so lungs do not hide what is inside them.
 
 **Everything lines up through patient coordinates.**
