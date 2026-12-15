@@ -108,14 +108,20 @@ Start the server (`uv run fastapi run src/holo/main.py` in `src/server`) with at
 install the app.
 
 1. **Roles:** first launch shows Doctor / Patient. **Settings › Switch view** goes back to it.
-2. **Doctor, Scans:** the server's records, newest first. Search by name or id; pull to refresh. Stop the server
-   and pull: the error screen shows the address with **Try again** and **Change server address**.
+2. **Doctor, Scans:** the server's records, newest first. Search by name or id; pull to refresh. The dot above the
+   list is green; stop the server and within 30 s it turns orange while the list stays. Pull to refresh: the error
+   screen shows the address with **Try again** and **Change server address**.
+   **Use a copy of the server's data (`HOLO_DATA_DIR`) to try these, as delete is permanent:** a scan's menu ›
+   **Rename…** changes its name here and on the server; **Delete from Server…** asks, then removes it.
 3. **Doctor, viewer:** tap a scan. The organs load in 3D (progress while downloading and separating). Drag to turn,
    pinch to zoom, tap an organ to see its name. Choose **Axial**: the CT downloads with a progress bar, then the
-   slice shows with organ colours; move the slider or tap the slice to move the crosshair.
-4. **Structures:** in the viewer, tap **Structures**. Search "Find an organ", **Show all** / **Show relevant**, tap
-   a name to show only it, the eye to hide it, and an opacity slider per group. A hidden organ disappears in 3D and
-   its colour goes from the slices.
+   slice shows with organ colours; move the slider or tap the slice to move the crosshair. **All** shows the three
+   slices and 3D in a grid. **Display**: the brightness and contrast presets (Lung, Bone…), **Organ colours** off for
+   the plain CT, and in 3D **Look from** a side. The pencil in the top bar renames the scan.
+4. **Structures:** in the viewer, tap **Structures**. Bones has **Vertebrae** and **Ribs** as parts with tick boxes
+   (a dash when some are shown). Search by the start of a word ("rib", "left lung"): **Show these** / **Hide these**
+   act on what it found. Tap a name to show only it, the eye to hide it; an opacity slider per group, and touch and
+   hold an organ for its own opacity (the group then says "Mixed"). Tap an organ in 3D: the sheet opens at it.
 5. **Find an organ:** in Structures, tap the find button on a row. The sheet closes, the organ stays bright while
    the rest dims, its name shows at the top (× stops), and the slices move to it.
 6. **Measure:** on a slice, turn on **Measure** and drag across the slice: the length in mm is drawn and read out.
@@ -151,12 +157,17 @@ install the app.
 | Textured organs (the server's tissue textures) | 4 |
 | Structures sheet and Find an organ | 4 |
 | Patient guided view (Show more, plain-language card, tap to name) | 4 |
+| Rename and delete scans on the server, server dot | 6 |
+| Display (brightness and contrast presets, organ colours, Look from), All views | 6 |
+| Structures parts and tick boxes, search by word start, opacity per organ, tap in 3D to find | 6 |
 | Video Meeting and Reports | Coming soon (as iOS) |
 
 ## iOS and Android
 | | iOS | Android |
 | --- | --- | --- |
-| Roles, tabs, wording, server API (`GET /records`, `GET /files/{id}`) | ✓ | ✓ same |
+| Roles, tabs, wording, server API (`GET /records`, `GET /files/{id}`, `PATCH` / `DELETE /records/{id}`) | ✓ | ✓ same |
+| Rename and delete a scan | swipe or touch and hold | row menu |
+| Server dot, Display menu, All views, Structures parts, opacity per organ, tap to find | ✓ | ✓ |
 | Scan list, search, pull to refresh | ✓ | ✓ |
 | Scan QR, paste a link, `holorepository://` links | ✓ | ✓ |
 | Show QR to patient, local-address warning, share link | ✓ | ✓ |
@@ -181,4 +192,6 @@ install the app.
   model.
 - Cleartext http is allowed only for local addresses (debug: all).
 - The 57 texture images add about 4.5 MiB to the app.
+- The server has no accounts, so any doctor can rename or delete any scan, for everyone.
+- In **All**, measuring and pins work in the single slice views only; brightness and contrast are presets only.
 - Phone only (no tablet layouts). The launcher icon is still Android Studio's default.
