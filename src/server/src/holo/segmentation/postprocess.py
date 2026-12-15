@@ -554,12 +554,12 @@ LUNG_LOBES = tuple(
     for name in ("left lung upper lobe", "left lung lower lobe", "right lung upper lobe", "right lung middle lobe",
                  "right lung lower lobe")
 )  # fmt: skip
-LOBE_SHARE = 0.5  # a lobe's piece takes another lobe's label when that lobe is at least this share of what's around it
+LOBE_SHARE = 0.5  # a lobe's piece takes another lobe's label when that lobe is at least this share of all around it
 
 
 def relabel_lobe_pieces(array: np.ndarray, grid: sitk.Image, found: Pieces | None = None) -> dict[str, float]:
     """Pieces of a lung lobe other than its largest that lie in another lobe (that lobe is at least LOBE_SHARE of the
-    labelled voxels touching the piece) take that lobe's label, in place; returns the mL relabelled per lobe they came
+    voxels touching the piece, unlabelled ones included) take that lobe's label, in place; returns the mL relabelled per lobe they came
     from. The model's fissures are where it is least sure: a stretch of one lobe across the fissure is the neighbour's
     tissue, and as its own label it floats in 3D. All lobes are judged on the map as it was, then relabelled at once."""
     found = found or Pieces(array)
@@ -584,10 +584,8 @@ def relabel_lobe_pieces(array: np.ndarray, grid: sitk.Image, found: Pieces | Non
             inner = tuple(slice(b.start + p.start - a.start, b.start + p.stop - a.start)
                           for b, p, a in zip(box, part, around, strict=True))  # fmt: skip
             piece[inner] = pieces[part] == index
+            # unlabelled voxels count too: a piece in empty space touching a lobe at one edge isn't inside it
             touching_it = array[around][ndimage.binary_dilation(piece, structure=CONNECTIVITY) & ~piece]
-            touching_it = touching_it[touching_it != 0]
-            if not touching_it.size:
-                continue
             ids, counts = np.unique(touching_it, return_counts=True)
             best = int(ids[counts.argmax()])
             if best != label_id and best in LUNG_LOBES and counts.max() >= LOBE_SHARE * touching_it.size:

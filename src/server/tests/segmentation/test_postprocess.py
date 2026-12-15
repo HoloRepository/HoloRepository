@@ -615,6 +615,15 @@ def test_a_lobes_largest_piece_and_pieces_outside_the_lungs_stay():
     assert moved == {"left lung upper lobe": 4.0}
 
 
+def test_a_lobes_piece_in_empty_space_touching_another_lobe_at_one_edge_stays():
+    """Unlabelled voxels count: under half of what's around it is the other lobe, so it isn't inside that lobe."""
+    array = np.zeros((22, 12, 30), np.uint16)
+    array[:, :, :12] = lungs()
+    array[4:6, 4:6, 12:20] = L_LOWER  # in empty space beside the upper lobe, touching it at one end
+    cleaned, moved = lobes_cleaned(array)
+    assert (cleaned[4:6, 4:6, 12:20] == L_LOWER).all() and not moved
+
+
 def test_one_lobes_pieces_can_go_to_two_lobes_and_two_lobes_can_swap():
     array = np.zeros((32, 12, 12), np.uint16)
     array[1:11, 1:11, 1:11] = R_UPPER
