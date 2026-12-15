@@ -74,6 +74,19 @@ struct ServerScanViewerView: View {
     @State private var isShowingAnnotations = false
     /// A point to show once the CT is loaded (from the pins and measurements list), with its exact slice if known.
     @State private var pendingGoTo: (mm: [Double], slicePosition: Double?)?
+    /// The name given with Rename on this visit (the list picks it up from the server when the viewer closes).
+    @State private var renamedTo: String?
+    @State private var isRenaming = false
+    @State private var newName = ""
+    @State private var isSavingName = false
+    @State private var renameError: String?
+
+    /// The record with the name given on this visit, if any.
+    private var shown: APIRecord {
+        var shown = record
+        if let renamedTo { shown.name = renamedTo }
+        return shown
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -81,7 +94,7 @@ struct ServerScanViewerView: View {
                 .ignoresSafeArea()
 
             // Created straight away, so the page and NiiVue start while the files download.
-            ModelWebView(bridge: bridge, accessibilityText: "\(record.title), \(view.displayName) view")
+            ModelWebView(bridge: bridge, accessibilityText: "\(shown.title), \(view.displayName) view")
                 .ignoresSafeArea()
                 .overlay { view.isSlice ? AnyView(sliceStatus) : AnyView(modelStatus) }
                 .safeAreaInset(edge: .bottom) { sliceSlider }
@@ -96,6 +109,16 @@ struct ServerScanViewerView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    newName = shown.name ?? ""
+                    isRenaming = true
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                .disabled(isSavingName)
+                .accessibilityHint("Renames the scan on the server, for everyone using it.")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     isShowingQR = true
@@ -153,7 +176,21 @@ struct ServerScanViewerView: View {
             }
         }
         .sheet(isPresented: $isShowingQR) {
-            ShowQRSheet(record: record, serverAddress: serverAddress)
+            ShowQRSheet(record: shown, serverAddress: serverAddress)
+        }
+        .alert("Rename scan", isPresented: $isRenaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { Task { await rename() } }
+                .disabled(APIRecord.validName(newName) == nil || newName == shown.name)
+        } message: {
+            Text("Everyone using this server sees the new name. Up to \(APIRecord.maxNameLength) characters.")
+        }
+        .alert("Can't rename this scan", isPresented: Binding(get: { renameError != nil },
+                                                              set: { if !$0 { renameError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(renameError ?? "")
         }
         .sheet(item: $pinEditor) { editor in
             pinSheet(editor)
@@ -216,6 +253,26 @@ struct ServerScanViewerView: View {
         }
     }
 
+    // MARK: Rename
+
+    /// `PATCH /records/{id}` on the scan's server.
+    private func rename() async {
+        guard let name = APIRecord.validName(newName) else { return }
+        guard let url = HoloServerSettings.url(from: serverAddress) else {
+            renameError = HoloServerError.invalidAddress.localizedDescription
+            return
+        }
+        isSavingName = true
+        defer { isSavingName = false }
+        do {
+            try await HoloServerClient(baseURL: url).rename(id: record.id, to: name)
+            renamedTo = name
+            AccessibilityNotification.Announcement("Renamed to \(name)").post()
+        } catch {
+            renameError = error.localizedDescription
+        }
+    }
+
     // MARK: State
 
     /// Measuring and pins work on a slice with the CT showing.
@@ -237,7 +294,7 @@ struct ServerScanViewerView: View {
     private var header: some View {
         VStack(spacing: Theme.Spacing.s) {
             VStack(spacing: Theme.Spacing.xs) {
-                Text(record.title)
+                Text(shown.title)
                     .font(.headline)
                     .monospacedDigit()
                 Text(subtitle)
