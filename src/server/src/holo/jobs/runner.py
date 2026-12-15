@@ -3,6 +3,10 @@
 The worker loads the engine first (the server answers requests meanwhile), then runs queued jobs one at a time.
 If loading fails, the jobs waiting fail with the reason and the next job makes it try again. It also keeps what
 `estimate` needs: the jobs waiting, the one running and its progress, and this machine's rates.
+
+Each job runs in a thread of its own, given a time limit from its own estimate (`limit`). A job past it is recorded as
+failed and the next one starts; its thread can't be stopped, so it is left to stop itself at its next stage, writing
+nothing more (it may hold device memory until then).
 """
 
 import gc
@@ -18,8 +22,12 @@ from holo import devices
 from holo.jobs import eta, learned, pipeline, store
 from holo.jobs.pipeline import Job, Loaded
 from holo.models import Status
+from holo.settings import job_limit_without_estimate
 
 log = logging.getLogger(__name__)
+
+LIMIT_FACTOR = 3  # a job's time limit: this many times its estimate...
+LIMIT_FLOOR = 600.0  # ...and at least this many seconds (a short estimate can be off by minutes: loading, a cold disk)
 
 _STOP = object()
 _queue: queue.Queue[Job | object] = queue.Queue()
@@ -193,6 +201,14 @@ def _drain() -> list[Job]:
     return jobs
 
 
+def limit(size: int | None, addons: list[str], rates: eta.Rates | None) -> float:
+    """A job's time limit in seconds: LIMIT_FACTOR times its estimate, at least LIMIT_FLOOR; without an estimate,
+    $HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN."""
+    if size is None or rates is None:
+        return job_limit_without_estimate()
+    return max(LIMIT_FLOOR, LIMIT_FACTOR * eta.full(size, addons, rates))
+
+
 def _run(job: Job, loaded: Loaded) -> None:
     global _running
     size = _size(job, loaded)
@@ -200,19 +216,38 @@ def _run(job: Job, loaded: Loaded) -> None:
     with _lock:  # waiting until now: a status request always finds it in one or the other
         _waiting[:] = [other for other in _waiting if other.id != job.id]
         _running = job, progress
-    done = False
-    try:
-        store.write_run(job.folder, store.RunRecord(job=job.id, status=Status.in_progress))
-        pipeline.run(job, loaded, progress)
-        done = True
-    except Exception as error:
-        log.exception("Job %s failed", job.id)
-        record = store.read_run(job.folder)
-        if record is None or record.status != Status.error:
-            _fail(job, str(error), traceback.format_exc())
-    finally:
-        _finished(job)
-    if done and progress is not None:  # after: the status says done, so the jobs behind no longer wait for it
+        rates = _rates
+    seconds = limit(size, _addons(job, loaded), rates)
+    done = threading.Event()
+
+    def attempt() -> None:
+        try:
+            store.write_run(job.folder, store.RunRecord(job=job.id, status=Status.in_progress))
+            pipeline.run(job, loaded, progress)
+            done.set()
+        except Exception as error:
+            if job.abandoned.is_set():
+                log.info("Job %s stopped after its time limit", job.id)
+                return
+            log.exception("Job %s failed", job.id)
+            record = store.read_run(job.folder)
+            if record is None or record.status != Status.error:
+                _fail(job, str(error), traceback.format_exc())
+
+    worker = threading.Thread(target=attempt, name=f"job-{job.id[:8]}", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        with job.record_lock:
+            job.abandoned.set()
+            minutes = max(1, round(seconds / 60))
+            log.error("Job %s passed its time limit of %d min; starting the next job", job.id, minutes)
+            _fail(
+                job,
+                f"The job took longer than its time limit of {minutes} minute{'s' * (minutes > 1)} and was stopped.",
+            )
+    _finished(job)
+    if done.is_set() and progress is not None:  # after: the status says done, so the jobs behind no longer wait for it
         _learn(job, progress.work)
     # After the handler: a failed job's traceback holds its tensors until the handler ends.
     _free_device_memory(loaded.device.device)

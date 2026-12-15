@@ -1,0 +1,9 @@
+{
+  "name": "holorepository-webviewer-tests",
+  "private": true,
+  "description": "Tests for the viewer page's own JavaScript (WebViewer/*.js), with Node's built-in test runner",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --experimental-test-coverage '--test-coverage-include=../WebViewer/*.js' --test-coverage-lines=80 --test-coverage-branches=80 --test-coverage-functions=80 *.test.js"
+  }
+}

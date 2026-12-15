@@ -54,10 +54,13 @@ final class ViewerBridge {
 
     /// `region` is the study's body part, e.g. "abdomen" (passed to the page; not used for drawing).
     /// `meshNames` gives structures their own mesh (structure id → name in `ServerFileCache`), e.g. a server scan
-    /// split into organs; structures without one are listed but not drawn.
-    func loadCase(_ model: StudyModel, region: String, visibleIDs: [String], meshNames: [String: String] = [:]) {
+    /// split into organs; structures without one are listed but not drawn. `texturedIDs` are the structures whose
+    /// mesh holds the textured style's tissue data: the page draws them with the server's tissue textures.
+    func loadCase(_ model: StudyModel, region: String, visibleIDs: [String], meshNames: [String: String] = [:],
+                  texturedIDs: Set<String> = []) {
         let structures = model.structures.map {
-            ViewerStructurePayload(structure: $0, mesh: meshNames[$0.id].map { ViewerSchemeHandler.serverPrefix + $0 })
+            ViewerStructurePayload(structure: $0, mesh: meshNames[$0.id].map { ViewerSchemeHandler.serverPrefix + $0 },
+                                   textured: texturedIDs.contains($0.id) ? true : nil)
         }
         let payload = ViewerCasePayload(id: model.studyId, region: region, structures: structures,
                                         visible: visibleIDs, mesh: nil)
@@ -287,17 +290,20 @@ private struct ViewerCasePayload: Encodable {
     let mesh: String?
 }
 
-/// A structure as the page reads it: the `Structure` fields, plus its mesh path when it has one.
+/// A structure as the page reads it: the `Structure` fields, plus its mesh path when it has one, and `textured`
+/// when that mesh is drawn with the tissue shader.
 private struct ViewerStructurePayload: Encodable {
     let structure: Structure
     let mesh: String?
+    let textured: Bool?
 
-    private enum CodingKeys: String, CodingKey { case mesh }
+    private enum CodingKeys: String, CodingKey { case mesh, textured }
 
     func encode(to encoder: any Encoder) throws {
         try structure.encode(to: encoder)
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(mesh, forKey: .mesh)
+        try container.encodeIfPresent(textured, forKey: .textured)
     }
 }
 
