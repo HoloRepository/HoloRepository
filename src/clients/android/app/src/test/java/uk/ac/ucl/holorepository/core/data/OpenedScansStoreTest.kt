@@ -27,6 +27,15 @@ class OpenedScansStoreTest {
     private fun store(file: File = File(folder.root, OpenedScansStore.FILE_NAME)) =
         OpenedScansStore(file, Dispatchers.Unconfined) { time }
 
+    @Test fun takesTheServersNewName() = runBlocking {
+        val store = store()
+        store.add(record, "http://127.0.0.1:8000")
+        store.add(other, "http://127.0.0.1:8000")
+        store.updateName(record.id, "Liver CT")
+        assertEquals(listOf(null, "Liver CT"), store.scans.first().map { it.name })
+        assertEquals("Liver CT", store().scan(record.id)?.title) // saved
+    }
+
     @Test fun startsEmpty() = runBlocking {
         assertEquals(emptyList<Any>(), store().scans.first())
     }

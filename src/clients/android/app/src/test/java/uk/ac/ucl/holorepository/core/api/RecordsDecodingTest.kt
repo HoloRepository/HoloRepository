@@ -46,7 +46,7 @@ class RecordsDecodingTest {
         assertTrue(HoloServerError.of(404, """{"detail": "Not Found"}""", isFile = false) is HoloServerError.NotAHoloRepositoryServer)
         assertTrue(HoloServerError.of(404, "<html>", isFile = false) is HoloServerError.NotAHoloRepositoryServer)
         assertTrue(HoloServerError.of(404, null, isFile = true) is HoloServerError.FileNotFound)
-        assertTrue(HoloServerError.of(409, """{"detail": "Busy", "code": "file_in_use"}""", isFile = false) is HoloServerError.UnexpectedStatus)
+        assertTrue(HoloServerError.of(409, """{"detail": "Busy", "code": "file_in_use"}""", isFile = false) is HoloServerError.ScanInUse)
         assertTrue(HoloServerError.of(500, null, isFile = true) is HoloServerError.UnexpectedStatus)
     }
 

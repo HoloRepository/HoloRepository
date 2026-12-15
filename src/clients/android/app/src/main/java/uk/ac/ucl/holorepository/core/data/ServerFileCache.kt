@@ -23,6 +23,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import uk.ac.ucl.holorepository.core.api.HoloServerError
 import uk.ac.ucl.holorepository.core.api.ServerAddress
+import uk.ac.ucl.holorepository.core.model.ScanLink
 
 /**
  * Server files downloaded for the viewer, as iOS `ServerFileCache`: one flat folder (`cacheDir/ServerFiles`, which
@@ -122,6 +123,16 @@ class ServerFileCache(
     /** Deletes every cached file (downloads, and organs split from them). */
     suspend fun clear() = withContext(io) {
         directory.listFiles()?.forEach { it.deleteRecursively() }
+        Unit
+    }
+
+    /** Deletes everything cached for one record from one server: its downloads and the organs cut from them (as iOS
+     *  `removeFiles`). Every such file is named "<server>-<record id>-…". */
+    suspend fun removeFiles(address: ServerAddress, recordId: String) = withContext(io) {
+        if (!ScanLink.isValidRecordId(recordId)) return@withContext
+        val prefix = "${cacheKey(address)}-$recordId-"
+        directory.listFiles()?.filter { it.name.startsWith(prefix) || it.name.startsWith(".$prefix") }
+            ?.forEach { it.delete() }
         Unit
     }
 

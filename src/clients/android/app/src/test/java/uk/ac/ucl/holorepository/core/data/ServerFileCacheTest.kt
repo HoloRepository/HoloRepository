@@ -1,6 +1,7 @@
 package uk.ac.ucl.holorepository.core.data
 
 import com.sun.net.httpserver.HttpServer
+import java.io.File
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -70,6 +71,25 @@ class ServerFileCacheTest {
     }
 
     // Temporary file
+
+    @Test fun removeFilesDeletesOneRecordOnOneServer() = runBlocking {
+        val cache = ServerFileCache(folder.newFolder("ServerFiles"))
+        val names = listOf(
+            "127_0_0_1-8000-c8a2e42b515041e8a6668fb258a319cc-ct.nii",
+            "127_0_0_1-8000-c8a2e42b515041e8a6668fb258a319cc-organs.json",
+            "127_0_0_1-8000-c8a2e42b515041e8a6668fb258a319cc-organ-5.mz3",
+            ".127_0_0_1-8000-c8a2e42b515041e8a6668fb258a319cc-labels.nii.gz.part",
+        )
+        val kept = listOf(
+            "127_0_0_1-8000-c8a2e42b515041e8a6668fb258a319cd-ct.nii", // another record
+            "10_0_2_2-8000-c8a2e42b515041e8a6668fb258a319cc-ct.nii", // the same record on another server
+        )
+        (names + kept).forEach { File(cache.directory, it).writeText("x") }
+        cache.removeFiles(address("http://127.0.0.1:8000"), "c8a2e42b515041e8a6668fb258a319cc")
+        assertEquals(kept.sorted(), cache.directory.list()!!.sorted())
+        cache.removeFiles(address("http://127.0.0.1:8000"), "../x") // not an id: nothing
+        assertEquals(kept.sorted(), cache.directory.list()!!.sorted())
+    }
 
     @Test fun copyReportsProgressAndChecksLength() = runBlocking {
         val data = ByteArray(1_200_000) { it.toByte() }

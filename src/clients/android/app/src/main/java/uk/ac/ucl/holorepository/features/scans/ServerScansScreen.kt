@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -21,12 +22,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.QrCode
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -38,6 +44,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -52,7 +59,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.lifecycle.viewmodel.compose.viewModel
 import uk.ac.ucl.holorepository.core.api.ApiRecord
 import uk.ac.ucl.holorepository.features.scans.ServerScansViewModel.Content
@@ -81,7 +92,28 @@ fun ServerScansScreen(
     val snackbar = remember { SnackbarHostState() }
     var editingAddress by rememberSaveable { mutableStateOf(false) }
     var qrFor by remember { mutableStateOf<QrTarget?>(null) }
+    var renaming by remember { mutableStateOf<ApiRecord?>(null) }
+    var deleting by remember { mutableStateOf<ApiRecord?>(null) }
     qrFor?.let { ShowQrDialog(it, onDismiss = { qrFor = null }) }
+    renaming?.let { record ->
+        RenameScanDialog(record.name, onRename = { viewModel.rename(record, it) }, onDismiss = { renaming = null })
+    }
+    deleting?.let { record ->
+        DeleteScanDialog(record, onDelete = { viewModel.delete(record) }, onDismiss = { deleting = null })
+    }
+    state.failure?.let { (title, message) ->
+        ScanActionFailedDialog(title, message, onDismiss = viewModel::dismissFailure)
+    }
+    // Checks the server every 30 s while the tab is showing (stops in the background and when another tab shows).
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, state.address) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(ServerScansViewModel.CHECK_INTERVAL_MS)
+                viewModel.check()
+            }
+        }
+    }
     if (editingAddress) {
         ServerAddressDialog(current = state.address, onSave = serverSettings::save, onDismiss = { editingAddress = false })
     }
@@ -93,6 +125,8 @@ fun ServerScansScreen(
         onChangeAddress = { editingAddress = true },
         onOpen = { onOpen(it, state.address) },
         onShowQr = { qrFor = QrTarget(it.id, it.title, state.address) },
+        onRename = { renaming = it },
+        onDelete = { deleting = it },
     )
 }
 
@@ -106,6 +140,8 @@ private fun ServerScansContent(
     onChangeAddress: () -> Unit,
     onOpen: (ApiRecord) -> Unit,
     onShowQr: (ApiRecord) -> Unit,
+    onRename: (ApiRecord) -> Unit = {},
+    onDelete: (ApiRecord) -> Unit = {},
 ) {
     HoloScreen(title = "Scans", snackbarHostState = snackbar) { padding ->
         val modifier = Modifier.fillMaxSize().padding(padding)
@@ -130,15 +166,17 @@ private fun ServerScansContent(
             is Content.Loaded -> PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = onRefresh,
                                                   modifier = modifier) {
                 if (content.records.isEmpty()) {
-                    MessageState(
-                        icon = Icons.Outlined.Inbox,
-                        title = "No scans on the server yet",
-                        message = "Upload a CT on the server's own page (${state.address}). When it has finished, pull down to refresh.",
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        actionLabel = "Refresh", onAction = onRefresh,
-                    )
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(Spacing.m)) {
+                        ServerStatusRow(state.status, state.address, onClick = onChangeAddress)
+                        MessageState(
+                            icon = Icons.Outlined.Inbox,
+                            title = "No scans on the server yet",
+                            message = "Upload a CT on the server's own page (${state.address}). When it has finished, pull down to refresh.",
+                            actionLabel = "Refresh", onAction = onRefresh,
+                        )
+                    }
                 } else {
-                    ScanList(state, content.records, onQuery, onOpen, onShowQr)
+                    ScanList(state, content.records, onQuery, onOpen, onShowQr, onRename, onDelete, onChangeAddress)
                 }
             }
         }
@@ -152,6 +190,9 @@ private fun ScanList(
     onQuery: (String) -> Unit,
     onOpen: (ApiRecord) -> Unit,
     onShowQr: (ApiRecord) -> Unit,
+    onRename: (ApiRecord) -> Unit,
+    onDelete: (ApiRecord) -> Unit,
+    onChangeAddress: () -> Unit,
 ) {
     val shown = state.shown.orEmpty()
     LazyColumn(
@@ -160,6 +201,7 @@ private fun ScanList(
         verticalArrangement = Arrangement.spacedBy(Spacing.s),
     ) {
         item { SearchField(state.query, onQuery) }
+        item { ServerStatusRow(state.status, state.address, onClick = onChangeAddress) }
         if (shown.isEmpty()) {
             item {
                 MessageState(
@@ -178,14 +220,15 @@ private fun ScanList(
                 ) {
                     shown.forEachIndexed { index, record ->
                         if (index > 0) HorizontalDivider(color = HoloTheme.colors.cardBorder)
-                        ScanRow(record, isNewest = record.id == records.first().id, onOpen = onOpen, onShowQr = onShowQr)
+                        ScanRow(record, isNewest = record.id == records.first().id, isBusy = record.id in state.busyIds,
+                                onOpen = onOpen, onShowQr = onShowQr, onRename = onRename, onDelete = onDelete)
                     }
                 }
             }
         }
         item {
             Text(
-                "${records.size} ${if (records.size == 1) "scan" else "scans"} on ${state.address}, newest first.",
+                "${records.size} ${if (records.size == 1) "scan" else "scans"}, newest first. Use a scan's menu to rename or delete it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = Spacing.m),
@@ -217,10 +260,20 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
     )
 }
 
-/** One scan: its name (or "Scan 1a2b3c4d") and "Newest · Ready to view". Opens only with a 3D model. */
+/** One scan: its name (or "Scan 1a2b3c4d") and "Newest · Ready to view". Opens only with a 3D model. Its menu
+ *  renames or deletes it on the server. */
 @Composable
-private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) -> Unit, onShowQr: (ApiRecord) -> Unit) {
-    val canOpen = record.texturedMesh != null
+private fun ScanRow(
+    record: ApiRecord,
+    isNewest: Boolean,
+    isBusy: Boolean,
+    onOpen: (ApiRecord) -> Unit,
+    onShowQr: (ApiRecord) -> Unit,
+    onRename: (ApiRecord) -> Unit,
+    onDelete: (ApiRecord) -> Unit,
+) {
+    val canOpen = record.texturedMesh != null && !isBusy
+    var menuOpen by remember { mutableStateOf(false) }
     val detail = ServerScansViewModel.detail(record, isNewest)
     Row(
         modifier = Modifier
@@ -235,9 +288,30 @@ private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) ->
             Text(record.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (isBusy) {
+            CircularProgressIndicator(Modifier.padding(Spacing.s).size(20.dp).semantics { contentDescription = "Updating on the server" },
+                                      strokeWidth = 2.dp)
+        }
         IconButton(onClick = { onShowQr(record) }) {
             Icon(Icons.Outlined.QrCode, contentDescription = "Show QR to patient for ${record.title}",
                  tint = MaterialTheme.colorScheme.primary)
+        }
+        Box {
+            IconButton(onClick = { menuOpen = true }, enabled = !isBusy) {
+                Icon(Icons.Outlined.MoreVert, contentDescription = "More for ${record.title}")
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(
+                    text = { Text("Rename…") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                    onClick = { menuOpen = false; onRename(record) },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete from Server…", color = HoloTheme.colors.danger) },
+                    leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = HoloTheme.colors.danger) },
+                    onClick = { menuOpen = false; onDelete(record) },
+                )
+            }
         }
         if (canOpen) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,

@@ -89,7 +89,24 @@ data class ApiRecord(
 
     /** The server's name for the record, or "Scan 1a2b3c4d". */
     val title: String get() = name?.takeIf { it.isNotBlank() } ?: "Scan $shortId"
+
+    companion object {
+        /** The longest name the server takes (`RecordRename`). */
+        const val MAX_NAME_LENGTH = 100
+
+        /** [text] as the server would save it (trimmed), or null if it's empty or too long. The server counts
+         *  characters as Python does (code points), so some emoji count as two or more (as iOS `validName`). */
+        fun validName(text: String): String? {
+            val name = text.trim()
+            if (name.isEmpty() || name.codePointCount(0, name.length) > MAX_NAME_LENGTH) return null
+            return name
+        }
+    }
 }
+
+/** The body of `PATCH /records/{id}` (`RecordRename`). */
+@Serializable
+data class ApiRecordRename(val name: String)
 
 abstract class FallbackEnumSerializer<T : Enum<T>>(
     name: String,
