@@ -90,7 +90,9 @@ fun GuidedViewerScreen(
     BackHandler(onBack = onBack)
 
     HoloRepositoryTheme(role = AppRole.Patient, darkTheme = true) {
-        HoloScreen(title = target.title, onBack = onBack) { padding ->
+        // The server's current name: the doctor may have renamed the scan since it was saved.
+        val state by viewModel.state.collectAsStateWithLifecycle()
+        HoloScreen(title = state.name?.takeIf { it.isNotBlank() } ?: target.title, onBack = onBack) { padding ->
             Guided(viewModel, Modifier.padding(padding))
         }
     }

@@ -65,6 +65,33 @@ class ViewerBridgeTest {
         assertEquals("""HoloViewer.setTool("measure")""", sent.last())
     }
 
+    @Test fun displayCallsAsIos() {
+        bridge.receive("""{"type":"ready"}""")
+        bridge.setWindow(WindowPreset.Lung)
+        assertEquals("HoloViewer.setWindow(-1350.0, 150.0)", sent.last())
+        bridge.setWindow(WindowPreset.SoftTissue) // the page's default
+        assertEquals("HoloViewer.setWindow(-160.0, 240.0)", sent.last())
+        bridge.setLabelOpacity(0.0)
+        assertEquals("HoloViewer.setLabelOpacity(0.0)", sent.last())
+        bridge.setLabelOpacity(null)
+        assertEquals("HoloViewer.setLabelOpacity(null)", sent.last())
+        bridge.setCamera(CameraSide.Left)
+        assertEquals("""HoloViewer.setCamera("left")""", sent.last())
+        bridge.setStructureOpacity("liver", 1.4)
+        assertEquals("""HoloViewer.setStructureOpacity("liver", 1.0)""", sent.last())
+        bridge.setView(ViewerView.All)
+        assertEquals("""HoloViewer.setView("all")""", sent.last())
+        assertTrue(ViewerView.All.needsCt && ViewerView.All.showsModel && !ViewerView.All.isSlice)
+        assertFalse(ViewerView.ThreeD.needsCt)
+    }
+
+    @Test fun everyTapIsCounted() {
+        bridge.receive("""{"type":"tap","id":"liver"}""")
+        bridge.receive("""{"type":"tap","id":"liver"}""")
+        assertEquals(2, bridge.state.value.tapCount)
+        assertEquals("liver", bridge.state.value.tappedStructureId)
+    }
+
     @Test fun aNewPageWaitsForItsOwnReady() {
         bridge.receive("""{"type":"ready"}""")
         bridge.attach { sent += it }

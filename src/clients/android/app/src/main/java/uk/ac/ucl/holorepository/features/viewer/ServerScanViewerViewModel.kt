@@ -30,7 +30,9 @@ import uk.ac.ucl.holorepository.core.data.ServerScanLoader
 import uk.ac.ucl.holorepository.core.model.AppRole
 import uk.ac.ucl.holorepository.core.model.Structure
 import uk.ac.ucl.holorepository.core.model.StudyModel
+import uk.ac.ucl.holorepository.core.viewer.CameraSide
 import uk.ac.ucl.holorepository.core.viewer.ViewerBridge
+import uk.ac.ucl.holorepository.core.viewer.WindowPreset
 import uk.ac.ucl.holorepository.core.viewer.ViewerMeasurement
 import uk.ac.ucl.holorepository.core.viewer.ViewerPin
 import uk.ac.ucl.holorepository.core.viewer.ViewerTool
@@ -56,6 +58,10 @@ class ServerScanViewerViewModel(
     private val files: ServerFileCache,
     /** Where pins and measurements are saved (`files/ScanAnnotations`). */
     annotationsDir: File,
+    /** `PATCH /records/{id}`: (server address, record id, name). */
+    private val renameOnServer: suspend (String, String, String) -> Unit = { _, _, _ -> },
+    /** Patient: keeps the saved scan's name in step with the server's (record id, name). */
+    private val onServerName: suspend (String, String?) -> Unit = { _, _ -> },
 ) : ViewModel() {
     /** The pin sheet: a new pin at the crosshair, or an existing one (as iOS `PinEditor`). */
     sealed interface PinEditor {
@@ -106,6 +112,15 @@ class ServerScanViewerViewModel(
         val showingMore: Boolean = false,
         /** Bumped to make a new WebView after the page's renderer stopped. */
         val webViewKey: Int = 0,
+        /** The slices' brightness and contrast (Display menu). */
+        val windowPreset: WindowPreset = WindowPreset.SoftTissue,
+        /** Organs coloured in on the slices; off shows the plain CT. */
+        val showsColours: Boolean = true,
+        /** The server's current name: given with Rename on this visit, or read when the scan loaded. */
+        val name: String? = null,
+        val savingName: Boolean = false,
+        /** Why the server refused a rename. */
+        val renameError: String? = null,
     ) {
         val hasModel: Boolean get() = phase == Phase.Organs || phase == Phase.WholeModel
         val studyModel: StudyModel? get() = organs?.studyModel
@@ -187,7 +202,62 @@ class ServerScanViewerViewModel(
         _state.update { it.copy(view = view) }
         bridge.setView(view)
         if (!view.isSlice) setMeasuring(false)
-        if (view.isSlice && state.value.slices == SliceState.NotStarted) loadSlices()
+        if (view.needsCt && state.value.slices == SliceState.NotStarted) loadSlices()
+    }
+
+    /** Brightness and contrast for the slices. */
+    fun setWindow(preset: WindowPreset) {
+        _state.update { it.copy(windowPreset = preset) }
+        bridge.setWindow(preset)
+    }
+
+    /** Organ colours on the slices, or the plain CT. */
+    fun setShowsColours(on: Boolean) {
+        _state.update { it.copy(showsColours = on) }
+        bridge.setLabelOpacity(if (on) null else 0.0)
+    }
+
+    /** Turns the 3D model to look from one side. */
+    fun lookFrom(side: CameraSide) {
+        bridge.setCamera(side)
+        onAnnounce?.invoke("Looking from ${side.spokenName}")
+    }
+
+    /** `PATCH /records/{id}` on the scan's server (doctor's top bar). */
+    fun rename(text: String) {
+        val name = ApiRecord.validName(text) ?: return _state.update { it.copy(renameError = HoloServerError.InvalidName().message) }
+        _state.update { it.copy(savingName = true) }
+        viewModelScope.launch {
+            try {
+                renameOnServer(target.serverAddress, target.recordId, name)
+                _state.update { it.copy(name = name) }
+                onAnnounce?.invoke("Renamed to $name")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(renameError = e.message ?: "The server couldn't answer. Try again in a moment.") }
+            } finally {
+                _state.update { it.copy(savingName = false) }
+            }
+        }
+    }
+
+    fun dismissRenameError() = _state.update { it.copy(renameError = null) }
+
+    /** The title: the server's current name, else what the screen was opened with. */
+    val title: String get() = state.value.name?.takeIf { it.isNotBlank() } ?: target.title
+
+    /** The page's last tap already handled (a new composition, e.g. after turning the phone, doesn't redo it). */
+    private var handledTap = 0
+
+    /** A structure tapped in 3D ([tapCount] from the page): opens the Structures sheet at it (doctor, as iOS). */
+    fun findTapped(tapCount: Int, id: String?) {
+        if (tapCount <= handledTap) return
+        handledTap = tapCount
+        val organs = state.value.organs ?: return
+        if (state.value.view != ViewerView.ThreeD || isPatient || organs.structure(id) == null) return
+        organs.focus(id)
+        showStructures(true)
     }
 
     fun setSlicePosition(value: Double) = bridge.setSlicePosition(value)
@@ -312,7 +382,9 @@ class ServerScanViewerViewModel(
         _state.update {
             // After the renderer stopped, a new WebView (and page) is needed.
             val newPage = it.phase == Phase.Failed(stoppedMessage)
-            UiState(phase = Phase.Loading(null), view = it.view, lastMeasured = it.lastMeasured, webViewKey = it.webViewKey + if (newPage) 1 else 0)
+            UiState(phase = Phase.Loading(null), view = it.view, lastMeasured = it.lastMeasured,
+                    webViewKey = it.webViewKey + if (newPage) 1 else 0, windowPreset = it.windowPreset,
+                    showsColours = it.showsColours, name = it.name)
         }
         loadJob = viewModelScope.launch {
             try {
@@ -320,6 +392,8 @@ class ServerScanViewerViewModel(
                 val record = target.record ?: records(target.serverAddress).firstOrNull { it.id == target.recordId }
                     ?: return@launch fail(notFound)
                 this@ServerScanViewerViewModel.record = record
+                _state.update { it.copy(name = record.name) }
+                if (isPatient) onServerName(record.id, record.name)
                 val loaded = loader.load(record, address) { stage -> _state.update { it.copy(phase = Phase.Loading(stage)) } }
                 when (loaded) {
                     is ServerScanContent.Organs -> {
@@ -330,7 +404,7 @@ class ServerScanViewerViewModel(
                 }
                 content.value = loaded
                 // A new scan starts in the page's current view; load the CT if a slice view is showing.
-                if (state.value.view.isSlice) loadSlices()
+                if (state.value.view.needsCt) loadSlices()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HoloServerError) {
@@ -371,6 +445,8 @@ class ServerScanViewerViewModel(
         // Pins saved on this phone for this scan (the page clears them when a case loads).
         bridge.setPins(viewerPins())
         bridge.setView(state.value.view)
+        bridge.setWindow(state.value.windowPreset)
+        bridge.setLabelOpacity(if (state.value.showsColours) null else 0.0)
         if (state.value.measuring) bridge.setTool(ViewerTool.Measure)
         slicesSent?.let { (ct, labels, values) -> bridge.loadSlices(ct, labels, values) }
     }
@@ -456,7 +532,11 @@ class ServerScanViewerViewModel(
         fun factory(target: ViewerTarget): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val container = application().container
-                ServerScanViewerViewModel(target, container.scanLoader, container.server::records, container.files, container.annotationsDir)
+                ServerScanViewerViewModel(
+                    target, container.scanLoader, container.server::records, container.files, container.annotationsDir,
+                    renameOnServer = container.server::rename,
+                    onServerName = container.openedScans::updateName,
+                )
             }
         }
     }
