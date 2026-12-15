@@ -101,8 +101,10 @@ _BASE_BOXES: list[tuple[slice, ...] | None] | None = None  # the base map's, kep
 # add-on on 33 public scans (cream, Quadro RTX 6000, 2026-12-15): job 55.6 s one at a time, 41.5 s two at once, 38.9 s
 # three at once; labels the same (Dice within 0.0003), peak GPU memory the same (the base model's). With at most twice
 # that many runs waiting to merge, peak RAM over one at a time is up 0.3 GB on a typical scan and 2.2 GB at the most
-# (8 scans, cream). Elsewhere one at a time: a CPU has no idle time to fill, PyTorch's MPS aborts the whole process
-# when used from several threads (MPSGraph, Apple silicon Mac), and XPU hasn't been measured.
+# (8 scans, cream). Elsewhere one at a time: a CPU has no idle time to fill, and PyTorch's MPS aborts the whole process
+# when used from several threads (MPSGraph, Apple silicon Mac). XPU ran 3 at once safely (Arc 140V laptop, 5 scans,
+# labels identical) but no faster than its own run-to-run drift, with RAM up 1.4 GB on a machine left 0.1 GB free: to
+# be tried again on the project's laptops.
 ADDON_WORKERS: dict[str, int] = {"cuda": 3}
 _AHEAD: _Ahead | None = None  # inside `sharing_runs` with add-ons to run: their models, run ahead of their merges
 
