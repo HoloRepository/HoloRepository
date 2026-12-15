@@ -941,6 +941,11 @@ function setOrgansVisible(members, visible) {
   redrawOrgans();
 }
 
+function showAllOrgans() {
+  organAlpha.clear();  // solid again, as well as shown
+  setOrgansVisible(parts, true);
+}
+
 function setOrganAlpha(members, alpha) {
   for (const { label } of members) organAlpha.set(label, alpha);
   redrawOrgans();
@@ -952,7 +957,7 @@ function redrawOrgans() {
   nv.drawScene();
 }
 
-$("show-organs").onclick = () => setOrgansVisible(parts, true);
+$("show-organs").onclick = showAllOrgans;
 $("hide-organs").onclick = () => setOrgansVisible(parts, false);
 
 // 3D: only the mesh (a CT volume rendering would hide it). Slices: CT with the label overlay.

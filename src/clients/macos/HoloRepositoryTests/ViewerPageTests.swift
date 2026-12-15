@@ -258,13 +258,22 @@ final class ViewerPageTests {
             #expect(viewer.hiddenOrgans == [liver.id])
             viewer.showOnly([liver])
             #expect(viewer.hiddenOrgans == [aorta.id, spleen.id])
-            viewer.setAllOrgansHidden(false)
-            #expect(viewer.hiddenOrgans.isEmpty)
+            viewer.show(viewer.organs)
+            #expect(viewer.hiddenOrgans.isEmpty && !viewer.canShow(viewer.organs))
 
             viewer.setOpacity([liver, spleen], 0.4)
             #expect(viewer.opacity(of: liver) == 0.4 && viewer.opacity(of: aorta) == 1)
             viewer.setOpacity([liver], 1.5)
             #expect(viewer.opacity(of: liver) == 1)
+
+            // Show All makes organs solid again as well as showing them, but only the ones it is given.
+            viewer.setOpacity([liver, aorta], 0)
+            viewer.setHidden(liver, true)
+            viewer.show([liver])
+            #expect(viewer.opacity(of: liver) == 1 && viewer.hiddenOrgans.isEmpty)
+            #expect(viewer.opacity(of: aorta) == 0 && viewer.canShow(viewer.organs))
+            viewer.show(viewer.organs)
+            #expect(viewer.organs.allSatisfy { viewer.opacity(of: $0) == 1 })
 
             let before = viewer.locationText
             viewer.goTo(liver)

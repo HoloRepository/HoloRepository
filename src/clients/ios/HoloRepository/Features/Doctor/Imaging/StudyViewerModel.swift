@@ -110,8 +110,21 @@ final class StudyViewerModel {
         }
     }
 
+    /// Shows every structure again, fully solid.
     func showAll() {
+        for group in groups {
+            let faded = studyModel.structures(in: group).contains { opacity(of: $0) != 1 }
+            if faded || opacity[group] != 1 { setOpacity(1, for: group) }
+        }
         setVisible(Set(studyModel.structures.map(\.id)))
+    }
+
+    /// Shows these structures, fully solid (what a search found).
+    func show(_ structures: [Structure]) {
+        for structure in structures where opacity(of: structure) != 1 {
+            setOpacity(1, for: structure)
+        }
+        setVisible(structures, true)
     }
 
     func showRelevant() {

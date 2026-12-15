@@ -148,7 +148,7 @@ fun StructuresSheet(model: StudyViewerModel, onDismiss: () -> Unit) {
                 OutlinedButton(onClick = model::showRelevant, modifier = button) { Text("Show relevant", maxLines = 1) }
                 OutlinedButton(onClick = { model.setVisible(listed, false) }, modifier = button) { Text("Hide all", maxLines = 1) }
             } else {
-                OutlinedButton(onClick = { model.setVisible(listed, true) },
+                OutlinedButton(onClick = { model.show(listed) },
                                modifier = button.semantics { contentDescription = "Show every structure the search found" }) {
                     Text("Show these")
                 }
