@@ -34,20 +34,20 @@ public static class StructureGroups
         new(Organs, "Heart", "^(heart|myocardium|(left|right) (atrium|ventricle))$", Min: 2),
     ];
 
-    /// <summary>The group a structure belongs to, from its name's tissue.</summary>
-    public static string GroupOf(string name) => ServerTissues.All[ServerTissues.IndexOf(name)].Name switch
+    /// <summary>The group for a tissue; one this app doesn't know counts as "other".</summary>
+    public static string GroupOf(string tissue) => ServerTissues.All[ServerTissues.IndexOf(tissue)].Name switch
     {
         "artery" or "vein" => Vessels,
         "bone" => Bones,
         "muscle" => Muscles,
         "nerve" or "brain" => Nerves,
-        "other" => Other,
+        ServerTissues.Other => Other,
         _ => Organs,
     };
 
     /// <summary>The structures in their groups, in the server viewer's order, each sorted by name; empty groups are left out.</summary>
     public static IReadOnlyList<StructureGroup> Arrange(IEnumerable<SegmentedStructure> structures) =>
-        structures.GroupBy(s => GroupOf(s.Name))
+        structures.GroupBy(s => GroupOf(s.Tissue))
             .OrderBy(g => Array.IndexOf(OrderList, g.Key))
             .Select(g => WithSubgroups(g.Key, g.OrderBy(s => s.Name, NaturalOrder.Instance).ToList()))
             .ToList();

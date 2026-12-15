@@ -16,6 +16,8 @@ public enum ApiFileType
     /// <summary>JSON: per label id, the structure's name, parent and volume in mL (<see cref="ApiLabel"/>).</summary>
     LabelTable,
     Mz3,
+    /// <summary>JSON: where each label's surface sits in the record's mesh (<see cref="ApiMeshPart"/>).</summary>
+    MeshParts,
 }
 
 public enum ApiJobState
@@ -26,40 +28,55 @@ public enum ApiJobState
     Error,
 }
 
-/// <summary>How a mesh is coloured. Both styles of one record share the same geometry.</summary>
-public enum ApiMeshStyle
-{
-    Coloured,
-    Textured,
-}
-
 public sealed record ApiJob(string Id);
 
 /// <param name="QueuePosition">While queued: the jobs the server runs before this one (the one running included).</param>
 /// <param name="EtaSeconds">While queued or running: the server's estimate of the seconds until this job is done.</param>
 public sealed record ApiJobStatus(ApiJobState Status, string? Msg = null, int? QueuePosition = null, int? EtaSeconds = null);
 
-/// <summary>A file in a record. <see cref="MeshStyle"/> is set for mz3 files only.</summary>
-public sealed record ApiFileRecord(string Id, ApiFileType FileType, ApiMeshStyle? MeshStyle = null);
+/// <summary>A file in a record. <see cref="MeshStyle"/> is set for mz3 files only: <see cref="TexturedMesh"/>, or another in older records.</summary>
+public sealed record ApiFileRecord(string Id, ApiFileType FileType, string? MeshStyle = null)
+{
+    /// <summary>The style that carries each vertex's light and tissue; every new result has it.</summary>
+    public const string TexturedMesh = "textured";
+}
 
 /// <summary>A record on the server: one upload's files. <see cref="Name"/> is set once someone renames it, else null.</summary>
 public sealed record ApiRecord(string Id, IReadOnlyList<ApiFileRecord> Files, string? Name = null);
 
 /// <summary>
 /// One structure in a job's label table (file type <c>label_table</c>): its name, the label id of the organ it is
-/// part of (a kidney cyst's kidney) or null, and its volume in mL as the server measured it on the scan.
+/// part of (a kidney cyst's kidney) or null, its volume in mL as the server measured it on the scan, and what it is made of
+/// (a <see cref="ServerTissues"/> name; null in records from before the server wrote it).
 /// </summary>
-public sealed record ApiLabel(string Name, int? Parent = null, double? Ml = null);
+public sealed record ApiLabel(string Name, int? Parent = null, double? Ml = null, string? Tissue = null)
+{
+    /// <summary>The name as shown to clinicians: "right kidney" to "Right kidney".</summary>
+    public string DisplayName => Name.Length == 0 ? Name : char.ToUpperInvariant(Name[0]) + Name[1..];
+}
 
 /// <summary>
-/// Where one label's surface sits in a job's combined meshes (both styles share the geometry): its vertices and its
-/// faces, as runs in mesh order. From the server's mesh-parts.json (GET /viewer/mesh-parts/{job_id}).
+/// Where one label's surface sits in a record's combined mesh: its vertices and its faces, as runs in mesh order. From
+/// the record's <c>mesh_parts</c> file.
 /// </summary>
 public sealed record ApiMeshPart(int Label, int FirstVertex, int VertexCount, int FirstFace, int FaceCount);
+
+/// <summary>The server's error codes (`ErrorCode` in the API contract) that the app acts on.</summary>
+public static class ApiErrorCode
+{
+    public const string UploadTooLarge = "upload_too_large";
+    public const string JobNotFound = "job_not_found";
+    public const string RecordNotFound = "record_not_found";
+    public const string FileNotFound = "file_not_found";
+    public const string JobNotFinished = "job_not_finished";
+}
 
 public sealed class HoloRepositoryApiException(HttpStatusCode status, string message) : Exception(message)
 {
     public HttpStatusCode Status { get; } = status;
+
+    /// <summary>What went wrong (an <see cref="ApiErrorCode"/>, or one this app doesn't know); null from servers that send no code.</summary>
+    public string? Code { get; init; }
 
     /// <summary>The server has no such route: it is from before the feature was added and needs updating.</summary>
     public bool Unsupported { get; init; }
@@ -83,7 +100,8 @@ public sealed class HoloRepositoryApiClient : IDisposable
 
     public HoloRepositoryApiClient(Uri baseAddress, HttpMessageHandler? handler = null)
     {
-        _http = handler is null ? new HttpClient() : new HttpClient(handler);
+        // The label map is sent gzipped, about 50 times smaller, to clients that ask for it.
+        _http = new HttpClient(handler ?? new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.GZip });
         _http.BaseAddress = baseAddress;
         _http.Timeout = TimeSpan.FromMinutes(10);
         _ownsClient = true;
@@ -177,7 +195,7 @@ public sealed class HoloRepositoryApiClient : IDisposable
     /// <summary>
     /// Uploads a scan and starts a job. <paramref name="addons"/> are `SegmentationAddon` values ("kidney", "liver"),
     /// sent as one `addons` field each. A file the server cannot read as a CT fails with 400, a scan with more
-    /// voxels than the server takes with 413; both carry the server's reason as the message.
+    /// voxels than the server takes or an upload over its limits with 413; all carry the server's reason as the message.
     /// </summary>
     public async Task<ApiJob> CreateJobAsync(Stream file, string fileName, ApiFileType fileType, string model,
         IEnumerable<string>? addons = null, CancellationToken cancellationToken = default)
@@ -203,7 +221,7 @@ public sealed class HoloRepositoryApiClient : IDisposable
     }
 
     /// <summary>
-    /// The server's records. Files of a type (or mesh style) this app does not know are left out, as the contract asks,
+    /// The server's records. Files of a type this app does not know are left out, as the contract asks,
     /// so a server that adds one does not break the list.
     /// </summary>
     public async Task<IReadOnlyList<ApiRecord>> GetRecordsAsync(CancellationToken cancellationToken = default)
@@ -248,22 +266,20 @@ public sealed class HoloRepositoryApiClient : IDisposable
     }
 
     /// <summary>
-    /// As <see cref="EnsureSuccessAsync"/>, telling a missing record from a missing route. Both are 404: the server says
-    /// "No record {id}." for a record that is gone, and FastAPI says "Not Found" when the server has no PATCH or DELETE
-    /// on /records/{id} at all (before they were added, the path had no methods, so it answers 404, not 405).
+    /// As <see cref="EnsureSuccessAsync"/>, telling a missing record from a missing route. Both are 404, but only the
+    /// server's own errors carry a code: a server with no PATCH or DELETE on /records/{id} answers without one.
     /// </summary>
     private static async Task EnsureRecordChangedAsync(HttpResponseMessage response, string action, CancellationToken cancellationToken)
     {
-        if (response.StatusCode == HttpStatusCode.NotFound)
+        try
         {
-            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            string detail = DescribeError(response.StatusCode, body);
-            if (detail == "Not Found")
-                throw new HoloRepositoryApiException(response.StatusCode,
-                    $"This HoloRepository server can't {action} scans. It needs updating to a newer version.") { Unsupported = true };
-            throw new HoloRepositoryApiException(response.StatusCode, detail);
+            await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
         }
-        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        catch (HoloRepositoryApiException ex) when (ex is { Status: HttpStatusCode.NotFound, Code: null })
+        {
+            throw new HoloRepositoryApiException(ex.Status,
+                $"This HoloRepository server can't {action} scans. It needs updating to a newer version.") { Unsupported = true };
+        }
     }
 
     private static ApiFileRecord? ReadFile(JsonElement file)
@@ -284,17 +300,9 @@ public sealed class HoloRepositoryApiClient : IDisposable
         return byId;
     }
 
-    /// <summary>
-    /// Which part of the job's meshes is which label, or null when the server has no table for the job (older
-    /// servers and older jobs). This is the route the server's own viewer reads; it is not in the API contract.
-    /// </summary>
-    public async Task<IReadOnlyList<ApiMeshPart>?> GetMeshPartsAsync(string jobId, CancellationToken cancellationToken = default)
-    {
-        using var response = await SendAsync(HttpMethod.Get, $"viewer/mesh-parts/{Uri.EscapeDataString(jobId)}", null, cancellationToken)
-            .ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        return await ReadAsync<List<ApiMeshPart>>(response, cancellationToken).ConfigureAwait(false);
-    }
+    /// <summary>Which part of the record's mesh is which label (<see cref="ApiFileType.MeshParts"/>).</summary>
+    public async Task<IReadOnlyList<ApiMeshPart>> GetMeshPartsAsync(string fileId, CancellationToken cancellationToken = default) =>
+        JsonSerializer.Deserialize<List<ApiMeshPart>>(await DownloadFileAsync(fileId, cancellationToken).ConfigureAwait(false), Json) ?? [];
 
     public async Task<byte[]> DownloadFileAsync(string fileId, CancellationToken cancellationToken = default)
     {
@@ -328,7 +336,22 @@ public sealed class HoloRepositoryApiClient : IDisposable
     {
         if (response.IsSuccessStatusCode) return;
         string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-        throw new HoloRepositoryApiException(response.StatusCode, DescribeError(response.StatusCode, body));
+        throw new HoloRepositoryApiException(response.StatusCode, DescribeError(response.StatusCode, body)) { Code = ReadCode(body) };
+    }
+
+    /// <summary>The `code` of an error reply, or null when it has none (older servers, FastAPI's own errors, a proxy's).</summary>
+    private static string? ReadCode(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("code", out var code)
+                && code.ValueKind == JsonValueKind.String ? code.GetString() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Turns FastAPI error bodies ({"detail": "..."} or validation lists) into a readable sentence.</summary>

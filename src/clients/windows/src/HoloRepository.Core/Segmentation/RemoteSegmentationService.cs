@@ -130,48 +130,38 @@ public sealed class RemoteSegmentationService : ISegmentationService
         IReadOnlyList<SegmentationAddonInfo> addons, IProgress<SegmentationProgress>? progress, CancellationToken cancellationToken)
     {
         byte[]? labels = null;
-        SurfaceMesh? serverMesh = null, texturedMesh = null;
+        SurfaceMesh? mesh = null;
+        IReadOnlyList<ApiMeshPart>? parts = null;
         IReadOnlyDictionary<int, ApiLabel>? labelTable = null;
         foreach (var f in record.Files)
         {
-            if (f.FileType == ApiFileType.LabelTable && labelTable is null)
+            switch (f.FileType)
             {
-                // The server's names and volumes (mL) for this scan. Optional: without it (older servers, or a table
-                // that cannot be read) names come from the bundled table and volumes are counted here.
-                try { labelTable = await _api.GetLabelTableAsync(f.Id, cancellationToken).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is HoloRepositoryApiException or HttpRequestException or JsonException) { }
-                continue;
+                case ApiFileType.NiftiSegmented:
+                    var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
+                    var nifti = NiftiImage.Read(new MemoryStream(bytes));
+                    labels = await Task.Run(() => nifti.ResampleLabelsTo(volume), cancellationToken).ConfigureAwait(false);
+                    break;
+                case ApiFileType.LabelTable:
+                    // The names, volumes (mL) and tissues for this scan. A table that can't be read leaves the structures
+                    // numbered and their volumes counted here.
+                    try { labelTable = await _api.GetLabelTableAsync(f.Id, cancellationToken).ConfigureAwait(false); }
+                    catch (JsonException) { }
+                    break;
+                // Optional, both: without them each organ's surface is built here, in its plain colour.
+                case ApiFileType.Mz3 when f.MeshStyle == ApiFileRecord.TexturedMesh:
+                    try { mesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is HoloRepositoryApiException or InvalidDataException or HttpRequestException) { }
+                    break;
+                case ApiFileType.MeshParts:
+                    try { parts = await _api.GetMeshPartsAsync(f.Id, cancellationToken).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is HoloRepositoryApiException or HttpRequestException or JsonException) { }
+                    break;
             }
-            if (f.FileType == ApiFileType.NiftiSegmented)
-            {
-                var bytes = await _api.DownloadFileAsync(f.Id, cancellationToken).ConfigureAwait(false);
-                var nifti = NiftiImage.Read(new MemoryStream(bytes));
-                labels = await Task.Run(() => nifti.ResampleLabelsTo(volume), cancellationToken).ConfigureAwait(false);
-            }
-            else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle == ApiMeshStyle.Textured && texturedMesh is null)
-            {
-                // Same geometry as the coloured style; per vertex it carries light (R) and tissue (G) for the
-                // textured shading in the 3D view.
-                // Optional: without it the organs are shown in their plain colours.
-                try { texturedMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is HoloRepositoryApiException or InvalidDataException or HttpRequestException) { }
-            }
-            else if (f.FileType == ApiFileType.Mz3 && f.MeshStyle != ApiMeshStyle.Textured && serverMesh is null)
-            {
-                serverMesh = await DownloadMeshAsync(f.Id, volume, cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        // The server's table of which part of the meshes is which organ, when it has one (newer servers).
-        IReadOnlyList<ApiMeshPart>? parts = null;
-        if (serverMesh is not null || texturedMesh is not null)
-        {
-            try { parts = await _api.GetMeshPartsAsync(record.Id, cancellationToken).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is HoloRepositoryApiException or HttpRequestException or JsonException) { }
         }
 
         progress?.Report(new SegmentationProgress(SegmentationStage.Building, "Building 3D surfaces…"));
-        var structures = await Task.Run(() => BuildStructures(volume, labels, serverMesh, texturedMesh, parts, labelTable), cancellationToken)
+        var structures = await Task.Run(() => BuildStructures(volume, labels, mesh, parts, labelTable), cancellationToken)
             .ConfigureAwait(false);
         progress?.Report(new SegmentationProgress(SegmentationStage.Done, "Done"));
 
@@ -182,7 +172,7 @@ public sealed class RemoteSegmentationService : ISegmentationService
             Addons = addons,
             Labels = labels,
             Structures = structures,
-            TexturedSurfaces = texturedMesh is not null && structures.Any(s => s.Mesh?.Colours is not null),
+            TexturedSurfaces = structures.Any(s => s.Mesh?.Colours is not null),
             Source = Name,
             Note = structures.Count == 0 ? "The model did not find any structures in this scan." : null,
         };
@@ -206,6 +196,10 @@ public sealed class RemoteSegmentationService : ISegmentationService
     public static string DescribeFailure(Exception error) => error switch
     {
         HoloRepositoryApiException { Status: HttpStatusCode.BadRequest } e => $"The server could not read this scan. {e.Message}",
+        HoloRepositoryApiException { Code: ApiErrorCode.UploadTooLarge } e => $"This scan is over the server's upload limit. {e.Message}",
+        HoloRepositoryApiException { Code: ApiErrorCode.JobNotFound } =>
+            "The server no longer has this scan's results. Press Find organs to send the scan again.",
+        HoloRepositoryApiException { Code: ApiErrorCode.FileNotFound } => "This scan is no longer on the server. Someone may have deleted it.",
         HoloRepositoryApiException { Status: HttpStatusCode.RequestEntityTooLarge } e => $"This scan is too large for the server. {e.Message}",
         HoloRepositoryApiException { Status: HttpStatusCode.UnprocessableEntity } e =>
             $"The server did not accept the request. The app and the server may be different versions, so check that both are up to date. {e.Message}",
@@ -288,9 +282,40 @@ public sealed class RemoteSegmentationService : ISegmentationService
         CancellationToken cancellationToken)
     {
         if (series.Metadata is { SourceFormat: SeriesFormat.Nifti, SourceFiles: [var nifti] } && File.Exists(nifti))
+        {
+            CheckUploadSize(new FileInfo(nifti).Length);
             return (nifti, Path.GetFileName(nifti), ApiFileType.Nifti);
+        }
         return (PrepareZip(series, work, cancellationToken), "series.zip", ApiFileType.Dicom);
     }
+
+    // The server's usual upload limits (src/server/src/holo/settings.py), checked here so that a scan over one isn't zipped
+    // and sent in full only to be refused. The API doesn't say what a server's limits are: one set lower still refuses the
+    // upload itself, with its own reason.
+    internal const int MaxUploadFiles = 50_000;
+    internal const long MaxUploadBytes = 8L << 30, MaxUnpackedBytes = 16L << 30;
+
+    /// <summary>Refuses a series with more files, or more in them, than the server takes.</summary>
+    private static void CheckSeriesSize(IReadOnlyList<string> files)
+    {
+        if (files.Count > MaxUploadFiles)
+            throw new InvalidOperationException($"This scan has {files.Count:N0} files, and the server takes up to {MaxUploadFiles:N0}. Try a series with fewer images.");
+        long bytes = files.Sum(f => new FileInfo(f).Length);
+        if (bytes > MaxUnpackedBytes)
+            throw new InvalidOperationException(
+                $"This scan's files come to {Gigabytes(bytes)}, and the server takes up to {Gigabytes(MaxUnpackedBytes)}. Try a series with fewer images.");
+    }
+
+    /// <summary>Refuses a file larger than the server takes in one upload.</summary>
+    internal static void CheckUploadSize(long bytes)
+    {
+        if (bytes > MaxUploadBytes)
+            throw new InvalidOperationException(
+                $"This scan is {Gigabytes(bytes)} to send, and the server takes up to {Gigabytes(MaxUploadBytes)}. Try a series with fewer images.");
+    }
+
+    /// <summary>Rounded up to a tenth, so a size just over a limit doesn't read as the limit.</summary>
+    private static string Gigabytes(long bytes) => $"{Math.Ceiling(bytes / (double)(1L << 30) * 10) / 10:0.#} GB";
 
     /// <summary>
     /// Zips exactly the series on screen: its original files when it can be sent unchanged, otherwise the loaded volume
@@ -302,12 +327,14 @@ public sealed class RemoteSegmentationService : ISegmentationService
         string zip = Path.Combine(work, "series.zip");
         if (series.Metadata is { SourceFormat: SeriesFormat.Dicom, SourceFiles: { Count: > 0 } files } && files.All(File.Exists))
         {
-            using var archive = ZipFile.Open(zip, ZipArchiveMode.Create);
-            for (int i = 0; i < files.Count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                archive.CreateEntryFromFile(files[i], $"{i + 1:00000}-{Path.GetFileName(files[i])}", CompressionLevel.Fastest);
-            }
+            CheckSeriesSize(files);
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+                for (int i = 0; i < files.Count; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    archive.CreateEntryFromFile(files[i], $"{i + 1:00000}-{Path.GetFileName(files[i])}", CompressionLevel.Fastest);
+                }
+            CheckUploadSize(new FileInfo(zip).Length);
             return zip;
         }
 
@@ -318,56 +345,31 @@ public sealed class RemoteSegmentationService : ISegmentationService
     }
 
     /// <summary>
-    /// Uses the label map for per-structure colours and volumes. The server's mesh merges every label, so it is
-    /// used directly only when there is a single structure or no label map. With the record's label table
-    /// (<paramref name="labelTable"/>), names and volumes are the server's: its volumes are measured on the scan as
-    /// the server holds it, not on the label map resampled onto this series.
+    /// The structures in the label map, with the server's names, volumes and tissues from the record's label table
+    /// (<paramref name="labelTable"/>): its volumes are measured on the scan as the server holds it, not on the label map
+    /// resampled onto this series. Surfaces are the server's, split per label by its table of parts; a label it sent none
+    /// for is meshed here.
     /// </summary>
-    internal static IReadOnlyList<SegmentedStructure> BuildStructures(Volume volume, byte[]? labels, SurfaceMesh? serverMesh,
-        SurfaceMesh? texturedMesh = null, IReadOnlyList<ApiMeshPart>? parts = null, IReadOnlyDictionary<int, ApiLabel>? labelTable = null)
+    internal static IReadOnlyList<SegmentedStructure> BuildStructures(Volume volume, byte[]? labels, SurfaceMesh? mesh = null,
+        IReadOnlyList<ApiMeshPart>? parts = null, IReadOnlyDictionary<int, ApiLabel>? labelTable = null)
     {
-        // Names from the record's own table when it has one, so they always match the scan; the bundled copy otherwise.
-        string NameOf(byte label) => labelTable?.GetValueOrDefault(label) is { Name.Length: > 0 } entry
-            ? ServerLabels.Display(entry.Name)
-            : ServerLabels.DisplayName(label);
+        if (labels is null) return [];
+        var meshes = mesh is null || parts is null ? null : ServerMeshSplitter.SplitByParts(mesh, parts);
+        string? TissueOf(byte label) => labelTable?.GetValueOrDefault(label)?.Tissue ?? ServerTissues.Of(meshes?.GetValueOrDefault(label));
 
-        if (labels is not null)
+        var structures = SegmentationResult.DescribeLabels(volume, labels,
+            nameOf: label => labelTable?.GetValueOrDefault(label) is { Name.Length: > 0 } entry ? entry.DisplayName : $"Structure {label}",
+            // The tissue's colour, as the server's viewer shows it, so the list, the slices and 3D match. Old records may not
+            // say the tissue: then the app's own colours, which at least tell the organs apart.
+            colourOf: (label, name) => TissueOf(label) is { } tissue ? ServerTissues.ColourOf(tissue) : LabelPalette.ColourFor(label, name),
+            meshOf: label => meshes?.GetValueOrDefault(label),
+            tissueOf: TissueOf);
+        return structures.Select(s =>
         {
-            // Use the server's surfaces, split per label, instead of meshing every label again here (slow on a
-            // full-size scan): by the server's own table of parts when it sent one that fits, otherwise by matching
-            // the pieces to the label map. Labels the server mesh has no surface for are meshed locally.
-            Dictionary<byte, SurfaceMesh>? Split(SurfaceMesh mesh) =>
-                (parts is null ? null : ServerMeshSplitter.SplitByParts(mesh, parts)) ?? ServerMeshSplitter.SplitByLabel(mesh, volume, labels);
-            var serverMeshes = serverMesh is null ? null : Split(serverMesh);
-            // The textured style's surfaces (same geometry, per-vertex light and tissue) are what 3D shows when the
-            // server sent them; the coloured style gives each organ its colour.
-            var texturedMeshes = texturedMesh is null ? null : Split(texturedMesh);
-            // Each organ takes the server's tissue colour from its surface, as the server's own viewer shows it,
-            // so the list, the slices and 3D all match. An organ whose surface is built here takes its tissue's colour
-            // by name when the server sent surfaces (the app's palette otherwise).
-            bool fromServer = serverMeshes is not null || texturedMeshes is not null;
-            var structures = SegmentationResult.DescribeLabels(volume, labels, NameOf,
-                colourOf: (label, name) => ServerColour(serverMeshes?.GetValueOrDefault(label))
-                    ?? (fromServer ? ServerTissues.ColourOf(name) : LabelPalette.ColourFor(label, name)),
-                meshOf: fromServer
-                    ? label => texturedMeshes?.GetValueOrDefault(label) ?? serverMeshes?.GetValueOrDefault(label)
-                    : null);
-            // The server's volume for each structure when its table has one (measured on the scan the server holds).
-            structures = structures.Select(s => labelTable?.GetValueOrDefault(s.Label) is { Ml: { } ml }
-                ? s with { VolumeMl = ml, VolumeFromServer = true }
-                : s).ToList();
-            if (texturedMeshes is null) return structures;
-            // The textured 3D view reads every surface's vertex colours as light and tissue: a surface built here gets
-            // its tissue's, or its list colour would be read as another tissue (a lobe drawn as "other").
-            return structures.Select(s => s.Mesh is { Colours: null } mesh && !texturedMeshes.ContainsKey(s.Label)
-                ? s with { Mesh = ServerTissues.WithTissue(mesh, s.Name) }
-                : s).ToList();
-        }
-
-        if (serverMesh is not null)
-            return [new SegmentedStructure(1, "Segmented structures", LabelPalette.ColourFor(1, "structures"), 0, 0, serverMesh)];
-
-        return Array.Empty<SegmentedStructure>();
+            if (labelTable?.GetValueOrDefault(s.Label) is { Ml: { } ml }) s = s with { VolumeMl = ml, VolumeFromServer = true };
+            // The textured 3D view reads every surface's vertex colours as light and tissue, so one built here gets its own.
+            return meshes is not null && s.Mesh is { Colours: null } built ? s with { Mesh = ServerTissues.WithTissue(built, s.Tissue) } : s;
+        }).ToList();
     }
 
     /// <summary>A server mesh, converted from RAS millimetres (NiiVue's convention) into this volume's space.</summary>
@@ -376,8 +378,4 @@ public sealed class RemoteSegmentationService : ISegmentationService
         var bytes = await _api.DownloadFileAsync(fileId, cancellationToken).ConfigureAwait(false);
         return Mz3.Read(new MemoryStream(bytes)).Transform(ras => volume.FromPatient(PatientFrame.RasToLps(ras)));
     }
-
-    /// <summary>The server's colour for a surface (its first vertex, opaque), or null when it has none.</summary>
-    internal static Rgba? ServerColour(SurfaceMesh? mesh) =>
-        mesh is { VertexCount: > 0 } && mesh.VertexColour(0) is Rgba c ? c with { Opacity = 1 } : null;
 }

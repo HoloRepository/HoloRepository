@@ -233,14 +233,17 @@ public sealed partial class ServerPage : Page
                 await change(server);
                 ShowStatus(InfoBarSeverity.Success, "Done", done);
             }
-            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.NotFound && !ex.Unsupported)
+            catch (HoloRepositoryApiException ex) when (ex.Code == ApiErrorCode.RecordNotFound)
             {
                 ShowStatus(InfoBarSeverity.Warning, failedTitle, $"{row.Title} is no longer on the server. Someone may have deleted it.");
             }
-            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.Conflict)
+            catch (HoloRepositoryApiException ex) when (ex.Code == ApiErrorCode.JobNotFinished)
             {
-                ShowStatus(InfoBarSeverity.Warning, failedTitle,
-                    "The server is still working on this scan, or one of its files is in use. Try again in a moment.");
+                ShowStatus(InfoBarSeverity.Warning, failedTitle, "The server is still working on this scan. Try again once it has finished.");
+            }
+            catch (HoloRepositoryApiException ex) when (ex.Status == HttpStatusCode.Conflict) // file_in_use, or a server that sends no code
+            {
+                ShowStatus(InfoBarSeverity.Warning, failedTitle, "This scan is being used on the server. Try again in a moment.");
             }
             catch (Exception ex) when (ex is HttpRequestException or HoloRepositoryApiException or TaskCanceledException or ArgumentException)
             {
