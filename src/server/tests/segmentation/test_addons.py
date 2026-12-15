@@ -736,6 +736,20 @@ def test_the_brain_beyond_its_parts_goes_to_the_nearest_one(predict):
     assert not (second == brain).any()  # a dropped piece is never given the brain back
 
 
+def test_the_brain_stays_when_its_parts_cover_little_of_it(predict, caplog):
+    """A speck of brainstem found: the brain stays beside it, not turned into brainstem near it and dropped elsewhere."""
+    brain, brainstem = labels.id_of("brain"), labels.id_of("brainstem")
+    value = {shared: value for value, shared in BrainRegionsAddOn.outputs.items()}
+    m = base_map()
+    m[0:10, 0:20, :] = brain  # 8000 voxels
+    predict.output[4:6, 8:10, 18:20] = value[brainstem]  # 8 of them
+    regions = ready(BrainRegionsAddOn)
+    merged = sitk.GetArrayFromImage(regions.run(image(m), image(m)))
+    assert (merged[4:6, 8:10, 18:20] == brainstem).all() and (merged == brain).sum() == 8000 - 8
+    assert not regions.filled and "cover 0% of the brain" in caplog.text
+    assert (sitk.GetArrayFromImage(regions.second_labels(image(m))) == brain).any()  # the brain is still the brain
+
+
 def test_structure_add_ons_share_their_model_with_the_vessel_add_on(fake_nnunet):
     """One model in memory per task, whichever add-on loads it."""
     assert ready(BrainRegionsAddOn).predictor(torch.device("cpu")) is ready(VenousSinusesAddOn).predictor(

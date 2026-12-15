@@ -168,6 +168,9 @@ class TotalSegmentatorAddOn(AddOn):
     # FILL_MM, so no loose shell of the organ is left where the two models' outlines differ; further away, it's a
     # stray scrap of the base model's and goes. The organ itself is then left out of the map.
     fills: ClassVar[str | None] = None
+    # ...and only when its structures cover at least this share of that organ (else the organ is kept beside them, and
+    # that is logged): with a few found, the organ near them would become them and the rest would go without a trace.
+    fill_share: ClassVar[float] = 0.0
     # Base structures it supersedes (shared name → one of its own shared names): their voxels become that structure.
     absorbs: ClassVar[dict[str, str]] = {}
     # Its structures' pieces (its own and absorbed) are kept only if they come this close (mm) to its main organs' main
@@ -420,7 +423,7 @@ class TotalSegmentatorAddOn(AddOn):
                 region = merged[box]  # a view: written through
                 absorbed = region == own_id
                 region[absorbed & ~touching(absorbed, near[box])] = 0
-        written = False  # any of its own structures, past the filters
+        written = 0  # voxels of its own structures, past the filters
         for value, shared_id in self.outputs.items():  # dropped labels (liver tumour) leave the base as it is
             if value > len(boxes) or (box := boxes[value - 1]) is None:
                 continue
@@ -432,15 +435,29 @@ class TotalSegmentatorAddOn(AddOn):
                 mask &= ~np.isin(region, list(self.protected_ids))
             kept = kept_pieces(mask, min_voxels if self.drops_specks else 0, None if near is None else near[box])
             region[kept] = shared_id
-            written = written or bool(kept.any())
+            written += int(np.count_nonzero(kept))
         # Only around structures it found: with none, what it absorbed (the appendage, as left atrium) would be the
-        # nearest structure everywhere and take the whole heart; the base heart stays instead
-        self.filled = self.fills is not None and written
+        # nearest structure everywhere and take the whole heart; the base heart stays instead. Also not when they cover
+        # under `fill_share` of the organ.
+        self.filled = self.fills is not None and written > 0 and self.covers(merged, label_map, written)
         if self.filled:
             fill_nearest(merged, labels.id_of(self.fills), self.outputs.values(), label_map.GetSpacing()[::-1])
         image = sitk.GetImageFromArray(merged)
         image.CopyInformation(label_map)
         return image
+
+    def covers(self, merged: np.ndarray, label_map: sitk.Image, written: int) -> bool:
+        """Whether its `written` voxels are at least `fill_share` of them and the organ it `fills` left in `merged`;
+        if not, the organ is kept as it is, beside them, and that is logged."""
+        assert self.fills is not None
+        organ_id, boxes = labels.id_of(self.fills), boxes_of(label_map)
+        box = _union([boxes[i - 1] for i in labels.family(organ_id) if i <= len(boxes)])
+        left = 0 if box is None else int(np.count_nonzero(merged[box] == organ_id))
+        if written >= self.fill_share * (written + left):
+            return True
+        log.warning("%s add-on: its structures cover %.0f%% of the %s, under %.0f%%: the rest is kept as %s",
+                    self.name, 100 * written / (written + left), self.fills, 100 * self.fill_share, self.fills)  # fmt: skip
+        return False
 
     def within_reach(self, image: sitk.Image) -> sitk.Image:
         """Second labels already handed back (`image`, on any grid) without the structures it took over where its last
@@ -856,6 +873,10 @@ class BrainRegionsAddOn(TotalSegmentatorAddOn):
     # of scattered pieces between them on head scans (cream, 2026-12-15: 4.9 pieces >= 0.1 mL over 20 mm away per head
     # scan, none after; 0.07 mL per scan lies over FILL_MM from every part and goes; whole-brain Dice unchanged)
     fills = "brain"
+    # With only a speck of brainstem found, the brain within 10 mm became brainstem and the rest went. On 78 scans with
+    # brain regions (cream, 2026-12-15) the regions covered 67% of the brain at the least, and filling dropped 3.0 mL at
+    # the most (1.1% of that brain)
+    fill_share = 0.5
     reach_mm = 10.0
 
 
