@@ -717,6 +717,25 @@ def test_add_ons_of_one_model_share_its_run_in_a_job(predict):
     assert len(predict.calls) == 2  # outside a job: run again
 
 
+def test_the_brain_beyond_its_parts_goes_to_the_nearest_one(predict):
+    """As the heart to its chambers: no plain "brain" is left between the parts to float in 3D; brain over 10 mm from
+    every part goes."""
+    brain, frontal, temporal = (labels.id_of(n) for n in ("brain", "frontal lobe", "temporal lobe"))
+    value = {shared: value for value, shared in BrainRegionsAddOn.outputs.items()}
+    m = base_map()
+    m[0:10, 0:20, :] = brain  # in the liver's place: 16 mL
+    predict.output[0:10, 0:20, 0:10] = value[frontal]
+    predict.output[0:10, 0:20, 14:24] = value[temporal]
+    regions = ready(BrainRegionsAddOn)
+    merged = sitk.GetArrayFromImage(regions.run(image(m), image(m)))
+    assert (merged[0:10, 0:20, 10:12] == frontal).all() and (merged[0:10, 0:20, 12:14] == temporal).all()
+    assert (merged[0:10, 0:20, 24:34] == temporal).all()  # within 10 mm of it
+    assert (merged[0:10, 0:20, 36:40] == 0).all()  # further: a stray scrap
+    assert regions.filled and not (merged == brain).any()
+    second = sitk.GetArrayFromImage(regions.second_labels(image(m)))
+    assert not (second == brain).any()  # a dropped piece is never given the brain back
+
+
 def test_structure_add_ons_share_their_model_with_the_vessel_add_on(fake_nnunet):
     """One model in memory per task, whichever add-on loads it."""
     assert ready(BrainRegionsAddOn).predictor(torch.device("cpu")) is ready(VenousSinusesAddOn).predictor(

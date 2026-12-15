@@ -852,6 +852,10 @@ class BrainRegionsAddOn(TotalSegmentatorAddOn):
         "thalamus": "thalamus",
     }
     writes_over = ()
+    # The brain beyond the parts goes to the nearest one, as the heart to its chambers: left as "brain", it was 15-25 mL
+    # of scattered pieces between them on head scans (cream, 2026-12-15: 4.9 pieces >= 0.1 mL over 20 mm away per head
+    # scan, none after; 0.07 mL per scan lies over FILL_MM from every part and goes; whole-brain Dice unchanged)
+    fills = "brain"
     reach_mm = 10.0
 
 
