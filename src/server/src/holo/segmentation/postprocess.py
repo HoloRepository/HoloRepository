@@ -5,8 +5,9 @@
    second label, or background;
 2. stray pieces of organs that should be one piece (the prototype's rule);
 3. limb-girdle pieces on the wrong side of the spine take the other side's label;
-4. pieces far from the rest of their structure are dropped (after 3, so a swapped piece is relabelled, not dropped);
-5. a stretch of rib carrying a neighbouring rib's number joins the rib it lies along.
+4. a lung lobe's pieces lying in another lobe take that lobe's label;
+5. pieces far from the rest of their structure are dropped (after 3 and 4, so a moved piece is relabelled, not dropped);
+6. a stretch of rib carrying a neighbouring rib's number joins the rib it lies along.
 
 `missing_organs` then says which major organs are missing though the scan covers them.
 
@@ -126,18 +127,22 @@ class Pieces:
 
     def relabel(self, moves: list[tuple[int, np.ndarray, int]]) -> None:
         """(structure, its pieces `which`, new label) moves, all made on the pieces as they were (a left/right swap both
-        ways); the structures involved are found again when next asked for."""
+        ways, a lobe's pieces to two lobes); the structures involved are found again when next asked for."""
         taken = [(label_id, *self(label_id)[:2], which, to) for label_id, which, to in moves]
-        given = []
+        given, gone = [], {}  # gone: structure → (its box, pieces, every piece it gave)
         for label_id, box, pieces, which, to in taken:
             self.array[box][which[pieces]] = to
             parts = ndimage.find_objects(pieces)
+            given.append((to, _within(box, _union([p for p, w in zip(parts, which[1:], strict=True) if w]))))
+            _, _, all_gone = gone.get(label_id, (box, pieces, np.zeros_like(which)))
+            gone[label_id] = (box, pieces, all_gone | which)
+        for label_id, (box, pieces, which) in gone.items():
             self._found.pop(label_id)
             if which[1:].all():
                 del self.boxes[label_id]
             else:
+                parts = ndimage.find_objects(pieces)
                 self.boxes[label_id] = _within(box, _union([p for p, w in zip(parts, which[1:], strict=True) if not w]))
-            given.append((to, _within(box, _union([p for p, w in zip(parts, which[1:], strict=True) if w]))))
         for to, box in given:
             self.gained(to, box)
 
@@ -542,6 +547,63 @@ def swap_sides(array: np.ndarray, grid: sitk.Image, midline: float, found: Piece
     return _ml(grid, swapped)
 
 
+# ---------------------------------------------------------------- lobe pieces
+
+LUNG_LOBES = tuple(
+    labels.id_of(name)
+    for name in ("left lung upper lobe", "left lung lower lobe", "right lung upper lobe", "right lung middle lobe",
+                 "right lung lower lobe")
+)  # fmt: skip
+LOBE_SHARE = 0.5  # a lobe's piece takes another lobe's label when that lobe is at least this share of what's around it
+
+
+def relabel_lobe_pieces(array: np.ndarray, grid: sitk.Image, found: Pieces | None = None) -> dict[str, float]:
+    """Pieces of a lung lobe other than its largest that lie in another lobe (that lobe is at least LOBE_SHARE of the
+    labelled voxels touching the piece) take that lobe's label, in place; returns the mL relabelled per lobe they came
+    from. The model's fissures are where it is least sure: a stretch of one lobe across the fissure is the neighbour's
+    tissue, and as its own label it floats in 3D. All lobes are judged on the map as it was, then relabelled at once."""
+    found = found or Pieces(array)
+    lobes = [label_id for label_id in LUNG_LOBES if label_id in found.boxes]
+
+    def check(label_id: int) -> list[tuple[int, np.ndarray, int]]:
+        """The lobe's moves: (lobe, its pieces going to that lobe, the lobe they go to)."""
+        box, pieces, count, sizes = found(label_id)
+        if count <= 1:
+            return []
+        main = int(sizes.argmax())
+        moves: dict[int, np.ndarray] = {}
+        for index, part in enumerate(ndimage.find_objects(pieces), start=1):
+            if index == main or part is None:
+                continue
+            # the piece's box in the whole map, one voxel wider (its neighbours can lie outside the lobe's box)
+            around = tuple(
+                slice(max(b.start + p.start - 1, 0), min(b.start + p.stop + 1, n))
+                for b, p, n in zip(box, part, array.shape, strict=True)
+            )
+            piece = np.zeros([s.stop - s.start for s in around], bool)
+            inner = tuple(slice(b.start + p.start - a.start, b.start + p.stop - a.start)
+                          for b, p, a in zip(box, part, around, strict=True))  # fmt: skip
+            piece[inner] = pieces[part] == index
+            touching_it = array[around][ndimage.binary_dilation(piece, structure=CONNECTIVITY) & ~piece]
+            touching_it = touching_it[touching_it != 0]
+            if not touching_it.size:
+                continue
+            ids, counts = np.unique(touching_it, return_counts=True)
+            best = int(ids[counts.argmax()])
+            if best != label_id and best in LUNG_LOBES and counts.max() >= LOBE_SHARE * touching_it.size:
+                moves.setdefault(best, np.zeros(count + 1, bool))[index] = True
+        return [(label_id, which, to) for to, which in moves.items()]
+
+    moves = [move for part in _each(check, lobes, found.size) for move in part]
+    moved = {}
+    for label_id, which, _ in moves:
+        moved[label_id] = moved.get(label_id, 0) + int(found(label_id)[3][which].sum())
+    found.relabel(moves)
+    if moved:
+        log.info("Lobe pieces: mL given the surrounding lobe's label %s", _ml(grid, moved))
+    return _ml(grid, moved)
+
+
 # ---------------------------------------------------------------- distant pieces
 
 DISTANT_MM = 100.0  # a piece whose nearest voxel is further from its structure's largest piece is dropped
@@ -716,6 +778,7 @@ def clean_up(
         midline = spine_midline(array, label_map, found)
     if midline is not None:
         swap_sides(array, label_map, midline, found)
+    relabel_lobe_pieces(array, label_map, found)
     remove_distant_pieces(array, label_map, exempt, found)
     renumber_rib_stretches(array)
     cleaned = sitk.GetImageFromArray(array)

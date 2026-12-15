@@ -14,6 +14,7 @@ from holo.segmentation.postprocess import (
     SpineScale,
     clean_up,
     missing_organs,
+    relabel_lobe_pieces,
     remove_distant_pieces,
     remove_out_of_place_pieces,
     remove_stray_pieces,
@@ -571,6 +572,85 @@ def test_an_organ_under_1_mL_is_missing():
     assert isinstance(scale, SpineScale)
     assert missing_organs(image_of(array), scale) == []
     assert missing_organs(image_of(array, spacing=9.0), scale) == ["liver"]  # 0.73 mL
+
+
+# ---------------------------------------------------------------- lobe pieces
+
+L_UPPER, L_LOWER = labels.id_of("left lung upper lobe"), labels.id_of("left lung lower lobe")
+R_UPPER, R_MIDDLE, R_LOWER = (labels.id_of(f"right lung {n} lobe") for n in ("upper", "middle", "lower"))
+
+
+def lungs() -> np.ndarray:
+    """A left upper lobe over a left lower lobe, 10 × 10 × 10 voxels each."""
+    array = np.zeros((22, 12, 12), np.uint16)
+    array[1:11, 1:11, 1:11] = L_UPPER
+    array[11:21, 1:11, 1:11] = L_LOWER
+    return array
+
+
+def lobes_cleaned(array: np.ndarray) -> tuple[np.ndarray, dict[str, float]]:
+    array = array.copy()
+    return array, relabel_lobe_pieces(array, image_of(array))
+
+
+def test_a_lobes_piece_inside_another_lobe_takes_its_label():
+    array = lungs()
+    array[4:6, 4:6, 4:6] = L_LOWER  # across the fissure, inside the upper lobe
+    expected = lungs()
+    cleaned, moved = lobes_cleaned(array)
+    np.testing.assert_array_equal(cleaned, expected)
+    assert moved == {"left lung lower lobe": 8.0}  # 8 voxels of 1 mL
+
+
+def test_a_lobes_largest_piece_and_pieces_outside_the_lungs_stay():
+    array = np.zeros((22, 12, 22), np.uint16)
+    array[:, :, :12] = lungs()
+    array[1:11, 1:11, 11:20] = AORTA  # beside the upper lobe
+    array[4:6, 4:6, 11:13] = L_LOWER  # in the aorta, against the upper lobe: under half of what's around it is lobe
+    array[16, 4:6, 4:6] = L_UPPER  # a piece of the upper lobe in the lower one: moves
+    cleaned, moved = lobes_cleaned(array)
+    assert (cleaned[11:21, 1:11, 1:11] == L_LOWER).all()  # the lower lobe (its largest piece) whole, the piece taken in
+    assert (cleaned[4:6, 4:6, 11:13] == L_LOWER).all()  # stays
+    assert (cleaned[1:11, 1:11, 1:11] == L_UPPER).all()
+    assert moved == {"left lung upper lobe": 4.0}
+
+
+def test_one_lobes_pieces_can_go_to_two_lobes_and_two_lobes_can_swap():
+    array = np.zeros((32, 12, 12), np.uint16)
+    array[1:11, 1:11, 1:11] = R_UPPER
+    array[11:21, 1:11, 1:11] = R_MIDDLE
+    array[21:31, 1:11, 1:11] = R_LOWER
+    array[4:6, 4:6, 4:6] = R_MIDDLE  # in the upper lobe
+    array[25:27, 4:6, 4:6] = R_MIDDLE  # in the lower lobe
+    array[14:16, 4:6, 4:6] = R_UPPER  # and an upper-lobe piece in the middle lobe
+    cleaned, moved = lobes_cleaned(array)
+    assert (cleaned[1:11, 1:11, 1:11] == R_UPPER).all()
+    assert (cleaned[11:21, 1:11, 1:11] == R_MIDDLE).all()
+    assert (cleaned[21:31, 1:11, 1:11] == R_LOWER).all()
+    assert moved == {"right lung middle lobe": 16.0, "right lung upper lobe": 8.0}
+    found = Pieces(cleaned)  # the pieces after the moves are those of the map as it now is
+    for lobe in (R_UPPER, R_MIDDLE, R_LOWER):
+        assert found(lobe)[2] == 1
+
+
+def test_the_pieces_kept_by_the_clean_up_follow_the_moves():
+    array = lungs()
+    array[4:6, 4:6, 4:6] = L_LOWER
+    found = Pieces(array)
+    found(L_UPPER), found(L_LOWER)  # found before the step, kept up to date by it
+    relabel_lobe_pieces(array, image_of(array), found)
+    for lobe in (L_UPPER, L_LOWER):
+        box, pieces, count, _ = found(lobe)
+        fresh, fresh_count = ndimage.label(array[box] == lobe, structure=postprocess.CONNECTIVITY)
+        assert count == fresh_count == 1
+        np.testing.assert_array_equal(pieces, fresh)
+        assert box == ndimage.find_objects((array == lobe).astype(np.uint8))[0]
+
+
+def test_clean_up_relabels_lobe_pieces():
+    array = lungs()
+    array[4:6, 4:6, 4:6] = L_LOWER
+    np.testing.assert_array_equal(sitk.GetArrayFromImage(clean_up(image_of(array), None).image), lungs())
 
 
 # ---------------------------------------------------------------- the whole clean-up
