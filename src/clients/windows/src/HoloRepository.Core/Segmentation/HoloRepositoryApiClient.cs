@@ -124,6 +124,33 @@ public sealed class HoloRepositoryApiClient : IDisposable
     }
 
     /// <summary>
+    /// The add-on ids this server accepts (`SegmentationAddon` in its API description), so an older server isn't asked for
+    /// one it doesn't know: it would refuse the whole scan. Null when the server doesn't say or doesn't answer in time.
+    /// </summary>
+    public async Task<IReadOnlySet<string>?> GetAddonIdsAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Get, "openapi.json", null, cts.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false));
+            var found = doc.RootElement;
+            foreach (string name in (string[])["components", "schemas", "SegmentationAddon", "enum"])
+                if (found.ValueKind != JsonValueKind.Object || !found.TryGetProperty(name, out found)) return null;
+            return found.ValueKind != JsonValueKind.Array
+                ? null
+                : found.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToHashSet();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or HoloRepositoryApiException or TimeoutException
+                                   || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// One bounded check (a few seconds) that a HoloRepository server answers at <paramref name="address"/>, as
     /// <see cref="CheckConnectionAsync"/> sees it. Never throws for an unreachable or different server.
     /// </summary>
@@ -320,7 +347,7 @@ public sealed class HoloRepositoryApiClient : IDisposable
                     var messages = detail.EnumerateArray()
                         .Select(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty("msg", out var m) &&
                                      m.ValueKind == JsonValueKind.String ? m.GetString() : null)
-                        .Where(m => !string.IsNullOrEmpty(m));
+                        .Where(m => !string.IsNullOrEmpty(m)).Distinct();
                     string joined = string.Join("; ", messages);
                     if (joined.Length > 0) return joined;
                 }

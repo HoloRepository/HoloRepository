@@ -34,30 +34,32 @@ public static class ServerTissues
     ];
 
     private static readonly string[] Bones =
-        ["bone", "vertebrae", "rib", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull", "sternum", "cartilage"];
+        ["bone", "vertebrae", "rib", "humerus", "scapula", "clavicula", "femur", "hip", "sacrum", "skull", "sternum", "cartilage",
+            "hyoid", "zygomatic", "styloid", "hard palate"];
 
     // Name words → tissue, checked in order, as the server's KEYWORDS.
     private static readonly (string[] Words, string Tissue)[] Keywords =
     [
         (["tumor", "cyst", "mass", "lesion", "cancer"], "other"),
-        (["artery", "aorta", "trunk"], "artery"),
-        (["vein", "vena", "vessel"], "vein"),
+        (["artery", "arteries", "aorta", "trunk"], "artery"),
+        (["vein", "vena", "venous", "vessel"], "vein"),
         (["liver", "hepatic"], "liver"),
         (["kidney"], "kidney"),
         (["spleen"], "spleen"),
         (Bones, "bone"),
-        (["heart"], "heart"),
-        (["gluteus", "autochthon", "iliopsoas"], "muscle"),
+        (["heart", "atrium", "left ventricle", "right ventricle", "myocardium"], "heart"),
+        (["gluteus", "autochthon", "iliopsoas", "soft palate"], "muscle"),
         (["lung"], "lung"),
         (["gallbladder"], "gallbladder"),
         (["bladder"], "bladder"),
         (["stomach", "duodenum", "bowel", "colon", "esophagus", "rectum"], "gut"),
         (["pancreas"], "pancreas"),
         (["adrenal"], "adrenal"),
-        (["thyroid"], "thyroid"),
+        (["thyroid", "gland"], "thyroid"),
         (["prostate"], "prostate"),
-        (["brain"], "brain"),
-        (["spinal cord"], "nerve"),
+        (["brain", "cerebellum", "caudate", "lentiform", "insular", "internal capsule", "sulcus", "frontal lobe", "parietal lobe",
+            "occipital lobe", "temporal lobe", "thalamus", "subarachnoid", "septum pellucidum"], "brain"),
+        (["spinal cord", "nerve"], "nerve"),
     ];
 
     /// <summary>The index of a label name's tissue in <see cref="All"/>; "other" when no word matches.</summary>

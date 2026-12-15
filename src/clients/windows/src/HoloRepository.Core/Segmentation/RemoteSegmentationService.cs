@@ -198,13 +198,17 @@ public sealed class RemoteSegmentationService : ISegmentationService
         records.FirstOrDefault(r => r.Id == jobId)
         ?? records.FirstOrDefault(r => r.Files.Count > 0 && r.Files.All(f => f.Id.StartsWith(jobId + "-", StringComparison.Ordinal)));
 
+    /// <summary>The add-on ids the server accepts, or null when it doesn't say (then all may be offered).</summary>
+    public Task<IReadOnlySet<string>?> GetAddonIdsAsync(CancellationToken cancellationToken = default) =>
+        _api.GetAddonIdsAsync(TimeSpan.FromSeconds(3), cancellationToken);
+
     /// <summary>A sentence for clinicians explaining why finding organs on the server failed.</summary>
     public static string DescribeFailure(Exception error) => error switch
     {
         HoloRepositoryApiException { Status: HttpStatusCode.BadRequest } e => $"The server could not read this scan. {e.Message}",
         HoloRepositoryApiException { Status: HttpStatusCode.RequestEntityTooLarge } e => $"This scan is too large for the server. {e.Message}",
         HoloRepositoryApiException { Status: HttpStatusCode.UnprocessableEntity } e =>
-            $"The server did not accept the request, so this app may need updating. {e.Message}",
+            $"The server did not accept the request. The app and the server may be different versions, so check that both are up to date. {e.Message}",
         HoloRepositoryApiException e => e.Message,
         HttpRequestException =>
             "Could not reach the HoloRepository server. Start it on the Server page (Start server), check that it is running, or switch to the offline demo there.",

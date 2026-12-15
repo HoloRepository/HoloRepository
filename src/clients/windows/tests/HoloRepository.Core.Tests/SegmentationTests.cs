@@ -202,7 +202,9 @@ public class SegmentationModelTests
     public void Models_and_addons_match_server_contract_ids()
     {
         Assert.Equal(["nv-segment-ct"], SegmentationModelInfo.All.Select(m => m.Id));
-        Assert.Equal(["kidney", "liver"], SegmentationAddonInfo.All.Select(a => a.Id));
+        Assert.Equal(["kidney", "heart_chambers", "coronary_arteries", "lung_vessels", "neck_vessels", "abdominal_arteries", "liver", "venous_sinuses"],
+            SegmentationAddonInfo.All.Select(a => a.Id));
+        Assert.DoesNotContain(SegmentationAddonInfo.Kidney, SegmentationAddonInfo.HeartAndVessels);
         Assert.Equal("Liver vessels", SegmentationAddonInfo.FromId("liver").DisplayName);
         Assert.Equal("unknown", SegmentationModelInfo.FromId("unknown").DisplayName);
     }
@@ -217,6 +219,16 @@ public class SegmentationModelTests
         };
         Assert.Equal("Organs and structures (CT) + kidney cysts, liver vessels", result.Description);
         Assert.Equal("Organs and structures (CT)", (new SegmentationResult { SeriesId = "s", Model = SegmentationModelInfo.WholeBodyCt, Source = "t" }).Description);
+    }
+
+    [Fact]
+    public void Result_description_names_all_vessel_addons_as_one()
+    {
+        string Describe(params SegmentationAddonInfo[] addons) =>
+            new SegmentationResult { SeriesId = "s", Model = SegmentationModelInfo.WholeBodyCt, Source = "t", Addons = addons }.Description;
+        Assert.Equal("Organs and structures (CT) + heart and blood vessels", Describe([.. SegmentationAddonInfo.HeartAndVessels]));
+        Assert.Equal("Organs and structures (CT) + kidney cysts, heart and blood vessels", Describe([.. SegmentationAddonInfo.All]));
+        Assert.Equal("Organs and structures (CT) + lung vessels, neck vessels", Describe(SegmentationAddonInfo.LungVessels, SegmentationAddonInfo.NeckVessels));
     }
 
     [Fact]
@@ -340,6 +352,8 @@ internal sealed class FakeServer : HttpMessageHandler
     public bool NotHoloRepository;
     /// <summary>Lists the job routes but not the result routes (records, files).</summary>
     public bool NoResultRoutes;
+    /// <summary>The whole openapi.json when set.</summary>
+    public string? OpenApi;
     public byte[] Nifti = [];
     public byte[] Mesh = [];
     /// <summary>The textured-style mesh; null answers 404, as an older server would.</summary>
@@ -378,11 +392,11 @@ internal sealed class FakeServer : HttpMessageHandler
         switch (path)
         {
             case "openapi.json":
-                return Json(HttpStatusCode.OK, NotHoloRepository
+                return Json(HttpStatusCode.OK, OpenApi ?? (NotHoloRepository
                     ? """{"openapi":"3.1.0","paths":{"/items":{}}}"""
                     : NoResultRoutes
                         ? """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{}}}"""
-                        : """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{},"/records":{},"/files/{file_id}":{}}}""");
+                        : """{"openapi":"3.1.0","paths":{"/new-job":{},"/job-status":{},"/records":{},"/files/{file_id}":{}}}"""));
             case "new-job":
             {
                 if (RejectUpload is { } rejected)
@@ -483,6 +497,22 @@ public class ApiClientTests
     }
 
     [Fact]
+    public async Task Asks_the_server_which_addons_it_knows()
+    {
+        var server = new FakeServer { OpenApi = """{"components":{"schemas":{"SegmentationAddon":{"enum":["kidney","liver"]}}}}""" };
+        using var api = Client(server);
+        var service = new RemoteSegmentationService(api);
+        Assert.Equal(["kidney", "liver"], (await service.GetAddonIdsAsync())!.Order());
+
+        // Unknown, not "none": the app then offers them all.
+        foreach (string? unclear in new[] { null, "[]", "oops", """{"components":{"schemas":{"SegmentationAddon":{"enum":"kidney"}}}}""" })
+        {
+            server.OpenApi = unclear;
+            Assert.Null(await service.GetAddonIdsAsync());
+        }
+    }
+
+    [Fact]
     public async Task Running_check_matches_the_connection_check()
     {
         var server = new FakeServer();
@@ -532,6 +562,7 @@ public class ApiClientTests
 
     [Theory]
     [InlineData("""{"detail":[{"msg":"field required"},{"msg":"too short"}]}""", HttpStatusCode.UnprocessableEntity, "field required; too short")]
+    [InlineData("""{"detail":[{"msg":"bad add-on"},{"msg":"bad add-on"}]}""", HttpStatusCode.UnprocessableEntity, "bad add-on")]
     [InlineData("not json", HttpStatusCode.BadRequest, "The server returned an error (400).")]
     [InlineData("", HttpStatusCode.NotFound, "The server could not find that item.")]
     [InlineData("{}", HttpStatusCode.InternalServerError, "The server returned an error (500).")]
@@ -979,7 +1010,8 @@ public class RemoteSegmentationTests
     [Fact]
     public void Server_label_table_names_organs()
     {
-        Assert.Equal(132, ServerLabels.Count);
+        Assert.Equal(192, ServerLabels.Count);
+        Assert.Equal("Venous sinuses", ServerLabels.DisplayName(144));
         Assert.Equal("liver", ServerLabels.NameOf(1));
         Assert.Equal("Right kidney", ServerLabels.DisplayName(5));
         Assert.Equal("Hepatic vessel", ServerLabels.DisplayName(25));
@@ -1511,6 +1543,17 @@ public class ServerTissuesTests
     [InlineData("Gallbladder", "gallbladder")]
     [InlineData("Urinary bladder", "bladder")]
     [InlineData("Spinal cord", "nerve")]
+    [InlineData("Lung arteries", "artery")]
+    [InlineData("Lung veins", "vein")]
+    [InlineData("Coronary arteries", "artery")]
+    [InlineData("Celiac trunk", "artery")]
+    [InlineData("Renal arteries", "artery")]
+    [InlineData("Venous sinuses", "vein")]
+    [InlineData("Left ventricle", "heart")]
+    [InlineData("Brain ventricles", "brain")]
+    [InlineData("Left optic nerve", "nerve")]
+    [InlineData("Left parotid gland", "thyroid")]
+    [InlineData("Hard palate", "bone")]
     [InlineData("Something new", "other")]
     public void Matches_the_server_tissue_of_a_name(string name, string tissue) =>
         Assert.Equal(tissue, ServerTissues.All[ServerTissues.IndexOf(name)].Name);
@@ -1527,54 +1570,71 @@ public class ServerTissuesTests
 
 public class StructureGroupsTests
 {
-    [Fact]
-    public void Places_every_server_label_in_a_named_group()
-    {
-        var unplaced = Enumerable.Range(1, 200).Select(ServerLabels.NameOf).OfType<string>()
-            .Where(name => name != "bone" && StructureGroups.GroupOf(name) == StructureGroups.Other).ToList();
-        Assert.Empty(unplaced); // "bone" (21) is a parent class the model never outputs
-        // The server's own names, so a rename there is caught: the gallbladder is digestive, not "bladder".
-        var names = Enumerable.Range(1, 200).Select(ServerLabels.NameOf).OfType<string>().ToList();
-        Assert.All(names.Where(n => n.Contains("gallbladder", StringComparison.OrdinalIgnoreCase)),
-            n => Assert.Equal(StructureGroups.Digestive, StructureGroups.GroupOf(n)));
-        Assert.Contains(names, n => n.Contains("gallbladder", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(StructureGroups.Spine, StructureGroups.GroupOf(names.Single(n => n.Equals("spinal cord", StringComparison.OrdinalIgnoreCase))));
-        Assert.Equal(132, ServerLabels.Count);
-    }
+    private static SegmentedStructure S(byte label, string name) => new(label, name, new Rgba(1, 2, 3), 1, 1, null);
+
+    private static IReadOnlyList<StructureGroup> Arrange(params string[] names) =>
+        StructureGroups.Arrange(names.Select((name, i) => S((byte)(i + 1), name)));
+
+    private static string[] Names(StructureGroup group) => group.Structures.Select(s => s.Name).ToArray();
 
     [Theory]
-    [InlineData("Left rib 7", StructureGroups.Ribcage)]
-    [InlineData("Costal cartilages", StructureGroups.Ribcage)]
-    [InlineData("Sternum", StructureGroups.Ribcage)]
-    [InlineData("Vertebrae T12", StructureGroups.Spine)]
-    [InlineData("Sacrum", StructureGroups.Spine)]
-    [InlineData("Spinal cord", StructureGroups.Spine)]
-    [InlineData("Right lung middle lobe", StructureGroups.Lungs)]
-    [InlineData("Pulmonary vein", StructureGroups.HeartAndVessels)]
-    [InlineData("Portal vein and splenic vein", StructureGroups.HeartAndVessels)]
-    [InlineData("Hepatic vessel", StructureGroups.HeartAndVessels)]
+    [InlineData("Liver", StructureGroups.Organs)]
+    [InlineData("Heart", StructureGroups.Organs)]
+    [InlineData("Gallbladder", StructureGroups.Organs)]
+    [InlineData("Left adrenal gland", StructureGroups.Organs)]
+    [InlineData("Right lung middle lobe", StructureGroups.Organs)]
+    [InlineData("Portal vein and splenic vein", StructureGroups.Vessels)]
+    [InlineData("Hepatic vessel", StructureGroups.Vessels)]
+    [InlineData("Coronary arteries", StructureGroups.Vessels)]
+    [InlineData("Venous sinuses", StructureGroups.Vessels)]
+    [InlineData("Left rib 7", StructureGroups.Bones)]
+    [InlineData("Left hip", StructureGroups.Bones)]
+    [InlineData("Skull", StructureGroups.Bones)]
     [InlineData("Left iliopsoas", StructureGroups.Muscles)]
-    [InlineData("Left hip", StructureGroups.Legs)]
-    [InlineData("Right clavicula", StructureGroups.Arms)]
-    [InlineData("Liver", StructureGroups.Digestive)]
-    [InlineData("Left kidney", StructureGroups.Urinary)]
-    [InlineData("Gallbladder", StructureGroups.Digestive)]
-    [InlineData("Urinary bladder", StructureGroups.Urinary)]
-    [InlineData("Left kidney cyst", StructureGroups.Findings)]
-    [InlineData("Liver tumor", StructureGroups.Findings)]
-    [InlineData("Lung tumor", StructureGroups.Findings)]
-    [InlineData("Structure 140", StructureGroups.Other)]
-    public void Groups_by_name(string name, string group) => Assert.Equal(group, StructureGroups.GroupOf(name));
+    [InlineData("Brain", StructureGroups.Nerves)]
+    [InlineData("Spinal cord", StructureGroups.Nerves)]
+    [InlineData("Left kidney cyst", StructureGroups.Other)]
+    [InlineData("Liver tumor", StructureGroups.Other)]
+    [InlineData("Trachea", StructureGroups.Other)]
+    [InlineData("Structure 250", StructureGroups.Other)]
+    public void Groups_by_tissue(string name, string group) => Assert.Equal(group, StructureGroups.GroupOf(name));
 
     [Fact]
-    public void Arranges_groups_head_to_foot_with_names_in_natural_order()
+    public void Lists_groups_in_the_server_viewers_order()
     {
-        static SegmentedStructure S(byte label, string name) => new(label, name, new Rgba(1, 2, 3), 1, 1, null);
-        var groups = StructureGroups.Arrange([S(1, "Left rib 10"), S(2, "Liver"), S(3, "Left rib 2"), S(4, "Brain"), S(5, "Liver tumor")]);
+        var groups = Arrange("Trachea", "Brain", "Left gluteus maximus", "Sternum", "Aorta", "Liver");
+        Assert.Equal(["Internal Organs", "Blood Vessels", "Bones", "Muscles", "Nervous System", "Other Structures"], groups.Select(g => g.Name));
+        Assert.All(groups, g => Assert.Empty(g.Subgroups));
+    }
 
-        Assert.Equal([StructureGroups.HeadAndNeck, StructureGroups.Ribcage, StructureGroups.Digestive, StructureGroups.Findings],
-            groups.Select(g => g.Name));
-        Assert.Equal(["Left rib 2", "Left rib 10"], groups[1].Structures.Select(s => s.Name));
+    [Fact]
+    public void Puts_vertebrae_then_ribs_in_their_own_groups_within_the_bones()
+    {
+        var bones = Assert.Single(Arrange("Left rib 10", "Sacrum", "Vertebrae S1", "Vertebrae L1", "Right rib 1", "Vertebrae T10", "Left rib 2", "Vertebrae T2", "Vertebrae C7"));
+        Assert.Equal(["Vertebrae", "Ribs"], bones.Subgroups.Select(g => g.Name));
+        Assert.Equal(["Vertebrae C7", "Vertebrae T2", "Vertebrae T10", "Vertebrae L1", "Vertebrae S1"], Names(bones.Subgroups[0]));
+        Assert.Equal(["Left rib 2", "Left rib 10", "Right rib 1"], Names(bones.Subgroups[1]));
+        Assert.Equal([.. Names(bones.Subgroups[0]), .. Names(bones.Subgroups[1]), "Sacrum"], Names(bones));
+    }
+
+    [Fact]
+    public void Groups_the_heart_only_once_it_is_split_into_chambers()
+    {
+        var whole = Assert.Single(Arrange("Heart", "Left lung upper lobe", "Liver"));
+        Assert.Equal(["Lung Lobes"], whole.Subgroups.Select(g => g.Name));
+        Assert.Equal(["Left lung upper lobe", "Heart", "Liver"], Names(whole));
+
+        var split = Assert.Single(Arrange("Myocardium", "Left atrium", "Right ventricle", "Liver"));
+        Assert.Equal(["Left atrium", "Myocardium", "Right ventricle"], Names(Assert.Single(split.Subgroups)));
+    }
+
+    [Fact]
+    public void Lists_every_server_label_once()
+    {
+        var all = Enumerable.Range(1, ServerLabels.Count).Select(i => S((byte)i, ServerLabels.DisplayName(i))).ToList();
+        var groups = StructureGroups.Arrange(all);
+        Assert.Equal(all.Select(s => s.Label), groups.SelectMany(g => g.Structures).Select(s => s.Label).Order());
+        Assert.All(groups, g => Assert.Subset(g.Structures.ToHashSet(), g.Subgroups.SelectMany(x => x.Structures).ToHashSet()));
     }
 }
 

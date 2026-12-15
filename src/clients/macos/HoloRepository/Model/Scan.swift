@@ -36,6 +36,8 @@ nonisolated struct Scan: Identifiable, Hashable, Sendable {
     /// True when the scan is kept in the app's list of scans.
     var isRecent: Bool
     var addedAt: Date
+    /// True once the user renamed the scan. Only such a name is sent to the server; the automatic one never is.
+    var nameChosen = false
 
     var symbol: String {
         switch format {

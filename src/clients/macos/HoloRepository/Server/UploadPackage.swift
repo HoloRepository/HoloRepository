@@ -61,7 +61,7 @@ nonisolated struct UploadPackage: Sendable {
             fileName = "scan.zip"
             contentType = "application/zip"
             guard !files.isEmpty else { throw ServerError("The scan has no files to send.") }
-            guard files.count < 0xFFFF else { throw ServerError("The scan has too many files to send in one piece (over 65,535).") }
+            guard files.count < 0xFFFF else { throw ServerError("The scan has too many files to send in one piece (65,535 or more).") }
             body = .zip(try files.enumerated().map { index, file in
                 // Numbered names: slices from different folders can share a file name.
                 ZipEntry(url: file, name: Data((String(format: "%05d", index + 1) + ".dcm").utf8), size: try size(of: file))
@@ -80,7 +80,8 @@ nonisolated struct UploadPackage: Sendable {
 
     /// Writes the whole body to `out`, reading the files as it goes. Returns when done, or throws when a
     /// file can't be read, changed size since `make`, or the upload was stopped (the stream was closed).
-    fileprivate func write(to out: OutputStream) throws {
+    /// Not private, so the tests can check the body it writes.
+    func write(to out: OutputStream) throws {
         let writer = StreamWriter(out)
         for part in parts {
             switch part {
@@ -305,6 +306,8 @@ nonisolated final class UploadSender: NSObject, URLSessionDataDelegate, @uncheck
     private var writerStream: OutputStream?
     private var task: URLSessionTask?
     private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+    /// How the request ended, when it ended before `send` was waiting for it (stopped at once, say).
+    private var finished: Result<(Data, HTTPURLResponse), Error>?
 
     init(_ package: UploadPackage, progress: @escaping @Sendable (Double) -> Void) {
         self.package = package
@@ -315,14 +318,20 @@ nonisolated final class UploadSender: NSObject, URLSessionDataDelegate, @uncheck
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         var request = request
         request.setValue(String(package.length), forHTTPHeaderField: "Content-Length")
-        let session = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        let session = URLSession(configuration: ServerClient.configuration(.ephemeral), delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let task = session.uploadTask(withStreamedRequest: request)
         lock.withLock { self.task = task }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.withLock { self.continuation = continuation }
-                task.resume()
+                // Stopping just before this cancels the task at once, and URLSession may report that before
+                // anyone waits for it: then it is answered now, or it would wait for ever.
+                let early: Result<(Data, HTTPURLResponse), Error>? = lock.withLock {
+                    if let finished { return finished }
+                    self.continuation = continuation
+                    return nil
+                }
+                if let early { continuation.resume(with: early) } else { task.resume() }
             }
         } onCancel: {
             task.cancel()
@@ -390,18 +399,23 @@ nonisolated final class UploadSender: NSObject, URLSessionDataDelegate, @uncheck
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        let (continuation, reply, writeError, writer) = lock.withLock {
-            defer { self.continuation = nil }
-            return (self.continuation, self.reply, self.writeError, self.writerStream)
-        }
+        let (reply, writeError, writer) = lock.withLock { (self.reply, self.writeError, self.writerStream) }
         writer?.close()
-        // A file that couldn't be read explains the failure better than the broken upload it caused.
-        if let writeError { continuation?.resume(throwing: writeError); return }
-        if let error { continuation?.resume(throwing: error); return }
-        guard let http = task.response as? HTTPURLResponse else {
-            continuation?.resume(throwing: ServerError("The server sent an unexpected reply."))
-            return
+        let result: Result<(Data, HTTPURLResponse), Error>
+        if let writeError {
+            result = .failure(writeError) // a file that couldn't be read explains it better than the broken upload
+        } else if let error {
+            result = .failure(error)
+        } else if let http = task.response as? HTTPURLResponse {
+            result = .success((reply, http))
+        } else {
+            result = .failure(ServerError("The server sent an unexpected reply."))
         }
-        continuation?.resume(returning: (reply, http))
+        let continuation = lock.withLock {
+            defer { self.continuation = nil }
+            if self.continuation == nil { finished = result }
+            return self.continuation
+        }
+        continuation?.resume(with: result)
     }
 }

@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
+from time import sleep
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -21,6 +22,8 @@ RUN = "run.json"
 MESH_PARTS = "mesh-parts.json"
 MSG_CHARS = 200
 _records_lock = Lock()  # coordinate listing, renaming, and removing records
+_run_lock = Lock()  # Windows refuses to replace run.json while a status request is reading it
+REPLACE_TRIES = 6  # waits 50, 100, 200, 400 and 800 ms in between
 
 # A file's id is "<job id>-<kind>"; each kind is one downloadable file.
 FILES: dict[str, tuple[str, FileType, MeshStyle | None]] = {
@@ -145,13 +148,28 @@ def write_run(folder: Path, record: RunRecord, *, keep_times: bool = False) -> N
         if keep_times:
             previous = (folder / RUN).stat()
             os.utime(tmp.name, ns=(previous.st_atime_ns, previous.st_mtime_ns))
-        Path(tmp.name).replace(folder / RUN)
+        _replace_run(Path(tmp.name), folder / RUN)
+
+
+def _replace_run(new: Path, run: Path) -> None:
+    """Swap in the new run.json, waiting for another program (e.g. a virus scanner) that has the old one open."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            with _run_lock:
+                new.replace(run)
+            return
+        except PermissionError:
+            if attempt == REPLACE_TRIES - 1:
+                raise
+            sleep(0.05 * 2**attempt)
 
 
 def read_run(folder: Path) -> RunRecord | None:
     """Load the record if present and readable."""
     try:
-        raw = json.loads((folder / RUN).read_text(encoding="utf-8"))
+        with _run_lock:
+            text = (folder / RUN).read_text(encoding="utf-8")
+        raw = json.loads(text)
         if not isinstance(raw, dict):
             return None
         raw.setdefault("job", folder.name)  # older status-only records may omit the id

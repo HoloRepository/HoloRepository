@@ -99,7 +99,7 @@ private struct BrightnessContrastSection: View {
             } header: {
                 Text("Slices")
             } footer: {
-                Text("Dragging on the scan with the Contrast tool, or with the right button, moves these too.")
+                Text("Dragging on the scan with the right button moves these too.")
                     .font(.caption2)
             }
         }
@@ -280,15 +280,19 @@ private struct ResultSection: View {
 
     var body: some View {
         Section("Server results") {
-            if let name = job.name, name != job.scanName {
+            if job.displayName != job.scanName {
                 LabeledContent("Name") {
-                    Text(name).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    Text(job.displayName).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 }
             }
             LabeledContent("Scan") {
                 Text(job.scanName).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
-            LabeledContent("Sent", value: job.sentAt.formatted(date: .abbreviated, time: .shortened))
+            if job.addedFromServer == true {
+                LabeledContent("Added", value: "From the server's list")
+            } else {
+                LabeledContent("Sent", value: job.sentAt.formatted(date: .abbreviated, time: .shortened))
+            }
             LabeledContent("Server") {
                 Text(job.server.absoluteString).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             }

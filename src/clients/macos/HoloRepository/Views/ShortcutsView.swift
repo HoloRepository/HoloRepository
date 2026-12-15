@@ -52,8 +52,10 @@ struct ShortcutsView: View {
         [
             Group(title: "Scans and jobs", symbol: "folder", shortcuts: [
                 Shortcut(keys: "⌘O", what: "Open a scan"),
-                Shortcut(keys: "⇧⌘U", what: "Send the scan to the server (Segment)"),
-                Shortcut(keys: "⌫", what: "Remove the selected scan from Unsegmented Scans, or delete the selected job from the server (asks first)"),
+                Shortcut(keys: "⇧⌘U", what: "Send the scan to the server (Segment), or show its results if it was segmented"),
+                Shortcut(keys: "⇧⌘B", what: "Browse the jobs on the server"),
+                Shortcut(keys: "⌘F", what: "Search the jobs on the server (in the Browse Server window)"),
+                Shortcut(keys: "⌫", what: "In the sidebar: remove the selected scan from Unsegmented Scans, or the selected job (a finished one asks whether to remove it from the list or delete it from the server; one being sent asks before it stops)"),
             ]),
             Group(title: "Layout", symbol: "square.grid.2x2", shortcuts: SliceLayout.allCases.map { layout in
                 Shortcut(keys: "⌘\(layout.shortcut.character)", what: layout.title)
