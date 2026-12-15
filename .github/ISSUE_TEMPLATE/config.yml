@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: How to contribute
+    url: https://github.com/HoloRepository/HoloRepository/blob/main/CONTRIBUTING.md
+    about: Branches, checks and pull requests.
