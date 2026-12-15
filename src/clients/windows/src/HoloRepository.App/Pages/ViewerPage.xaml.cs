@@ -82,17 +82,26 @@ public sealed class StructureRow(SegmentedStructure structure, bool visible, dou
 }
 
 /// <summary>
-/// A group in the organs list (e.g. Ribcage): one tick box and one opacity slider for the whole group, expanded to set
-/// single organs. A group of one organ is shown as that organ's row alone.
+/// A group in the organs list (e.g. Bones): one tick box and one opacity slider for the whole group, expanded to set
+/// its subgroups (e.g. Ribs) and single organs.
 /// </summary>
 public sealed class StructureGroupRow : INotifyPropertyChanged
 {
     private bool _isExpanded;
 
     public StructureGroupRow(StructureGroup group, ISet<byte> hidden, IReadOnlyDictionary<byte, double> opacity)
+        : this(group, group.Structures.ToDictionary(s => s.Label,
+            s => new StructureRow(s, !hidden.Contains(s.Label), 100 * opacity.GetValueOrDefault(s.Label, 1))))
+    {
+    }
+
+    // A subgroup shares its organs' rows with the group it is in, so a change to one shows in both.
+    private StructureGroupRow(StructureGroup group, IReadOnlyDictionary<byte, StructureRow> rows)
     {
         Name = group.Name;
-        Rows = group.Structures.Select(s => new StructureRow(s, !hidden.Contains(s.Label), 100 * opacity.GetValueOrDefault(s.Label, 1))).ToList();
+        Rows = group.Structures.Select(s => rows[s.Label]).ToList();
+        Subgroups = group.Subgroups.Select(g => new StructureGroupRow(g, rows)).ToList();
+        SingleRows = Rows.Except(Subgroups.SelectMany(g => g.Rows)).ToList();
         foreach (var row in Rows)
             row.PropertyChanged += (_, e) =>
             {
@@ -106,10 +115,14 @@ public sealed class StructureGroupRow : INotifyPropertyChanged
     public bool Updating { get; private set; }
 
     public string Name { get; }
+
+    /// <summary>Every organ in the group, its subgroups' included.</summary>
     public IReadOnlyList<StructureRow> Rows { get; }
+    public IReadOnlyList<StructureGroupRow> Subgroups { get; }
+
+    /// <summary>The organs listed under the subgroups, in none of them.</summary>
+    public IReadOnlyList<StructureRow> SingleRows { get; }
     public string CountText => Rows.Count.ToString(CultureInfo.CurrentCulture);
-    public Visibility GroupVisibility => Rows.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility SingleVisibility => Rows.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>Ticked when every organ is shown, cleared when none is, and in between otherwise.</summary>
     public bool? State => Rows.All(r => r.IsVisible) ? true : Rows.Any(r => r.IsVisible) ? null : false;
@@ -136,6 +149,7 @@ public sealed class StructureGroupRow : INotifyPropertyChanged
     {
         foreach (var row in Rows) row.IsVisible = !hidden.Contains(row.Label);
         Raise(nameof(State));
+        foreach (var subgroup in Subgroups) subgroup.Sync(hidden);
     }
 
     private void Raise(params string[] names)
@@ -655,9 +669,24 @@ public sealed partial class ViewerPage : Page
 
     private async void FindOrgans_Click(object sender, RoutedEventArgs e)
     {
-        if (_seriesId is null || _segmentCts is not null) return;
+        if (_seriesId is null || _segmentCts is not null || _choosingOrgans) return;
+        _choosingOrgans = true; // a second click while the server is asked must not open a second dialog
+        try
+        {
+            await ChooseAndFindOrgansAsync(_seriesId);
+        }
+        finally
+        {
+            _choosingOrgans = false;
+        }
+    }
+
+    private bool _choosingOrgans;
+
+    private async Task ChooseAndFindOrgansAsync(string seriesId)
+    {
         // The server is still working on this scan from an earlier request: wait for that job instead of sending it again.
-        if (_services.PendingJobFor(_seriesId) is { } pending)
+        if (_services.PendingJobFor(seriesId) is { } pending)
         {
             var (resumeService, resumeLease) = _services.BeginSegmentation();
             using (resumeLease)
@@ -666,6 +695,14 @@ public sealed partial class ViewerPage : Page
         }
         var secondary = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
         bool connected = _services.IsConnected;
+
+        // An older server knows fewer add-ons, and refuses the scan if it's asked for one it doesn't know.
+        IReadOnlySet<string>? known = null;
+        var (asked, askedLease) = _services.BeginServerWork();
+        using (askedLease)
+            if (asked is not null) known = await asked.GetAddonIdsAsync();
+        if (_seriesId != seriesId || XamlRoot is null) return; // another scan or page was opened meanwhile
+        bool Offered(SegmentationAddonInfo addon) => connected && known?.Contains(addon.Id) != false;
 
         // The model: a choice only when the server offers more than one.
         var models = SegmentationModelInfo.All;
@@ -692,12 +729,12 @@ public sealed partial class ViewerPage : Page
         var addonPanel = new StackPanel { Spacing = 2 };
         addonPanel.Children.Add(new TextBlock { Text = "Extra detail (optional)", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
         var addonBoxes = new List<(CheckBox Box, SegmentationAddonInfo Addon)>();
-        foreach (var addon in SegmentationAddonInfo.All)
+        void AddAddon(Panel panel, SegmentationAddonInfo addon)
         {
-            var box = new CheckBox { Content = addon.DisplayName, IsEnabled = connected };
+            var box = new CheckBox { Content = addon.DisplayName, IsEnabled = Offered(addon) };
             addonBoxes.Add((box, addon));
-            addonPanel.Children.Add(box);
-            addonPanel.Children.Add(new TextBlock
+            panel.Children.Add(box);
+            panel.Children.Add(new TextBlock
             {
                 Text = addon.Description,
                 TextWrapping = TextWrapping.Wrap,
@@ -706,10 +743,51 @@ public sealed partial class ViewerPage : Page
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             });
         }
-        if (!connected)
+        foreach (var addon in SegmentationAddonInfo.All.Except(SegmentationAddonInfo.HeartAndVessels)) AddAddon(addonPanel, addon);
+
+        // The heart and vessel add-ons under one box that ticks them all; opened, it picks single ones.
+        var vesselPanel = new StackPanel { Spacing = 2 };
+        foreach (var addon in SegmentationAddonInfo.HeartAndVessels) AddAddon(vesselPanel, addon);
+        var vesselBoxes = addonBoxes.Where(a => SegmentationAddonInfo.HeartAndVessels.Contains(a.Addon) && Offered(a.Addon)).Select(a => a.Box).ToList();
+        var allVessels = new CheckBox { Content = "Heart and blood vessels", IsEnabled = vesselBoxes.Count > 0 };
+        var vesselCount = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = secondary,
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+        };
+        void ShowVesselChoice()
+        {
+            int ticked = vesselBoxes.Count(b => b.IsChecked == true);
+            allVessels.IsChecked = ticked == 0 ? false : ticked == vesselBoxes.Count ? true : null;
+            int all = SegmentationAddonInfo.HeartAndVessels.Count; // with any this server doesn't know
+            vesselCount.Text = ticked == 0 ? "None" : ticked == all ? "All" : $"{ticked} of {all}";
+        }
+        foreach (var box in vesselBoxes) box.Click += (_, _) => ShowVesselChoice();
+        allVessels.Click += (_, _) =>
+        {
+            bool tick = vesselBoxes.Any(b => b.IsChecked != true);
+            foreach (var box in vesselBoxes) box.IsChecked = tick;
+            ShowVesselChoice();
+        };
+        ShowVesselChoice();
+        var vesselHeader = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } } };
+        Grid.SetColumn(vesselCount, 1);
+        vesselHeader.Children.Add(allVessels);
+        vesselHeader.Children.Add(vesselCount);
+        addonPanel.Children.Add(new Expander
+        {
+            Header = vesselHeader,
+            Content = vesselPanel,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        });
+        if (!SegmentationAddonInfo.All.All(Offered))
             addonPanel.Children.Add(new TextBlock
             {
-                Text = "Extra detail needs the HoloRepository server.",
+                Text = connected
+                    ? "The greyed-out options need a newer HoloRepository server. Ask whoever runs it to update it."
+                    : "Extra detail needs the HoloRepository server.",
                 TextWrapping = TextWrapping.Wrap,
                 Foreground = secondary,
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
@@ -730,7 +808,7 @@ public sealed partial class ViewerPage : Page
         {
             XamlRoot = XamlRoot,
             Title = "Find organs",
-            Content = new StackPanel { Spacing = 16, MinWidth = 420, Children = { modelPanel, addonPanel, source } },
+            Content = new ScrollViewer { Content = new StackPanel { Spacing = 16, MinWidth = 420, Padding = new Thickness(0, 0, 16, 0), Children = { modelPanel, addonPanel, source } } },
             PrimaryButtonText = "Start",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -852,7 +930,9 @@ public sealed partial class ViewerPage : Page
         }
 
         OrgansPanel.Visibility = Visibility.Visible;
-        StructureList.ItemsSource = StructureGroups.Arrange(result.Structures).Select(g => new StructureGroupRow(g, _hiddenStructures, _organOpacity)).ToList();
+        var groups = StructureGroups.Arrange(result.Structures).Select(g => new StructureGroupRow(g, _hiddenStructures, _organOpacity)).ToList();
+        if (groups.Count > 0) groups[0].IsExpanded = true; // as the server's viewer opens its list
+        StructureList.ItemsSource = groups;
         UpdateShowHideAll();
         string header = $"{result.Description} · {result.Source} · {result.CompletedAt.ToLocalTime():HH:mm}";
         if (Technical)
@@ -862,6 +942,10 @@ public sealed partial class ViewerPage : Page
         }
         SegmentNoteText.Text = string.IsNullOrEmpty(result.Note) ? header : $"{header}\n{result.Note}";
     }
+
+    /// <summary>A subgroup is drawn as a group is. Set here because a template can't refer to itself.</summary>
+    private void Subgroups_Loading(FrameworkElement sender, object args) =>
+        ((ItemsControl)sender).ItemTemplate = (DataTemplate)Resources["StructureGroupTemplate"];
 
     private async void StructureCheck_Click(object sender, RoutedEventArgs e)
     {
@@ -935,18 +1019,18 @@ public sealed partial class ViewerPage : Page
     }
 
     /// <summary>
-    /// An organ clicked in 3D: its row is highlighted, its group opened and the list scrolled to it. Clicking empty
+    /// An organ clicked in 3D: its row is highlighted, its group (and subgroup) opened and the list scrolled to it. Clicking empty
     /// space clears the highlight.
     /// </summary>
     private void SelectStructure(byte label)
     {
         if (StructureList.ItemsSource is not IEnumerable<StructureGroupRow> groups) return;
         foreach (var group in groups)
-            foreach (var row in group.Rows)
-            {
-                row.IsSelected = row.Label == label;
-                if (row.IsSelected && group.Rows.Count > 1) group.IsExpanded = true;
-            }
+        {
+            foreach (var row in group.Rows) row.IsSelected = row.Label == label;
+            foreach (var holder in group.Subgroups.Prepend(group))
+                if (holder.Rows.Any(r => r.IsSelected)) holder.IsExpanded = true;
+        }
         if (label == 0 || OrgansPanel.Visibility != Visibility.Visible) return;
         // Once the opened group has laid out its rows.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>

@@ -29,7 +29,32 @@ public sealed record SegmentationAddonInfo(string Id, string DisplayName, string
     public static SegmentationAddonInfo Liver { get; } =
         new("liver", "Liver vessels", "Adds the blood vessels inside the liver. Skipped when the scan shows no liver.");
 
-    public static IReadOnlyList<SegmentationAddonInfo> All { get; } = [Kidney, Liver];
+    public static SegmentationAddonInfo HeartChambers { get; } =
+        new("heart_chambers", "Heart chambers", $"Splits the heart into its chambers and muscle, and adds the pulmonary artery. {Licensed}");
+
+    public static SegmentationAddonInfo CoronaryArteries { get; } =
+        new("coronary_arteries", "Coronary arteries", $"Adds the arteries that supply the heart. {Licensed}");
+
+    public static SegmentationAddonInfo LungVessels { get; } =
+        new("lung_vessels", "Lung vessels", "Adds the arteries and veins inside the lungs. Skipped when the scan shows no lungs.");
+
+    public static SegmentationAddonInfo NeckVessels { get; } =
+        new("neck_vessels", "Neck vessels", "Adds the internal carotid arteries and internal jugular veins. Skipped when the scan shows no neck.");
+
+    public static SegmentationAddonInfo AbdominalArteries { get; } =
+        new("abdominal_arteries", "Abdominal arteries", $"Adds the celiac trunk and the superior mesenteric and renal arteries. {Licensed}");
+
+    public static SegmentationAddonInfo VenousSinuses { get; } =
+        new("venous_sinuses", "Venous sinuses", $"Adds the large veins around the brain. {Licensed}");
+
+    /// <summary>The heart and blood vessel add-ons, offered together as the server's viewer does (its "Circulatory system add-ons").</summary>
+    public static IReadOnlyList<SegmentationAddonInfo> HeartAndVessels { get; } =
+        [HeartChambers, CoronaryArteries, LungVessels, NeckVessels, AbdominalArteries, Liver, VenousSinuses];
+
+    public static IReadOnlyList<SegmentationAddonInfo> All { get; } = [Kidney, .. HeartAndVessels];
+
+    // The server runs these only with its own TotalSegmentator licence, and the API doesn't say whether it has one.
+    private const string Licensed = "Left out if the server has no licence for it.";
 
     public static SegmentationAddonInfo FromId(string id) =>
         All.FirstOrDefault(a => a.Id == id) ?? new SegmentationAddonInfo(id, id, string.Empty);
@@ -57,9 +82,18 @@ public sealed class SegmentationResult
     public IReadOnlyList<SegmentationAddonInfo> Addons { get; init; } = Array.Empty<SegmentationAddonInfo>();
 
     /// <summary>The model and any add-ons, for headings, e.g. "Organs and structures (CT) + kidney cysts".</summary>
-    public string Description => Addons.Count == 0
-        ? Model.DisplayName
-        : $"{Model.DisplayName} + {string.Join(", ", Addons.Select(a => a.DisplayName.ToLowerInvariant()))}";
+    public string Description
+    {
+        get
+        {
+            var names = Addons.Select(a => a.DisplayName.ToLowerInvariant());
+            // All seven would fill the heading, so they go by their group's name.
+            if (SegmentationAddonInfo.HeartAndVessels.All(Addons.Contains))
+                names = Addons.Except(SegmentationAddonInfo.HeartAndVessels).Select(a => a.DisplayName.ToLowerInvariant())
+                    .Append("heart and blood vessels");
+            return Addons.Count == 0 ? Model.DisplayName : $"{Model.DisplayName} + {string.Join(", ", names)}";
+        }
+    }
 
     /// <summary>Label per voxel of the series volume (0 = background), or null when only a mesh was returned.</summary>
     public byte[]? Labels { get; init; }

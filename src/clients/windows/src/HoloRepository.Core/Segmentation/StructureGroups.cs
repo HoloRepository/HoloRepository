@@ -1,68 +1,73 @@
+using System.Text.RegularExpressions;
+
 namespace HoloRepository.Core.Segmentation;
 
-/// <summary>Structures shown together in the organ list, so a whole group (e.g. the ribcage) can be hidden at once.</summary>
-public sealed record StructureGroup(string Name, IReadOnlyList<SegmentedStructure> Structures);
+/// <summary>Structures shown together in the organ list, so a whole group (e.g. the bones) can be hidden at once.</summary>
+/// <param name="Structures">Everything in the group, in the order shown: the subgroups' structures first.</param>
+/// <param name="Subgroups">Groups within this one (e.g. the ribs in the bones); their structures are in <paramref name="Structures"/> too.</param>
+public sealed record StructureGroup(string Name, IReadOnlyList<SegmentedStructure> Structures, IReadOnlyList<StructureGroup> Subgroups);
 
 /// <summary>
-/// Sorts the server's structures (<see cref="ServerLabels"/>) into body groups by name. The server's label table has
-/// no groups of its own, so the words that place each label are kept here.
+/// Sorts structures into the groups of the server's own viewer (src/server/src/holo/viewer.py: organGroups, tissueGroups
+/// and organSubgroups), so both list a scan the same way. A structure's group follows from its tissue
+/// (<see cref="ServerTissues"/>); keep the names, order and patterns here in step with the viewer's.
 /// </summary>
 public static class StructureGroups
 {
-    public const string Findings = "Findings";
-    public const string Ribcage = "Ribcage";
-    public const string Spine = "Spine";
-    public const string Lungs = "Lungs and airways";
-    public const string HeartAndVessels = "Heart and vessels";
-    public const string Arms = "Shoulders and arms";
-    public const string Legs = "Pelvis and legs";
+    public const string Organs = "Internal Organs";
+    public const string Vessels = "Blood Vessels";
+    public const string Bones = "Bones";
     public const string Muscles = "Muscles";
-    public const string Digestive = "Digestive organs";
-    public const string Urinary = "Kidneys and bladder";
-    public const string HeadAndNeck = "Head and neck";
-    public const string Other = "Other";
+    public const string Nerves = "Nervous System";
+    public const string Other = "Other Structures";
 
-    // Name words → group, checked in order: findings first (a liver tumour is a finding, not liver), then bones before
-    // the organs they share words with, vessels before the organs they are named after (portal vein, hepatic vessel),
-    // and the gallbladder before the bladder.
-    private static readonly (string[] Words, string Group)[] Rules =
+    private static readonly string[] OrderList = [Organs, Vessels, Bones, Muscles, Nerves, Other];
+
+    /// <param name="Min">Fewer matches than this stay rows of their own: a heart without its chambers is one organ.</param>
+    private sealed record Subgroup(string Parent, string Name, string Pattern, int Min = 1);
+
+    private static readonly Subgroup[] Subgroups =
     [
-        (["tumor", "tumour", "cyst", "mass", "lesion", "cancer", "nodule"], Findings),
-        (["rib", "costal cartilage", "sternum"], Ribcage),
-        (["vertebra", "sacrum", "spinal cord"], Spine),
-        (["humerus", "scapula", "clavicula", "clavicle"], Arms),
-        (["hip", "femur"], Legs),
-        (["skull", "brain", "thyroid"], HeadAndNeck),
-        (["heart", "atrial appendage", "aorta", "vena cava", "artery", "vein", "vena", "vessel", "brachiocephalic trunk"], HeartAndVessels),
-        (["lung", "trachea", "airway"], Lungs),
-        (["gluteus", "autochthon", "iliopsoas", "muscle"], Muscles),
-        (["gallbladder"], Digestive),
-        (["kidney", "adrenal", "bladder", "prostate", "uterus"], Urinary),
-        (["liver", "gallbladder", "pancreas", "spleen", "esophagus", "oesophagus", "stomach", "duodenum", "bowel", "colon", "rectum"], Digestive),
+        new(Bones, "Vertebrae", "^vertebrae [ctls][0-9]+$"),
+        new(Bones, "Ribs", "^(left|right) rib [0-9]+$"),
+        new(Organs, "Lung Lobes", "^(left|right) lung .+ lobe$"),
+        new(Organs, "Heart", "^(heart|myocardium|(left|right) (atrium|ventricle))$", Min: 2),
     ];
 
-    /// <summary>The order groups are listed in: head to foot, then findings, then anything unplaced.</summary>
-    public static IReadOnlyList<string> Order => OrderList;
-
-    private static readonly string[] OrderList =
-        [HeadAndNeck, Lungs, HeartAndVessels, Ribcage, Spine, Arms, Digestive, Urinary, Muscles, Legs, Findings, Other];
-
-    /// <summary>The group a structure belongs to, from its name; <see cref="Other"/> when no word matches.</summary>
-    public static string GroupOf(string name)
+    /// <summary>The group a structure belongs to, from its name's tissue.</summary>
+    public static string GroupOf(string name) => ServerTissues.All[ServerTissues.IndexOf(name)].Name switch
     {
-        string n = name.ToLowerInvariant();
-        foreach (var (words, group) in Rules)
-            if (words.Any(w => n.Contains(w, StringComparison.Ordinal)))
-                return group;
-        return Other;
-    }
+        "artery" or "vein" => Vessels,
+        "bone" => Bones,
+        "muscle" => Muscles,
+        "nerve" or "brain" => Nerves,
+        "other" => Other,
+        _ => Organs,
+    };
 
-    /// <summary>The structures in their groups, in <see cref="Order"/>, each sorted by name; empty groups are left out.</summary>
+    /// <summary>The structures in their groups, in the server viewer's order, each sorted by name; empty groups are left out.</summary>
     public static IReadOnlyList<StructureGroup> Arrange(IEnumerable<SegmentedStructure> structures) =>
         structures.GroupBy(s => GroupOf(s.Name))
             .OrderBy(g => Array.IndexOf(OrderList, g.Key))
-            .Select(g => new StructureGroup(g.Key, g.OrderBy(s => s.Name, NaturalOrder.Instance).ToList()))
+            .Select(g => WithSubgroups(g.Key, g.OrderBy(s => s.Name, NaturalOrder.Instance).ToList()))
             .ToList();
+
+    private static StructureGroup WithSubgroups(string name, List<SegmentedStructure> remaining)
+    {
+        var subgroups = new List<StructureGroup>();
+        foreach (var rule in Subgroups.Where(r => r.Parent == name))
+        {
+            var matching = remaining.Where(s => Regex.IsMatch(s.Name, rule.Pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                .OrderBy(s => rule.Name == "Vertebrae" ? SpineRegion(s.Name) : 0).ToList(); // a stable sort: by number within a region
+            if (matching.Count < rule.Min || matching.Count == 0) continue;
+            remaining = remaining.Except(matching).ToList();
+            subgroups.Add(new StructureGroup(rule.Name, matching, []));
+        }
+        return new StructureGroup(name, [.. subgroups.SelectMany(g => g.Structures), .. remaining], subgroups);
+    }
+
+    /// <summary>Neck to pelvis: "Vertebrae C3" before T1, L1 and S1.</summary>
+    private static int SpineRegion(string name) => "CTLS".IndexOf(char.ToUpperInvariant(name[name.LastIndexOf(' ') + 1]));
 
     /// <summary>Orders "Left rib 2" before "Left rib 10".</summary>
     private sealed class NaturalOrder : IComparer<string>
