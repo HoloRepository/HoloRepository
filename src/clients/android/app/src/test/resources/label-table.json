@@ -1,0 +1,212 @@
+{
+  "1": {
+    "name": "liver",
+    "parent": null,
+    "ml": 1044.657
+  },
+  "3": {
+    "name": "spleen",
+    "parent": null,
+    "ml": 262.629
+  },
+  "4": {
+    "name": "pancreas",
+    "parent": null,
+    "ml": 13.095
+  },
+  "5": {
+    "name": "right kidney",
+    "parent": null,
+    "ml": 105.516
+  },
+  "6": {
+    "name": "aorta",
+    "parent": null,
+    "ml": 34.047
+  },
+  "7": {
+    "name": "inferior vena cava",
+    "parent": null,
+    "ml": 42.201
+  },
+  "8": {
+    "name": "right adrenal gland",
+    "parent": null,
+    "ml": 4.671
+  },
+  "9": {
+    "name": "left adrenal gland",
+    "parent": null,
+    "ml": 6.534
+  },
+  "10": {
+    "name": "gallbladder",
+    "parent": null,
+    "ml": 37.422
+  },
+  "12": {
+    "name": "stomach",
+    "parent": null,
+    "ml": 137.295
+  },
+  "13": {
+    "name": "duodenum",
+    "parent": null,
+    "ml": 32.319
+  },
+  "14": {
+    "name": "left kidney",
+    "parent": null,
+    "ml": 102.141
+  },
+  "17": {
+    "name": "portal vein and splenic vein",
+    "parent": null,
+    "ml": 28.728
+  },
+  "19": {
+    "name": "small bowel",
+    "parent": null,
+    "ml": 23.976
+  },
+  "28": {
+    "name": "left lung upper lobe",
+    "parent": null,
+    "ml": 6.345
+  },
+  "29": {
+    "name": "left lung lower lobe",
+    "parent": null,
+    "ml": 37.341
+  },
+  "31": {
+    "name": "right lung middle lobe",
+    "parent": null,
+    "ml": 0.081
+  },
+  "32": {
+    "name": "right lung lower lobe",
+    "parent": null,
+    "ml": 73.899
+  },
+  "36": {
+    "name": "vertebrae L2",
+    "parent": null,
+    "ml": 52.002
+  },
+  "37": {
+    "name": "vertebrae L1",
+    "parent": null,
+    "ml": 60.048
+  },
+  "38": {
+    "name": "vertebrae T12",
+    "parent": null,
+    "ml": 48.006
+  },
+  "39": {
+    "name": "vertebrae T11",
+    "parent": null,
+    "ml": 4.212
+  },
+  "62": {
+    "name": "colon",
+    "parent": null,
+    "ml": 343.764
+  },
+  "69": {
+    "name": "left rib 7",
+    "parent": null,
+    "ml": 2.943
+  },
+  "70": {
+    "name": "left rib 8",
+    "parent": null,
+    "ml": 4.266
+  },
+  "71": {
+    "name": "left rib 9",
+    "parent": null,
+    "ml": 6.129
+  },
+  "72": {
+    "name": "left rib 10",
+    "parent": null,
+    "ml": 6.237
+  },
+  "73": {
+    "name": "left rib 11",
+    "parent": null,
+    "ml": 6.858
+  },
+  "74": {
+    "name": "left rib 12",
+    "parent": null,
+    "ml": 4.212
+  },
+  "81": {
+    "name": "right rib 7",
+    "parent": null,
+    "ml": 2.268
+  },
+  "82": {
+    "name": "right rib 8",
+    "parent": null,
+    "ml": 4.239
+  },
+  "83": {
+    "name": "right rib 9",
+    "parent": null,
+    "ml": 5.049
+  },
+  "84": {
+    "name": "right rib 10",
+    "parent": null,
+    "ml": 5.805
+  },
+  "85": {
+    "name": "right rib 11",
+    "parent": null,
+    "ml": 5.805
+  },
+  "86": {
+    "name": "right rib 12",
+    "parent": null,
+    "ml": 2.646
+  },
+  "104": {
+    "name": "left autochthon",
+    "parent": null,
+    "ml": 191.295
+  },
+  "105": {
+    "name": "right autochthon",
+    "parent": null,
+    "ml": 184.41
+  },
+  "106": {
+    "name": "left iliopsoas",
+    "parent": null,
+    "ml": 12.447
+  },
+  "107": {
+    "name": "right iliopsoas",
+    "parent": null,
+    "ml": 11.961
+  },
+  "114": {
+    "name": "costal cartilages",
+    "parent": null,
+    "ml": 60.534
+  },
+  "117": {
+    "name": "right kidney cyst",
+    "parent": 5,
+    "ml": 1.323
+  },
+  "121": {
+    "name": "spinal cord",
+    "parent": null,
+    "ml": 19.494
+  }
+}

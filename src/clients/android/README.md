@@ -90,14 +90,13 @@ it restarts the app and the link is lost.
 
 ## Viewer
 The viewer is the iOS app's web page (NiiVue), shown in a WebView. There is only one copy of it:
-`src/clients/ios/HoloRepository/Resources/Viewer/`. The build copies that folder (and
-`Resources/Server/server_labels.json`) into the app's generated assets, so edit the page there, never in the Android
-project. The WebView needs WebGL 2 (Android System WebView on any current phone).
+`src/clients/ios/HoloRepository/Resources/Viewer/`. The build copies that folder into the app's generated assets, so
+edit the page there, never in the Android project. The WebView needs WebGL 2 (Android System WebView on any current phone).
 
-- **Opening a scan:** the app downloads the record's textured mesh (or the coloured one on older servers) and label
-  map, then splits the mesh into organs on the phone, the same way as the iOS app (`core/mesh`, ports of the iOS
-  code). Organs are drawn with the server's tissue textures; lesions are always flat pink. If the split isn't
-  possible the whole coloured mesh is shown. The mesh code must stay in step with iOS and the Windows client.
+- **Opening a scan:** the app downloads the record's textured mesh and cuts it into organs with the record's
+  `mesh_parts` (where each organ is in the mesh), naming and grouping them from its label table, the same way as the
+  iOS app. Organs are drawn with the server's tissue textures; lesions are always flat pink. Older results without
+  `mesh_parts` show as one whole textured model. The label map is only downloaded for the slices, and kept gzipped.
 - **Files:** downloads are kept in the app's cache folder (`ServerFiles/`), named `<server>-<file id>.<ext>` as on
   iOS, so the same file isn't downloaded twice and two servers never mix. **Settings › Storage › Clear cache**
   deletes them.
@@ -134,11 +133,11 @@ install the app.
 - Unit tests: `./gradlew testDebugUnitTest`. They decode `app/src/test/resources/records.json`, a real
   `GET /records` response saved from the server, and check the address rules, the list's search and text, scan
   links (every form iOS accepts, and build then parse), My scans storage, how links open for each role, the viewer
-  bridge messages, the file cache (against a local test server), MZ3 and NIfTI reading, the organ split (coloured
-  and textured), organ names and tissues, the Structures and Find logic, and pin/measurement storage.
+  bridge messages, the file cache (against a local test server: error codes, the gzipped label map), MZ3 reading,
+  cutting organs from mesh parts, groups by tissue, organ names and volumes (with the real `mesh-parts.json` and
+  `label-table.json`), the Structures and Find logic, and pin/measurement storage.
 - CI (`.github/workflows/android-client.yml`) runs `./gradlew assembleDebug testDebugUnitTest` with JDK 17 on
-  pull requests and pushes to main that change `src/clients/android/**`, the iOS `Resources/Viewer/` folder or
-  `server_labels.json`. Test reports are uploaded if it fails.
+  pull requests and pushes to main that change `src/clients/android/**` or the iOS `Resources/Viewer/` folder. Test reports are uploaded if it fails.
 
 ## Features
 | Feature | Branch |
@@ -177,7 +176,9 @@ install the app.
 - The role picker is not authentication; anyone can choose either role.
 - The server has no authentication: anyone with a QR code or record id can open that scan.
 - Measurements and pins are saved only on that phone.
-- Large CT downloads may be slow on mobile data; splitting large meshes may be slow on older phones.
+- Large CT downloads may be slow on mobile data.
+- Results with only a coloured mesh (very old jobs) can't be opened; results without `mesh_parts` show as one whole
+  model.
 - Cleartext http is allowed only for local addresses (debug: all).
 - The 57 texture images add about 4.5 MiB to the app.
 - Phone only (no tablet layouts). The launcher icon is still Android Studio's default.

@@ -56,30 +56,35 @@ class ServerFileCache(
      * Downloads `GET /files/{fileId}` from [address] once, straight to disk, and emits [Download.Done] with its name
      * in the cache (at once when it's already there). Cancelling the collector stops the download and removes the
      * partial file. Throws [HoloServerError].
+     *
+     * With [keepGzip] the app asks for gzip itself, so OkHttp doesn't unpack it: the file is saved as the server sent
+     * it (the label map, about 50 times smaller, with a known size for the progress) and should be named `.nii.gz`.
+     * NiiVue reads it either way, as it checks the bytes, not the name.
      */
-    fun download(address: ServerAddress, fileId: String, extension: String): Flow<Download> = flow {
+    fun download(address: ServerAddress, fileId: String, extension: String, keepGzip: Boolean = false): Flow<Download> = flow {
         val name = fileName(fileId, extension, cacheKey(address)) ?: throw HoloServerError.FileNotFound()
         locks.getOrPut(name) { Mutex() }.withLock {
-            if (file(name) == null) fetch(address.baseUrl + "files/" + fileId, name) { emit(it) }
+            if (file(name) == null) fetch(address.baseUrl + "files/" + fileId, name, keepGzip) { emit(it) }
         }
         emit(Download.Done(name))
     }.flowOn(io)
 
     /** Downloads [url] to [name], through a temporary file in the same folder. */
-    private suspend fun fetch(url: String, name: String, report: suspend (Download.Progress) -> Unit) {
+    private suspend fun fetch(url: String, name: String, keepGzip: Boolean, report: suspend (Download.Progress) -> Unit) {
         directory.mkdirs()
         val part = partFile(name)
-        val call = http.newCall(Request.Builder().url(url).get().build())
+        val request = Request.Builder().url(url).get()
+        if (keepGzip) request.header("Accept-Encoding", "gzip")
+        val call = http.newCall(request.build())
         try {
             coroutineScope {
                 // A blocked socket read doesn't see coroutine cancellation; cancelling the call ends it.
                 val watcher = launch { try { awaitCancellation() } finally { call.cancel() } }
                 try {
                     call.execute().use { response ->
-                        when {
-                            response.isSuccessful -> Unit
-                            response.code == 404 -> throw HoloServerError.FileNotFound()
-                            else -> throw HoloServerError.UnexpectedStatus(response.code)
+                        if (!response.isSuccessful) {
+                            val body = runCatching { response.body.string() }.getOrNull()
+                            throw HoloServerError.of(response.code, body, isFile = true)
                         }
                         val body = response.body
                         val total = body.contentLength().takeIf { it >= 0 }
@@ -151,7 +156,7 @@ class ServerFileCache(
         }
 
         /**
-         * File name for a server's file id, e.g. "10_0_2_2-8000-1a2b-mesh-coloured.mz3", as iOS
+         * File name for a server's file id, e.g. "10_0_2_2-8000-1a2b-mesh-textured.mz3", as iOS
          * `ServerFileCache.fileName`. Null for ids that aren't plain ASCII letters, digits, '-' and '_', so an id can
          * never point outside the folder.
          */

@@ -92,9 +92,13 @@ class ViewerBridgeTest {
         assertTrue(sent.last().contains(""""mesh":"server/b.mz3"}"""))
         bridge.loadServerMesh("rec", "srv-file.mz3")
         assertEquals(
-            """HoloViewer.loadCase({"id":"rec","region":"","structures":[],"visible":[],"mesh":"server/srv-file.mz3"})""",
+            """HoloViewer.loadCase({"id":"rec","region":"","structures":[],"visible":[],"mesh":"server/srv-file.mz3",""" +
+                """"meshTextured":true})""",
             sent.last(),
         )
+        // A structure without a volume leaves it out.
+        bridge.loadCase("rec", listOf(liver.copy(volumeML = null)), listOf("liver"))
+        assertFalse(sent.last().contains("volumeML"))
     }
 
     @Test fun encodesSlicesPinsAndClamps() {

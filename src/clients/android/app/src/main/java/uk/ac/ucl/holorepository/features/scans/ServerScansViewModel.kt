@@ -87,7 +87,7 @@ class ServerScansViewModel(private val server: ServerRepository) : ViewModel() {
         fun detail(record: ApiRecord, isNewest: Boolean): String = buildList {
             if (isNewest) add("Newest")
             if (record.name != null) add(record.shortId)
-            add(if (record.colouredMesh != null) "Ready to view" else "No 3D model")
+            add(if (record.texturedMesh != null) "Ready to view" else "No 3D model")
         }.joinToString(" · ")
 
         val Factory: ViewModelProvider.Factory = viewModelFactory {

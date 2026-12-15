@@ -47,6 +47,22 @@ def test_pieces_under_a_fifth_of_the_largest_are_removed(small_voxels, kept):
     np.testing.assert_array_equal(clean(array), expected)
 
 
+def test_an_organ_is_judged_with_its_parts():
+    """What's left of the heart once an add-on wrote its chambers is a shell in pieces, each joined to the chambers: all
+    kept. A scrap of heart away from them is still dropped."""
+    heart, atrium, ventricle = (labels.id_of(n) for n in ("heart", "left atrium", "left ventricle"))
+    array = np.zeros((30, 12, 12), np.uint16)
+    array[0:10, 0:10, 0:5] = atrium
+    array[0:10, 0:10, 5:10] = ventricle
+    array[0:10, 0:10, 10] = heart  # 100 voxels: a fifth of nothing on its own, the shell of a 1100-voxel heart
+    array[0:2, 0:10, 11] = heart  # touches the shell: one piece with it
+    array[0:10, 10, 0:3] = heart  # 30 voxels, apart from the shell but on the chambers
+    array[25, 0:2, 0:2] = heart  # 4 voxels away from them all: stray
+    expected = array.copy()
+    expected[25, 0:2, 0:2] = 0
+    np.testing.assert_array_equal(clean(array), expected)
+
+
 def test_pieces_touching_at_a_corner_are_one_piece():
     array = np.zeros((20, 20, 20), np.uint16)
     array[0:10, 0:10, 0:10] = LIVER
@@ -539,6 +555,14 @@ def test_a_major_organ_is_missing_only_when_the_scan_covers_its_range(start, sto
     assert missing_organs(image, scale) == (["liver"] if covered else [])
 
 
+def test_an_organ_split_into_parts_is_not_missing():
+    array = spine_map()
+    scale = spine_scale(image_of(array))
+    assert isinstance(scale, SpineScale)
+    array[array == LIVER] = labels.id_of("hepatic vessel")  # all of the liver now its part
+    assert missing_organs(image_of(array), scale) == []
+
+
 def test_an_organ_under_1_mL_is_missing():
     array = spine_map()
     array[array == LIVER] = 0
@@ -692,3 +716,84 @@ def test_each_finishes_the_running_checks_before_raising():
     with pytest.raises(ValueError, match="bad"):
         postprocess._each(check, [0, 1], size=lambda n: n)  # 1 starts first (larger), 0's result is awaited first
     assert finished == [1]
+
+
+# ---------------------------------------------------------------- not bone
+
+SKULL = labels.id_of("skull")
+
+
+def _skull_with_a_head_rest() -> tuple[np.ndarray, np.ndarray]:
+    """A skull (bone, 700 HU) with a fatty-marrow part (-60 HU, kept) and a separate head rest also labelled skull
+    (foam, -180 HU); the liver (soft tissue) isn't bone and is never judged here."""
+    label_map = np.zeros((10, 10, 24), np.uint16)
+    ct = np.full(label_map.shape, -1000.0, np.float32)
+    label_map[2:8, 2:8, 2:8], ct[2:8, 2:8, 2:8] = SKULL, 700.0
+    label_map[2:8, 2:8, 8:10], ct[2:8, 2:8, 8:10] = SKULL, -60.0  # joined to the skull, but its own piece below
+    label_map[3:7, 3:7, 17:22], ct[3:7, 3:7, 17:22] = SKULL, -180.0
+    label_map[0, 0:3, 0:3], ct[0, 0:3, 0:3] = LIVER, -500.0
+    return label_map, ct
+
+
+def test_bone_pieces_that_are_not_bone_on_the_ct_are_dropped():
+    label_map, ct = _skull_with_a_head_rest()
+    marrow = label_map.copy()
+    marrow[2:8, 2:8, 12:14], ct[2:8, 2:8, 12:14] = SKULL, -60.0  # a separate fatty-marrow piece: bone, kept
+    out = sitk.GetArrayFromImage(clean_up(image_of(marrow), None, ct=image_of(ct)).image)
+    assert ndimage.label(out == SKULL)[1] == 2  # the skull, and the separate marrow piece
+    assert (out[3:7, 3:7, 17:22] == 0).all()  # the head rest
+    assert (out[2:8, 2:8, 2:10] == SKULL).all() and (out[2:8, 2:8, 12:14] == SKULL).all()
+    assert (out[0, 0:3, 0:3] == LIVER).all()  # not a bone label
+
+
+def test_without_the_ct_no_piece_is_judged_on_it():
+    label_map, _ = _skull_with_a_head_rest()
+    out = sitk.GetArrayFromImage(clean_up(image_of(label_map), None).image)
+    assert (out[3:7, 3:7, 17:22] == SKULL).all()
+
+
+def test_the_ct_is_resampled_to_a_finer_model_grid():
+    label_map, ct = _skull_with_a_head_rest()
+    fine = np.repeat(label_map, 2, axis=0)  # half the slice spacing
+    model_grid = image_of(fine)
+    model_grid.SetSpacing((10.0, 10.0, 5.0))
+    model_grid.SetOrigin((0.0, 0.0, -2.5))  # slice centres either side of the CT's
+    _, finer, _, _ = _clean_up(image_of(label_map), model_grid, ct=image_of(ct))
+    finer = sitk.GetArrayFromImage(finer)
+    assert not (finer[:, 3:7, 17:22] == SKULL).any() and (finer[4:16, 2:8, 2:10] == SKULL).all()
+
+
+RIB = {name: labels.id_of(name) for name in ("right rib 6", "right rib 7", "left rib 7")}
+
+
+def ribs_map() -> np.ndarray:
+    """Right rib 7 along y, with a stretch in its middle labelled right rib 6, whose own rib runs alongside, apart."""
+    array = np.zeros((5, 40, 7), np.uint16)
+    array[2, 0:15, 2] = RIB["right rib 7"]
+    array[2, 15:18, 2] = RIB["right rib 6"]  # the stretch: touches rib 7's largest piece, apart from rib 6's
+    array[2, 18:28, 2] = RIB["right rib 7"]
+    array[2, 0:30, 5] = RIB["right rib 6"]
+    return array
+
+
+def test_a_rib_stretch_with_the_next_ribs_number_joins_the_rib_it_lies_along():
+    array = ribs_map()
+    assert postprocess.renumber_rib_stretches(array) == 1
+    assert (array[2, 0:28, 2] == RIB["right rib 7"]).all()
+    assert (array[2, 0:30, 5] == RIB["right rib 6"]).all()
+
+
+def test_rib_pieces_touching_nothing_or_the_other_side_keep_their_number():
+    array = ribs_map()
+    array[2, 15:18, 2] = 0  # rib 7 now in two pieces with a gap: nothing to renumber
+    array[2, 30:33, 2] = RIB["left rib 7"]  # a piece of the left rib touching the right rib 7: not its neighbour
+    array[4, 0:20, 6] = RIB["left rib 7"]
+    before = array.copy()
+    assert postprocess.renumber_rib_stretches(array) == 0
+    np.testing.assert_array_equal(array, before)
+
+
+def test_clean_up_renumbers_rib_stretches():
+    image = sitk.GetImageFromArray(ribs_map())
+    cleaned = postprocess.clean_up(image, scale=None).image
+    assert (sitk.GetArrayFromImage(cleaned)[2, 0:28, 2] == RIB["right rib 7"]).all()

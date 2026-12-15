@@ -2,20 +2,18 @@ package uk.ac.ucl.holorepository.core.mesh
 
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.GZIPInputStream
+import uk.ac.ucl.holorepository.core.api.ApiMeshPart
 
-// The server's mesh format, and the organ split's output. A port of the iOS app's MZ3 and Gzip
-// (src/clients/ios/HoloRepository/Core/Services/ServerMeshSplitter.swift); keep them in step.
-// Plain Kotlin (no Android imports), so it runs in unit tests.
+// The server's mesh format, and cutting one structure out of the record's textured mesh with its `mesh_parts` range.
+// A port of the iOS app's MZ3.swift; keep them in step. Plain Kotlin (no Android imports), so it runs in unit tests.
 
 /** Why a server file couldn't be read (as iOS `ServerFileFormatError`). */
 sealed class ServerFileFormatError(message: String) : IOException(message) {
     class NotGzip : ServerFileFormatError("Not a gzip file")
     class BadMZ3 : ServerFileFormatError("Not a valid MZ3 mesh")
-    class BadNIfTI(reason: String) : ServerFileFormatError("Not a valid NIfTI label map: $reason")
 }
 
 /** A triangle mesh in RAS millimetres, as the server writes it (iOS `SurfaceMesh`). */
@@ -29,6 +27,29 @@ class SurfaceMesh(
 ) {
     val vertexCount: Int get() = vertices.size / 3
     val triangleCount: Int get() = indices.size / 3
+
+    /**
+     * One structure of the record's mesh, from its `mesh_parts` range: its vertices (and their colours) and its faces,
+     * renumbered from 0, as iOS `SurfaceMesh.part`. Null if the range is outside the mesh or a face uses a vertex
+     * outside the part.
+     */
+    fun part(range: ApiMeshPart): SurfaceMesh? {
+        val v0 = range.firstVertex
+        val f0 = range.firstFace
+        if (v0 < 0 || range.vertexCount <= 0 || f0 < 0 || range.faceCount <= 0 ||
+            v0.toLong() + range.vertexCount > vertexCount || f0.toLong() + range.faceCount > triangleCount) return null
+        val end = v0 + range.vertexCount
+        val faces = indices.copyOfRange(f0 * 3, (f0 + range.faceCount) * 3)
+        for (i in faces.indices) {
+            if (faces[i] < v0 || faces[i] >= end) return null
+            faces[i] -= v0
+        }
+        return SurfaceMesh(
+            vertices.copyOfRange(v0 * 3, end * 3),
+            faces,
+            colours?.takeIf { it.size == vertexCount * 4 }?.copyOfRange(v0 * 4, end * 4),
+        )
+    }
 
     override fun equals(other: Any?): Boolean =
         other is SurfaceMesh && vertices.contentEquals(other.vertices) && indices.contentEquals(other.indices) &&
@@ -109,15 +130,5 @@ object Gzip {
         } catch (e: IOException) {
             throw ServerFileFormatError.NotGzip()
         }
-    }
-
-    /** A stream of [input]'s bytes, decompressed when they start with the gzip magic. */
-    fun maybeDecompressing(input: InputStream): InputStream {
-        val buffered = input.buffered(64 * 1024)
-        buffered.mark(2)
-        val first = buffered.read()
-        val second = buffered.read()
-        buffered.reset()
-        return if (first == 0x1F && second == 0x8B) GZIPInputStream(buffered, 64 * 1024) else buffered
     }
 }

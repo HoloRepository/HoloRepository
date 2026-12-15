@@ -1,10 +1,12 @@
 """Clean-up of the final label map (`clean_up`), in this order:
 
+0. pieces of a bone label that aren't bone on the CT (a head rest, a positioning pad) are dropped, when the CT is given;
 1. pieces far above or below where their structure lies (heights.json, from tools/learn_heights.py) take the model's
    second label, or background;
 2. stray pieces of organs that should be one piece (the prototype's rule);
 3. limb-girdle pieces on the wrong side of the spine take the other side's label;
-4. pieces far from the rest of their structure are dropped (after 3, so a swapped piece is relabelled, not dropped).
+4. pieces far from the rest of their structure are dropped (after 3, so a swapped piece is relabelled, not dropped);
+5. a stretch of rib carrying a neighbouring rib's number joins the rib it lies along.
 
 `missing_organs` then says which major organs are missing though the scan covers them.
 
@@ -26,6 +28,7 @@ import SimpleITK as sitk
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
+from holo.processing.texturing import Tissue, tissue_of
 from holo.segmentation import labels
 
 log = logging.getLogger(__name__)
@@ -71,6 +74,12 @@ def _volume(box: Box) -> int:
 
 def _union(boxes: list[Box]) -> Box:
     return tuple(slice(min(b[d].start for b in boxes), max(b[d].stop for b in boxes)) for d in range(len(boxes[0])))
+
+
+def _overlap(a: Box, b: Box) -> Box | None:
+    """Where two boxes (indices in the whole array) overlap; None when they don't."""
+    both = tuple(slice(max(x.start, y.start), min(x.stop, y.stop)) for x, y in zip(a, b, strict=True))
+    return None if any(s.start >= s.stop for s in both) else both
 
 
 def _within(box: Box, sub: Box) -> Box:
@@ -198,19 +207,75 @@ STRAY_FRACTION = 0.2  # pieces smaller than this fraction of the organ's largest
 
 
 def remove_stray_pieces(array: np.ndarray, found: Pieces | None = None) -> None:
-    """Stray pieces of single-piece organs set to background, in place (`found`: the map's pieces, kept up to date)."""
+    """Stray pieces of single-piece organs set to background, in place (`found`: the map's pieces, kept up to date).
+    An organ with parts in the map (the heart's chambers, from an add-on) is judged with them: what's left of the
+    heart is a shell in many pieces, each joined to the chambers."""
     found = found or Pieces(array)
 
     def check(label_id: int) -> None:
-        _, _, count, sizes = found(label_id)
+        box, pieces, count, sizes = found(label_id)
         if count <= 1:
             return
+        if parts := sorted((labels.family(label_id) - {label_id}) & found.boxes.keys()):
+            sizes = _sizes_with_parts(array, label_id, parts, found, box, pieces, count)
         stray = sizes < STRAY_FRACTION * sizes.max()
         stray[0] = False
         if stray.any():
             found.drop(label_id, stray)
 
     _each(check, sorted(SINGLE_PIECE_IDS & found.boxes.keys()), found.size)
+
+
+def _sizes_with_parts(
+    array: np.ndarray, label_id: int, parts: list[int], found: Pieces, box: Box, pieces: np.ndarray, count: int
+) -> np.ndarray:
+    """Per piece of the organ (index 0: 0), the voxels of the piece of organ-and-parts it lies in. Reads the parts'
+    voxels, which this step never changes (parts aren't single-piece organs)."""
+    whole = _union([box, *(found.boxes[part] for part in parts)])
+    together, _ = ndimage.label(np.isin(array[whole], [label_id, *parts]), structure=CONNECTIVITY)
+    within = tuple(slice(b.start - w.start, b.stop - w.start) for b, w in zip(box, whole, strict=True))
+    joined = np.zeros(count + 1, np.int64)
+    joined[pieces[pieces > 0]] = together[within][pieces > 0]  # each piece lies in one piece of the whole
+    sizes = np.bincount(together.ravel())[joined]
+    sizes[0] = 0
+    return sizes
+
+
+# ---------------------------------------------------------------- not bone
+
+BONE_IDS = frozenset(i for i, label in labels.BY_ID.items() if tissue_of(label.name) == Tissue.bone)
+# A bone piece whose median CT value is below this is foam or air, not bone. On the 89 TotalSegmentator scans
+# (eval55, bone_pieces) the only pieces below it were 3 outside every reference structure (head rests at -183 and
+# -228 HU, a 0.8 mL "T1" at -810); the lowest real bone was a fatty-marrow humerus at -61 HU.
+NOT_BONE_HU = -120.0
+
+
+def remove_non_bone_pieces(array: np.ndarray, ct: np.ndarray, grid: sitk.Image, found: Pieces | None = None) -> None:
+    """Pieces of bone labels whose median CT value (`ct`, same shape) is below NOT_BONE_HU set to background, in
+    place."""
+    found = found or Pieces(array)
+    dropped: dict[int, int] = {}
+
+    def check(label_id: int) -> None:
+        box, pieces, count, sizes = found(label_id)
+        # The median is under NOT_BONE_HU exactly when over half the piece's voxels are (sorting each piece's values,
+        # ndimage.median, took 14 s on a 0.5 mm head-and-neck scan). A tie (an even piece, half of it under) depends on
+        # the two middle values: those few pieces get their true median, from their own voxels (ndimage.median sorts
+        # every voxel it is given, whichever pieces are asked for).
+        values = ct[box]
+        under = np.bincount(pieces[(pieces > 0) & (values < NOT_BONE_HU)], minlength=count + 1)
+        which = 2 * under > sizes
+        tied = np.flatnonzero((2 * under == sizes) & (sizes > 0))
+        if tied.size:
+            in_tied = np.isin(pieces, tied)
+            which[tied] = np.asarray(ndimage.median(values[in_tied], pieces[in_tied], tied)) < NOT_BONE_HU
+        which[0] = False
+        if which.any():
+            dropped[label_id] = int(found.drop(label_id, which).sum())
+
+    _each(check, sorted(BONE_IDS & found.boxes.keys()), found.size)
+    if dropped:
+        log.info("Not bone: mL dropped %s", _ml(grid, dropped))
 
 
 # ---------------------------------------------------------------- height check
@@ -544,6 +609,79 @@ def remove_distant_pieces(
 # ---------------------------------------------------------------- all of it
 
 
+# Each side's ribs, top to bottom: a rib's neighbours are the ones above and below it on the same side.
+RIBS = {side: [labels.id_of(f"{side} rib {n}") for n in range(1, 13)] for side in ("left", "right")}
+
+
+def renumber_rib_stretches(array: np.ndarray) -> int:
+    """A piece of a rib that isn't that rib's largest, and touches the largest piece of the rib above or below it (same
+    side), takes that rib's number (the one it touches over more voxels, if both), in place; returns how many pieces
+    moved. All decided on the map as it was, then applied. (A piece never touches the rest of its own rib: it would be
+    one piece with it.)
+
+    The model sometimes gives a stretch of one rib the next rib's number: the rib then shows a gap (that stretch is
+    meshed with the other rib) and the other rib a stray piece. Measured on 89 TotalSegmentator scans averaged into
+    5 mm slices (cream), after the rest of the clean-up: ribs in pieces 14.1% -> 5.2%, rib Dice 0.8706 -> 0.8756; 120
+    ribs better by 0.01 or more, 5 worse. Filling the gaps left between a rib's pieces was tried and dropped: most of
+    what it filled lay outside the rib."""
+    boxes = ndimage.find_objects(array, max_label=max(max(ids) for ids in RIBS.values()))
+    mains: dict[int, tuple[Box, np.ndarray]] = {}
+
+    def main_piece(label_id: int) -> tuple[Box, np.ndarray]:
+        """The rib's largest piece: its box, and the piece in it."""
+        if label_id not in mains:
+            box = cast(Box, boxes[label_id - 1])
+            pieces, _, sizes = _pieces(array[box], label_id)
+            mains[label_id] = box, pieces == sizes.argmax()
+        return mains[label_id]
+
+    moves: list[tuple[np.ndarray, int]] = []
+    for ids in RIBS.values():
+        for index, label_id in enumerate(ids):
+            if boxes[label_id - 1] is None:
+                continue
+            neighbours = [ids[i] for i in (index - 1, index + 1) if 0 <= i < len(ids) and boxes[ids[i] - 1] is not None]
+            if not neighbours:
+                continue
+            box = tuple(slice(max(0, s.start - 1), s.stop + 1) for s in cast(Box, boxes[label_id - 1]))
+            region = array[box]
+            pieces, count, sizes = _pieces(region, label_id)
+            if count < 2:
+                continue
+            near = {}  # each neighbour's largest piece, within this box
+            for other in neighbours:
+                other_box, piece = main_piece(other)
+                overlap = _overlap(box, other_box)
+                if overlap is None:
+                    continue
+                mask = np.zeros(region.shape, bool)
+                mask[tuple(slice(o.start - b.start, o.stop - b.start) for o, b in zip(overlap, box, strict=True))] = (
+                    piece[
+                        tuple(
+                            slice(o.start - b.start, o.stop - b.start) for o, b in zip(overlap, other_box, strict=True)
+                        )
+                    ]
+                )
+                near[other] = mask
+            if not near:
+                continue
+            largest = int(sizes.argmax())
+            for number in range(1, count + 1):
+                if number == largest:
+                    continue
+                piece = pieces == number
+                ring = ndimage.binary_dilation(piece, CONNECTIVITY) & ~piece
+                touches = {other: int(np.count_nonzero(ring & mask)) for other, mask in near.items()}
+                other = max(touches, key=touches.__getitem__)
+                if touches[other] > 0:
+                    moves.append((np.argwhere(piece) + [s.start for s in box], other))
+    for where, other in moves:
+        array[tuple(where.T)] = other
+    if moves:
+        log.info("Ribs: %d stretches given the number of the rib they lie along", len(moves))
+    return len(moves)
+
+
 class Cleaned(NamedTuple):
     image: sitk.Image
     dropped_ml: dict[str, float]  # by the height check, per structure
@@ -556,12 +694,18 @@ def clean_up(
     midline: float | None = None,
     second: sitk.Image | None = None,
     exempt: frozenset[int] = frozenset(),
+    ct: sitk.Image | None = None,
 ) -> Cleaned:
     """The label map cleaned (the module's steps, in order), same geometry. No `scale`: no height check. No `midline`:
     this map's own, once the height check and stray rule have run. `second`: the model's second labels on this grid,
-    for the pieces the height check drops. `exempt`: ids the distance rule leaves alone."""
+    for the pieces the height check drops. `exempt`: ids the distance rule leaves alone. `ct`: the scan, on any grid
+    (resampled to this one), for the not-bone step; none: that step is skipped."""
     array = sitk.GetArrayFromImage(label_map)  # a copy, edited in place
     found = Pieces(array)  # shared by the steps: each structure's pieces found once
+    if ct is not None:
+        if not _same_grid(ct, label_map):
+            ct = sitk.Resample(ct, label_map, sitk.Transform(), sitk.sitkLinear, -1024.0, sitk.sitkFloat32)
+        remove_non_bone_pieces(array, sitk.GetArrayViewFromImage(ct), label_map, found)
     dropped = {}
     if scale is not None:
         second_array = None if second is None else sitk.GetArrayViewFromImage(second)
@@ -573,9 +717,21 @@ def clean_up(
     if midline is not None:
         swap_sides(array, label_map, midline, found)
     remove_distant_pieces(array, label_map, exempt, found)
+    renumber_rib_stretches(array)
     cleaned = sitk.GetImageFromArray(array)
     cleaned.CopyInformation(label_map)
     return Cleaned(cleaned, dropped, midline)
+
+
+def _same_grid(a: sitk.Image, b: sitk.Image) -> bool:
+    return a.GetSize() == b.GetSize() and all(
+        np.allclose(x, y)
+        for x, y in (
+            (a.GetOrigin(), b.GetOrigin()),
+            (a.GetSpacing(), b.GetSpacing()),
+            (a.GetDirection(), b.GetDirection()),
+        )
+    )
 
 
 # ---------------------------------------------------------------- warnings
@@ -593,14 +749,14 @@ def missing_organs(label_map: sitk.Image, scale: SpineScale) -> list[str]:
     levels = to_level(scale, corners @ axes + offset)
     top, bottom = levels.min() + 1, levels.max() - 1
     ids = [labels.id_of(organ) for organ in MAJOR_ORGANS]
-    boxes = ndimage.find_objects(array, max_label=max(ids))
+    boxes = ndimage.find_objects(array)
     min_voxels = MISSING_ML * 1000 / np.prod(label_map.GetSpacing())
     missing = []
     for organ, label_id in zip(MAJOR_ORGANS, ids, strict=True):
         low, high = HEIGHTS.get(label_id, (-np.inf, np.inf))
         if low < top or high > bottom:  # open bounds never fit
             continue
-        box = boxes[label_id - 1]
-        if box is None or np.count_nonzero(array[box] == label_id) < min_voxels:
+        members = [i for i in labels.family(label_id) if i <= len(boxes) and boxes[i - 1] is not None]  # with parts
+        if sum(np.count_nonzero(array[boxes[i - 1]] == i) for i in members) < min_voxels:
             missing.append(organ)
     return missing

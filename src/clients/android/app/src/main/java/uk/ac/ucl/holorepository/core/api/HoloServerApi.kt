@@ -31,7 +31,24 @@ sealed class HoloServerError(message: String) : Exception(message) {
     class Unreachable : HoloServerError("Can't reach the HoloRepository server. Check it's running and that this phone is on the same network.")
     class NotAHoloRepositoryServer : HoloServerError("That address answered, but it isn't a HoloRepository server.")
     class FileNotFound : HoloServerError("The server no longer has this file. Refresh the list and try again.")
+    /** The server says the record or its file is gone (`record_not_found`, `file_not_found`). */
+    class ScanDeleted : HoloServerError("This scan has been deleted from the server.")
     class UnexpectedStatus(code: Int) : HoloServerError("The server couldn't answer (error $code). Try again in a moment.")
+
+    companion object {
+        /** The error for a failed reply, as iOS `HoloServerClient.error`. The server's error replies carry a `code`:
+         *  `record_not_found` and `file_not_found` mean the scan was deleted. A 404 without one isn't from a
+         *  HoloRepository server, except for a file ([isFile]), which older servers (before the codes) answered that
+         *  way. */
+        fun of(status: Int, body: String?, isFile: Boolean): HoloServerError {
+            val code = body?.let { runCatching { HoloJson.decodeFromString<ApiErrorReply>(it) }.getOrNull() }?.code
+            return when {
+                code == "record_not_found" || code == "file_not_found" -> ScanDeleted()
+                status == 404 && code == null -> if (isFile) FileNotFound() else NotAHoloRepositoryServer()
+                else -> UnexpectedStatus(status)
+            }
+        }
+    }
 }
 
 /** Reads from one HoloRepository server. Made again when the address changes (see `ServerRepository`). */
@@ -56,7 +73,8 @@ class HoloServerClient(val address: ServerAddress) {
     } catch (e: CancellationException) {
         throw e
     } catch (e: HttpException) {
-        throw if (e.code() == 404) HoloServerError.NotAHoloRepositoryServer() else HoloServerError.UnexpectedStatus(e.code())
+        val body = runCatching { e.response()?.errorBody()?.string() }.getOrNull()
+        throw HoloServerError.of(e.code(), body, isFile = false)
     } catch (e: SerializationException) {
         throw HoloServerError.NotAHoloRepositoryServer()
     } catch (e: IllegalArgumentException) {

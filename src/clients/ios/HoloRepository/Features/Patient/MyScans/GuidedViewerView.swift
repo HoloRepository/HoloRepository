@@ -208,6 +208,8 @@ struct GuidedViewerView: View {
             return
         } catch HoloServerError.unreachable {
             phase = .failed("We can't reach the hospital's computer right now. Check you're on the same Wi-Fi as your doctor's computer, then try again.")
+        } catch HoloServerError.scanDeleted {
+            phase = .failed("This scan has been deleted from the hospital's computer. Ask your doctor about it.")
         } catch HoloServerError.fileNotFound {
             phase = .failed("The 3D picture for this scan isn't available. Ask your doctor about it.")
         } catch {

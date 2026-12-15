@@ -164,7 +164,9 @@ private fun StructureRow(
                 .heightIn(min = MinTouchTarget)
                 .clickable(onClickLabel = "Show only this structure", onClick = isolate)
                 .semantics {
-                    contentDescription = "${structure.name}, ${volumeSpoken(structure.volumeML)}, ${if (isVisible) "shown" else "hidden"}"
+                    contentDescription = listOfNotNull(
+                        structure.name, structure.volumeML?.let(::volumeSpoken), if (isVisible) "shown" else "hidden",
+                    ).joinToString(", ")
                 }
                 .padding(start = Spacing.m, end = Spacing.s),
             verticalAlignment = Alignment.CenterVertically,
@@ -182,11 +184,13 @@ private fun StructureRow(
                 color = if (isVisible) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            Text(
-                volumeText(structure.volumeML),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            structure.volumeML?.let {
+                Text(
+                    volumeText(it),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         IconButton(onClick = highlight) {
             Icon(
@@ -225,12 +229,13 @@ private fun OpacityRow(group: StructureGroup, value: Double, onChange: (Double) 
     }
 }
 
-private val volumeFormat get() = DecimalFormat("#,##0.##")
+/** As the server's viewer and the iOS and macOS apps: "1,520 mL", "4.2 mL", "< 0.1 mL". */
+internal fun volumeText(ml: Double) = if (ml < 0.05) "< 0.1 mL" else "${volumeNumber(ml)} mL"
 
-/** e.g. "42.6 ml", "1,580 ml", "0.11 ml" (as iOS). */
-internal fun volumeText(ml: Double) = "${volumeFormat.format(ml)} ml"
+private fun volumeSpoken(ml: Double) = if (ml < 0.05) "less than 0.1 millilitres" else "${volumeNumber(ml)} millilitres"
 
-private fun volumeSpoken(ml: Double) = "${volumeFormat.format(ml)} millilitres"
+/** One decimal below 10 mL, none above. */
+private fun volumeNumber(ml: Double) = DecimalFormat(if (ml < 10) "#,##0.0" else "#,##0").format(ml)
 
 /** A structure's own colour ("#RRGGBB", from the server or the tissue table), for its dot. */
 internal fun structureColour(hex: String): Color? {

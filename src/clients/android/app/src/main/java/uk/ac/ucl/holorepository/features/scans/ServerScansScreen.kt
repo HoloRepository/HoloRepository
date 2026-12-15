@@ -220,7 +220,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
 /** One scan: its name (or "Scan 1a2b3c4d") and "Newest · Ready to view". Opens only with a 3D model. */
 @Composable
 private fun ScanRow(record: ApiRecord, isNewest: Boolean, onOpen: (ApiRecord) -> Unit, onShowQr: (ApiRecord) -> Unit) {
-    val canOpen = record.colouredMesh != null
+    val canOpen = record.texturedMesh != null
     val detail = ServerScansViewModel.detail(record, isNewest)
     Row(
         modifier = Modifier

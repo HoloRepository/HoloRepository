@@ -9,7 +9,7 @@ from nibabel.affines import apply_affine
 from holo.models import MeshStyle
 from holo.processing.export import export_mesh_variants
 from holo.processing.meshing import mesh_labels
-from holo.processing.texturing import TISSUE_INDEX, TISSUES, Tissue
+from holo.processing.texturing import TISSUE_INDEX, Tissue
 from holo.segmentation import labels
 
 LIVER, BLADDER = labels.id_of("liver"), labels.id_of("bladder")
@@ -28,7 +28,9 @@ def read_mz3(path):
     return faces, vertices, rgba
 
 
-def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_world_mm(tmp_path):
+def test_one_mz3_carries_each_labels_tissue_in_world_mm(tmp_path):
+    """Only the textured style is written: each vertex carries its tissue's index (green), from which a viewer draws
+    both styles, and its light (red, full or darker in creases)."""
     array = np.zeros((30, 30, 30), np.uint16)
     array[2:8, 2:8, 2:8] = LIVER
     array[15:25, 15:25, 15:25] = BLADDER
@@ -39,14 +41,14 @@ def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_worl
     meshes = {BLADDER: meshes[BLADDER], LIVER: meshes[LIVER]}
     written = export_mesh_variants(meshes, tmp_path)
 
-    assert list(written) == [MeshStyle.coloured, MeshStyle.textured]
-    faces, vertices, rgba = read_mz3(written[MeshStyle.coloured])
+    assert list(written) == [MeshStyle.textured] and not (tmp_path / "mesh-coloured.mz3").exists()
+    faces, vertices, rgba = read_mz3(written[MeshStyle.textured])
     assert faces.max() == len(vertices) - 1
-    liver_colour, bladder_colour = TISSUES[Tissue.liver].colour, TISSUES[Tissue.bladder].colour
-    assert {tuple(c[:3]) for c in rgba} == {liver_colour, bladder_colour}
+    is_bladder = rgba[:, 1] == TISSUE_INDEX[Tissue.bladder]
+    assert set(rgba[~is_bladder, 1]) == {TISSUE_INDEX[Tissue.liver]}
     # the bladder block spans voxels 15..24 (± the half-voxel surface) along x: (14.5 .. 24.5) * 2 mm - 30
-    is_bladder = (rgba[:, :3] == bladder_colour).all(axis=1)
     assert np.allclose([vertices[is_bladder, 0].min(), vertices[is_bladder, 0].max()], [-1, 19], atol=1)
+    assert rgba[:, 0].max() == 255 and rgba[:, 0].min() >= 0.65 * 255
 
     parts = json.loads((tmp_path / "mesh-parts.json").read_text(encoding="utf-8"))
     first_vertex = first_face = 0
@@ -64,14 +66,6 @@ def test_mz3_styles_colour_each_label_by_its_tissue_on_the_same_geometry_in_worl
         np.testing.assert_array_equal(faces[first_face:next_face], mesh.faces + first_vertex)
         first_vertex, first_face = next_vertex, next_face
     assert (first_vertex, first_face) == (len(vertices), len(faces))
-
-    # Textured: the same mesh (a viewer switches styles without the camera moving), each vertex carrying its tissue's
-    # texture layer in green and its light in red (full, or darker in creases).
-    t_faces, t_vertices, t_rgba = read_mz3(written[MeshStyle.textured])
-    assert np.array_equal(t_faces, faces) and np.array_equal(t_vertices, vertices)
-    assert set(t_rgba[~is_bladder, 1]) == {TISSUE_INDEX[Tissue.liver]}
-    assert set(t_rgba[is_bladder, 1]) == {TISSUE_INDEX[Tissue.bladder]}
-    assert t_rgba[:, 0].max() == 255 and t_rgba[:, 0].min() >= 0.65 * 255
 
 
 def test_every_tissue_texture_the_shader_indexes_is_served():

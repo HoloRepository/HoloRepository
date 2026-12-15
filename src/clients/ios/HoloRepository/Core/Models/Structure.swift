@@ -7,13 +7,16 @@
 
 import Foundation
 
-/// Anatomical group of a segmented structure. Case order is the display order (lesions first).
+/// Anatomical group of a segmented structure, as the server's viewer groups by tissue (plus lesions). Case order is
+/// the display order (lesions first).
 nonisolated enum StructureGroup: String, Codable, Hashable, Sendable, CaseIterable, Identifiable {
     case lesions
     case organs
     case vessels
     case bones
     case muscles
+    case nervousSystem
+    case other
 
     var id: Self { self }
 
@@ -24,6 +27,8 @@ nonisolated enum StructureGroup: String, Codable, Hashable, Sendable, CaseIterab
         case .vessels: "Vessels"
         case .bones: "Bones"
         case .muscles: "Muscles"
+        case .nervousSystem: "Nervous system"
+        case .other: "Other structures"
         }
     }
 
@@ -44,7 +49,8 @@ nonisolated struct Structure: Codable, Identifiable, Hashable, Sendable {
     let group: StructureGroup
     /// "#RRGGBB". Lesions use #FF2D95 (Theme.lesion) and nothing else does.
     let colorHex: String
-    let volumeML: Double
+    /// The server's measurement; nil if its label table has none.
+    let volumeML: Double?
 }
 
 extension Structure {
