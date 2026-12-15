@@ -5,6 +5,7 @@ import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,8 @@ class ServerFileCache(
             throw e
         } catch (e: IOException) {
             part.delete()
+            // Cancelling the call (above) ends a blocked read with an IOException: that's a stop, not a network error.
+            currentCoroutineContext().ensureActive()
             throw HoloServerError.Unreachable()
         }
     }
