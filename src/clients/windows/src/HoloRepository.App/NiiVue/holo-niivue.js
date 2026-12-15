@@ -485,10 +485,11 @@ void main() {
       // scene: NiiVueSceneDescription serialised by the app; folder: URL prefix of the scene's files.
       async load(newScene, folder, id) {
         try {
-          // Meshes first, with no volume loaded: NiiVue re-uploads the whole volume to the GPU for every mesh it
-          // adds, so with the scan already loaded 70 organ meshes took over a minute instead of a few seconds.
-          while (nv.meshes.length > 0) nv.removeMesh(nv.meshes[0]);
+          // NiiVue re-uploads every loaded volume to the GPU for each mesh it adds or removes, so meshes only change
+          // while no volume is loaded: the old scan goes before its meshes, and the new meshes load before their scan.
+          // With a full-body scan loaded, removing its 122 organs froze the page for two minutes.
           while (nv.volumes.length > 0) nv.removeVolume(nv.volumes[0]);
+          while (nv.meshes.length > 0) nv.removeMesh(nv.meshes[0]);
           scene = newScene;
           meshLabels = new Map(scene.meshes.map((m) => [m.url, m.label]));
           meshNames = new Map(scene.meshes.map((m) => [m.url, m.name]));
