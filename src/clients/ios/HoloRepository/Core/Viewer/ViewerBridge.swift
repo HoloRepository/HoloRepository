@@ -12,8 +12,9 @@ import WebKit
 /// The only way the app talks to the shared web viewer (holo_viewer.html; NiiVue draws structures with meshes).
 ///
 /// Swift → JS: `HoloViewer.loadCase(case)`, `setVisible(ids)`, `resetView()`, `setOpacity(group, value)`,
-/// `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`, `highlight(id)`, `setTool(tool)`,
-/// `setMeasurements(list)`, `setPins(pins)`, `goTo(mm)`.
+/// `setStructureOpacity(id, value)`, `loadSlices(slices)`, `setView(view)`, `setSlicePosition(value)`,
+/// `highlight(id)`, `setTool(tool)`, `setMeasurements(list)`, `setPins(pins)`, `goTo(mm)`, `setWindow(min, max)`,
+/// `setLabelOpacity(value)`, `setCamera(side)`.
 /// JS → Swift: `{type: "ready"}`, `{type: "tap", id}` (id is null when tapping empty space),
 /// `{type: "loaded", id}`, `{type: "error", message}` (e.g. no mesh, or no WebGL 2),
 /// `{type: "slicesLoaded"}`, `{type: "slicesError", message}`, `{type: "slice", value, mm, structure}`,
@@ -143,9 +144,29 @@ final class ViewerBridge {
         send("HoloViewer.resetView()")
     }
 
-    /// Opacity 0...1 for every structure in a group. The viewer ignores this for lesions.
+    /// Opacity 0...1 for every structure in a group (it replaces their own). The viewer ignores this for lesions.
     func setOpacity(_ group: StructureGroup, _ value: Double) {
         send("HoloViewer.setOpacity(\(json(group.rawValue)), \(min(max(value, 0), 1)))")
+    }
+
+    /// Opacity 0...1 for one structure; nil goes back to its group's. The viewer ignores this for lesions.
+    func setStructureOpacity(_ id: String, _ value: Double?) {
+        send("HoloViewer.setStructureOpacity(\(json(id)), \(value.map { "\(min(max($0, 0), 1))" } ?? "null"))")
+    }
+
+    /// The CT's brightness and contrast on the slices.
+    func setWindow(_ preset: WindowPreset) {
+        send("HoloViewer.setWindow(\(preset.min), \(preset.max))")
+    }
+
+    /// How strongly the organs are coloured in on the slices: 0 shows the plain CT, nil the page's default.
+    func setLabelOpacity(_ value: Double?) {
+        send("HoloViewer.setLabelOpacity(\(value.map { "\(min(max($0, 0), 1))" } ?? "null"))")
+    }
+
+    /// Turns the 3D view to look from one side of the patient.
+    func setCamera(_ side: CameraSide) {
+        send("HoloViewer.setCamera(\(json(side.rawValue)))")
     }
 
     #if DEBUG
@@ -233,6 +254,8 @@ final class ViewerBridge {
 enum ViewerView: String, CaseIterable, Identifiable, Hashable, Sendable {
     case axial, coronal, sagittal
     case threeD = "3d"
+    /// The three slices and 3D in a 2 x 2 grid.
+    case all
 
     var id: Self { self }
 
@@ -242,10 +265,92 @@ enum ViewerView: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .coronal: "Coronal"
         case .sagittal: "Sagittal"
         case .threeD: "3D"
+        case .all: "All"
         }
     }
 
-    var isSlice: Bool { self != .threeD }
+    /// For VoiceOver and the picker's hint.
+    var spokenName: String { self == .all ? "All views" : displayName }
+
+    /// One slice (axial, coronal or sagittal): the slider, measuring and pins work on it.
+    var isSlice: Bool { self == .axial || self == .coronal || self == .sagittal }
+
+    /// Shows CT slices, so the CT has to be downloaded.
+    var needsCT: Bool { self != .threeD }
+
+    /// Shows the 3D model (in 3D, and in the grid's 3D tile).
+    var showsModel: Bool { self == .threeD || self == .all }
+}
+
+/// CT brightness and contrast presets (Hounsfield units), the same as the macOS app's.
+enum WindowPreset: String, CaseIterable, Identifiable, Sendable {
+    case softTissue, lung, bone, brain, liver
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .softTissue: "Soft tissue"
+        case .lung: "Lung"
+        case .bone: "Bone"
+        case .brain: "Brain"
+        case .liver: "Liver"
+        }
+    }
+
+    /// Window centre and width.
+    var level: (center: Double, width: Double) {
+        switch self {
+        case .softTissue: (40, 400)
+        case .lung: (-600, 1500)
+        case .bone: (400, 1800)
+        case .brain: (40, 80)
+        case .liver: (60, 160)
+        }
+    }
+
+    var min: Double { level.center - level.width / 2 }
+    var max: Double { level.center + level.width / 2 }
+}
+
+/// The sides the 3D view can look from (the patient's left and right), as in the macOS app.
+enum CameraSide: String, CaseIterable, Identifiable, Sendable {
+    case front, back, left, right, top, bottom
+
+    var id: Self { self }
+
+    var displayName: String {
+        switch self {
+        case .front: "Front"
+        case .back: "Back"
+        case .left: "Left"
+        case .right: "Right"
+        case .top: "Top"
+        case .bottom: "Bottom"
+        }
+    }
+
+    var spokenName: String {
+        switch self {
+        case .front: "the front"
+        case .back: "the back"
+        case .left: "the patient's left"
+        case .right: "the patient's right"
+        case .top: "above the head"
+        case .bottom: "below the feet"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .front: "person"
+        case .back: "person.fill"
+        case .left: "arrow.left"
+        case .right: "arrow.right"
+        case .top: "arrow.up"
+        case .bottom: "arrow.down"
+        }
+    }
 }
 
 /// What one finger does on a slice.

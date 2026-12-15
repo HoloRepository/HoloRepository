@@ -75,6 +75,9 @@ struct ServerScanViewerView: View {
     /// A point to show once the CT is loaded (from the pins and measurements list), with its exact slice if known.
     @State private var pendingGoTo: (mm: [Double], slicePosition: Double?)?
     /// The name given with Rename on this visit (the list picks it up from the server when the viewer closes).
+    @State private var windowPreset: WindowPreset = .softTissue
+    /// Organs coloured in on the slices; off shows the plain CT.
+    @State private var showsColours = true
     @State private var renamedTo: String?
     @State private var isRenaming = false
     @State private var newName = ""
@@ -96,7 +99,7 @@ struct ServerScanViewerView: View {
             // Created straight away, so the page and NiiVue start while the files download.
             ModelWebView(bridge: bridge, accessibilityText: "\(shown.title), \(view.displayName) view")
                 .ignoresSafeArea()
-                .overlay { view.isSlice ? AnyView(sliceStatus) : AnyView(modelStatus) }
+                .overlay { view.needsCT ? AnyView(sliceStatus) : AnyView(modelStatus) }
                 .safeAreaInset(edge: .bottom) { sliceSlider }
 
             header
@@ -158,6 +161,8 @@ struct ServerScanViewerView: View {
                 }
                 .disabled(!isShowingModel)
                 Spacer()
+                displayMenu
+                Spacer()
                 Button {
                     bridge.resetView()
                 } label: {
@@ -215,8 +220,14 @@ struct ServerScanViewerView: View {
         }
         .onChange(of: view) { _, newView in
             bridge.setView(newView)
-            if newView.isSlice && sliceState == .notStarted { sliceRequest += 1 }
+            if newView.needsCT && sliceState == .notStarted { sliceRequest += 1 }
             if !newView.isSlice { isMeasuring = false }
+        }
+        .onChange(of: windowPreset) { _, preset in
+            bridge.setWindow(preset)
+        }
+        .onChange(of: showsColours) { _, shows in
+            bridge.setLabelOpacity(shows ? nil : 0)
         }
         .onChange(of: isMeasuring) { _, measuring in
             bridge.setTool(measuring ? .measure : .none)
@@ -251,6 +262,39 @@ struct ServerScanViewerView: View {
         .task(id: sliceRequest) {
             if sliceRequest > 0 { await loadSlices() }
         }
+    }
+
+    // MARK: Display
+
+    /// Brightness and contrast, the organ colours on the slices, and which side the 3D model is seen from.
+    private var displayMenu: some View {
+        Menu {
+            if view.needsCT {
+                Picker("Brightness and contrast", selection: $windowPreset) {
+                    ForEach(WindowPreset.allCases) { preset in
+                        Text(preset.displayName).tag(preset)
+                    }
+                }
+                .pickerStyle(.menu)
+                Toggle("Organ colours", isOn: $showsColours)
+            }
+            if view.showsModel {
+                Section("Look from") {
+                    ForEach(CameraSide.allCases) { side in
+                        Button(side.displayName, systemImage: side.systemImage) {
+                            bridge.setCamera(side)
+                            AccessibilityNotification.Announcement("Looking from \(side.spokenName)").post()
+                        }
+                        .accessibilityLabel("Look from \(side.spokenName)")
+                    }
+                }
+            }
+        } label: {
+            Label("Display", systemImage: "slider.horizontal.3")
+        }
+        .disabled(!isShowingModel)
+        .accessibilityHint(view.needsCT ? "Brightness and contrast, and the organ colours on the slices."
+                                        : "Turns the 3D model to look from one side.")
     }
 
     // MARK: Rename
@@ -308,6 +352,7 @@ struct ServerScanViewerView: View {
             Picker("View", selection: $view) {
                 ForEach(ViewerView.allCases) { option in
                     Text(option.displayName).tag(option)
+                        .accessibilityLabel(option.spokenName)
                 }
             }
             .pickerStyle(.segmented)
@@ -493,13 +538,31 @@ struct ServerScanViewerView: View {
         bridge.setPins(viewerPins)
         // A new case starts in the page's current view; reload the CT if a slice view is showing.
         bridge.setView(view)
-        if view.isSlice { sliceRequest += 1 }
+        if view.needsCT { sliceRequest += 1 }
+        bridge.setWindow(windowPreset)
+        bridge.setLabelOpacity(showsColours ? nil : 0)
 
         #if DEBUG
-        // Debug builds: -demoView axial|coronal|sagittal starts in that view; -demoHighlight <label name>
-        // highlights that structure. -demoMeasure and -demoPin are further down.
-        if let demo = UserDefaults.standard.string(forKey: "demoView").flatMap(ViewerView.init(rawValue:)) {
+        // Debug builds: -demoView axial|coronal|sagittal|3d|all starts in that view; -demoHighlight <label name>
+        // highlights that structure; -demoWindow softTissue|lung|bone|brain|liver, -demoColours NO and
+        // -demoCamera front|back|left|right|top|bottom set the Display menu's choices. -demoMeasure and -demoPin
+        // are further down.
+        let defaults = UserDefaults.standard
+        if let demo = defaults.string(forKey: "demoView").flatMap(ViewerView.init(rawValue:)) {
             view = demo
+        }
+        if let preset = defaults.string(forKey: "demoWindow").flatMap(WindowPreset.init(rawValue:)) {
+            windowPreset = preset
+        }
+        if defaults.object(forKey: "demoColours") != nil { showsColours = defaults.bool(forKey: "demoColours") }
+        if let side = defaults.string(forKey: "demoCamera").flatMap(CameraSide.init(rawValue:)) {
+            // After the model has loaded: loading resets the view.
+            var waited = 0
+            while bridge.loadedCaseID != record.id && waited < 120 {
+                try? await Task.sleep(for: .milliseconds(500))
+                waited += 1
+            }
+            bridge.setCamera(side)
         }
         // -demoAnnotations YES opens the pins and measurements list.
         if UserDefaults.standard.bool(forKey: "demoAnnotations") { isShowingAnnotations = true }
