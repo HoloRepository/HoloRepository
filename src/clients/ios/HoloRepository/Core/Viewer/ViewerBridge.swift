@@ -54,7 +54,7 @@ final class ViewerBridge {
 
     /// `region` is the study's body part, e.g. "abdomen" (passed to the page; not used for drawing).
     /// `meshNames` gives structures their own mesh (structure id → name in `ServerFileCache`), e.g. a server scan
-    /// split into organs; structures without one are listed but not drawn. `texturedIDs` are the structures whose
+    /// cut into organs; structures without one are listed but not drawn. `texturedIDs` are the structures whose
     /// mesh holds the textured style's tissue data: the page draws them with the server's tissue textures.
     func loadCase(_ model: StudyModel, region: String, visibleIDs: [String], meshNames: [String: String] = [:],
                   texturedIDs: Set<String> = []) {
@@ -63,16 +63,16 @@ final class ViewerBridge {
                                    textured: texturedIDs.contains($0.id) ? true : nil)
         }
         let payload = ViewerCasePayload(id: model.studyId, region: region, structures: structures,
-                                        visible: visibleIDs, mesh: nil)
+                                        visible: visibleIDs, mesh: nil, meshTextured: nil)
         startLoading()
         send("HoloViewer.loadCase(\(json(payload)))")
     }
 
-    /// Shows one whole mesh, e.g. a server record's coloured mesh. `meshName` is its name in `ServerFileCache`.
-    /// The server's mesh has every organ in one piece, so there are no structures to show, hide or tap.
+    /// Shows a server record's whole textured mesh with the tissue shader. `meshName` is its name in
+    /// `ServerFileCache`. The mesh has every organ in one piece, so there are no structures to show, hide or tap.
     func loadServerMesh(caseID: String, meshName: String) {
         let payload = ViewerCasePayload(id: caseID, region: "", structures: [], visible: [],
-                                        mesh: ViewerSchemeHandler.serverPrefix + meshName)
+                                        mesh: ViewerSchemeHandler.serverPrefix + meshName, meshTextured: true)
         startLoading()
         send("HoloViewer.loadCase(\(json(payload)))")
     }
@@ -288,6 +288,8 @@ private struct ViewerCasePayload: Encodable {
     let visible: [String]
     /// A whole mesh to show instead of structures, as a path relative to the page (e.g. "server/<name>.mz3").
     let mesh: String?
+    /// True when `mesh` is the textured style: drawn with the tissue shader.
+    let meshTextured: Bool?
 }
 
 /// A structure as the page reads it: the `Structure` fields, plus its mesh path when it has one, and `textured`

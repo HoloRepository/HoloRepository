@@ -138,7 +138,7 @@ struct ServerScansView: View {
 
     @ViewBuilder
     private func row(_ record: APIRecord, isNewest: Bool) -> some View {
-        let canOpen = record.colouredMesh != nil
+        let canOpen = record.texturedMesh != nil
         let label = VStack(alignment: .leading, spacing: Theme.Spacing.xs) {
             Text(record.title)
                 .font(.headline)

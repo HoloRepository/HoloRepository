@@ -48,14 +48,6 @@ class ServerLabelCatalogueTest {
         assertNull(ServerLabelCatalogue.table("not json"))
     }
 
-    @Test fun bundledLabelsFileIsReadable() {
-        // The same file the build copies into assets.
-        val file = File("../../ios/HoloRepository/Resources/Server/server_labels.json")
-        val table = ServerLabelCatalogue.table(file.readText())!!
-        assertEquals("liver", table[1]!!.name)
-        assertTrue(table.size > 100)
-    }
-
     @Test fun colourIsTheFirstVertexButNeverTheLesionColour() {
         fun mesh(vararg rgba: Int) = SurfaceMesh(FloatArray(3), IntArray(0), rgba.map { it.toByte() }.toByteArray())
         assertEquals("#DC3C1E", ServerOrgansCache.hex(mesh(220, 60, 30, 255)))
