@@ -2,18 +2,20 @@
 // and its CT and label map on 2D slices. A device where NiiVue can't start (no WebGL 2) reports an error instead.
 //
 // App -> page:  HoloViewer.loadCase(case), HoloViewer.setVisible(ids), HoloViewer.resetView(),
-//               HoloViewer.setOpacity(group, value),
+//               HoloViewer.setOpacity(group, value), HoloViewer.setStructureOpacity(id, value),
 //               HoloViewer.loadSlices(slices), HoloViewer.setView(view), HoloViewer.setSlicePosition(value),
 //               HoloViewer.highlight(id), HoloViewer.setTool(tool), HoloViewer.setMeasurements(list),
-//               HoloViewer.setPins(pins), HoloViewer.goTo(mm)
+//               HoloViewer.setPins(pins), HoloViewer.goTo(mm), HoloViewer.setWindow(min, max),
+//               HoloViewer.setLabelOpacity(value), HoloViewer.setCamera(side)
 // Page -> app:  {type: "ready"}                      once, when the page can take calls
 //               {type: "tap", id}                     id is null when tapping empty space (3D) or background (slices)
 //               {type: "loaded", id}                  after each loadCase that could be shown
 //               {type: "error", message}              a case's meshes could not be shown
 //               {type: "slicesLoaded", id}            the CT (and label map) of the case are ready for 2D views
 //               {type: "slicesError", message}        they could not be shown (3D still works)
-//               {type: "slice", value, mm, structure} the 2D view's slice position changed, 0...1; mm: the crosshair,
-//                                                     structure: the structure under it (label map), or null
+//               {type: "slice", value, mm, structure} the 2D view's slice position changed, 0...1 (null in "all");
+//                                                     mm: the crosshair, structure: the structure under it (label
+//                                                     map), or null
 //               {type: "measured", measurement}       a distance was measured on a slice (see setMeasurements)
 //               {type: "pinTapped", id}               a pin's marker was tapped
 //
@@ -27,9 +29,13 @@
 //   Mesh paths are relative to this page, e.g. "server/<name>.mz3"; the app serves them. Meshes are in RAS mm.
 //
 // slices = { ct: "server/<name>.nii", labels: "server/<name>.nii" or null, labelValues: { structureId: value } }
-//   The CT is shown in grey (window -160...240 HU) with the label map over it, each structure in its colour.
-//   Hidden structures are clear on the slices too; a highlighted structure stays bright while the rest dim.
-// view = "3d" (the meshes), "axial", "coronal" or "sagittal" (one CT slice). Meshes show only in 3D.
+//   The CT is shown in grey (window -160...240 HU until setWindow) with the label map over it, each structure in its
+//   colour (setLabelOpacity: how strongly, 0 = the plain CT). Hidden structures are clear on the slices too; a
+//   highlighted structure stays bright while the rest dim.
+// view = "3d" (the meshes), "axial", "coronal" or "sagittal" (one CT slice), or "all" (the three slices and the
+//   meshes in a grid). Meshes show only in 3D; the CT never shows in 3D.
+// opacity: setOpacity sets a whole group; setStructureOpacity one structure (null goes back to its group's).
+// side (setCamera) = "front", "back", "left", "right" (the patient's), "top" or "bottom".
 // tool = "measure" (one finger draws a line on the slice and measures it) or "none" (one finger moves the crosshair).
 // measurement = { startMM: [x, y, z], endMM, distance (mm), sliceType, slicePosition, sliceIndex }, as NiiVue keeps
 //   its own measurements, so NiiVue draws each one, with its length, on the slice it was made on.
@@ -50,13 +56,21 @@
   var structures = {}; // structure id -> { structure, mesh }
   var visible = {};
   var opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1, nervousSystem: 1, other: 1 };
+  var structureOpacity = {}; // structure id -> its own opacity, over its group's
+  // The CT's window in HU (soft tissue: centre 40, width 400), as the macOS app's presets.
+  var DEFAULT_WINDOW = { min: -160, max: 240 };
+  var ctWindow = { min: DEFAULT_WINDOW.min, max: DEFAULT_WINDOW.max };
+  // NiiVue camera angles for each side, from the macOS app: azimuth 180 looks at the front, 90 at the patient's
+  // left; from the top and bottom, the front of the body is at the top of the screen, as on the axial slices.
+  var CAMERA = { front: [180, 0], back: [0, 0], left: [90, 0], right: [270, 0], top: [0, 90], bottom: [180, -90] };
   var caseStructures = []; // the last case's structures, with or without meshes
   var view = "3d";
   var highlighted = null; // structure id
   var labelValues = {}; // structure id -> label value in the label map
   var meshesReady = Promise.resolve();
   var tissueShader = null; // the tissue shader, added to NiiVue the first time a textured mesh is shown
-  var LABEL_OPACITY = 0.5, DIMMED = 0.15;
+  var DEFAULT_LABEL_OPACITY = 0.5, DIMMED = 0.15;
+  var labelOpacity = DEFAULT_LABEL_OPACITY;
   var AXIS = { sagittal: 0, coronal: 1, axial: 2 }; // which crosshair coordinate a 2D view steps through
   var tool = "none";
   var measurements = []; // shown once the CT is loaded (NiiVue needs it to place them)
@@ -79,8 +93,14 @@
   }
 
   function opacityFor(structure) {
-    return structure.group === "lesions" ? 1 : clamp(opacity[structure.group] == null ? 1 : opacity[structure.group], 0, 1);
+    if (structure.group === "lesions") { return 1; }
+    var own = structureOpacity[structure.id];
+    if (own != null) { return clamp(own, 0, 1); }
+    return clamp(opacity[structure.group] == null ? 1 : opacity[structure.group], 0, 1);
   }
+
+  // Meshes show in 3D and in the 3D tile of "all".
+  function showsMeshes() { return view === "3d" || view === "all"; }
 
   // ---- Meshes ---------------------------------------------------------------------------------------------------
 
@@ -89,12 +109,12 @@
       var entry = structures[id];
       var alpha = opacityFor(entry.structure);
       if (highlighted && highlighted !== id) { alpha = Math.min(alpha, DIMMED); }
-      entry.mesh.visible = view === "3d" && !!visible[id] && alpha > 0.01;
+      entry.mesh.visible = showsMeshes() && !!visible[id] && alpha > 0.01;
       entry.mesh.opacity = alpha;
     });
     // A case shown as one whole mesh: only in 3D (NiiVue would draw it over the slices).
     nv.meshes.forEach(function (mesh) {
-      if (!isStructureMesh(mesh)) { mesh.visible = view === "3d"; }
+      if (!isStructureMesh(mesh)) { mesh.visible = showsMeshes(); }
     });
     nv.drawScene(); // visibility and opacity are read when drawing; nothing is uploaded again
   }
@@ -132,18 +152,27 @@
     vol.setColormapLabel({ R: R, G: G, B: B, A: A });
   }
 
-  // Volumes show only on the 2D views: a CT volume rendering would hide the meshes in 3D.
+  // Volumes show only on the 2D views: a CT volume rendering would hide the meshes in 3D (and in "all", NiiVue's
+  // volume rendering is skipped: see start()).
   function applyVolumeOpacity() {
     if (!nv || nv.volumes.length === 0) { return; }
     nv.volumes[0].opacity = view === "3d" ? 0 : 1;
-    if (nv.volumes[1]) { nv.volumes[1].opacity = view === "3d" ? 0 : LABEL_OPACITY; }
+    if (nv.volumes[1]) { nv.volumes[1].opacity = view === "3d" ? 0 : labelOpacity; }
+    nv.updateGLVolume();
+  }
+
+  function applyWindow() {
+    var ct = nv && nv.volumes[0];
+    if (!ct) { return; }
+    ct.cal_min = ctWindow.min;
+    ct.cal_max = ctWindow.max;
     nv.updateGLVolume();
   }
 
   function applyView() {
     if (!nv) { return; }
     applyVolumeOpacity();
-    nv.setSliceType(view === "3d" ? nv.sliceTypeRender
+    nv.setSliceType(view === "3d" ? nv.sliceTypeRender : view === "all" ? nv.sliceTypeMultiplanar
       : view === "axial" ? nv.sliceTypeAxial : view === "coronal" ? nv.sliceTypeCoronal : nv.sliceTypeSagittal);
     if (renderer === "meshes") { applyMeshProperties(); }
     postSlice();
@@ -151,7 +180,8 @@
 
   function postSlice() {
     if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
-    post({ type: "slice", value: nv.scene.crosshairPos[AXIS[view]], mm: Array.from(nv.frac2mm(nv.scene.crosshairPos)).slice(0, 3),
+    post({ type: "slice", value: view === "all" ? null : nv.scene.crosshairPos[AXIS[view]],
+           mm: Array.from(nv.frac2mm(nv.scene.crosshairPos)).slice(0, 3),
            structure: structureAtCrosshair() });
   }
 
@@ -251,7 +281,7 @@
   }
 
   function applyTool() {
-    var on = tool === "measure" && !!nv && view !== "3d" && nv.volumes.length > 0;
+    var on = tool === "measure" && !!nv && AXIS[view] !== undefined && nv.volumes.length > 0; // one slice only
     measureLayer.style.pointerEvents = on ? "auto" : "none";
     if (!on) { clearMeasureLayer(); measureDrag = null; }
   }
@@ -349,7 +379,7 @@
       if (clip[3] <= 0) { return null; }
       return [(clip[0] / clip[3] + 1) / 2 * rect.width, (1 - clip[1] / clip[3]) / 2 * rect.height];
     }
-    if (nv.volumes.length === 0) { return null; }
+    if (nv.volumes.length === 0 || AXIS[view] === undefined) { return null; } // not in "all"'s small tiles
     var frac = Array.from(nv.mm2frac(pin.mm)), axis = AXIS[view];
     var dims = nv.volumes[0].dimsRAS || [3, 1, 1, 1];
     if (Math.abs(frac[axis] - nv.scene.crosshairPos[axis]) * (dims[axis + 1] || 1) > 1) { return null; } // > 1 voxel off
@@ -481,6 +511,7 @@
   glCanvas.addEventListener("pointerup", function (e) {
     var tap = press && !press.cancelled && e.pointerId === press.id && Date.now() - press.time < TAP_TIME;
     press = null;
+    // In "all", a tap moves the crosshair instead (onLocationChange).
     if (tap && nv && renderer === "meshes" && view === "3d") { post({ type: "tap", id: structureAt(e.clientX, e.clientY) }); }
   });
   glCanvas.addEventListener("pointercancel", function () { press = null; });
@@ -499,6 +530,7 @@
       (viewerCase.visible || viewerCase.structures.map(function (s) { return s.id; }))
         .forEach(function (id) { visible[id] = true; });
       opacity = { lesions: 1, organs: 1, vessels: 1, bones: 1, muscles: 1, nervousSystem: 1, other: 1 };
+      structureOpacity = {};
       caseStructures = viewerCase.structures;
       highlighted = null;
       labelValues = {};
@@ -539,7 +571,7 @@
     resetView: function () {
       if (renderer !== "meshes") { return; }
       nv.scene.pan2Dxyzmm = [0, 0, 0, 1];
-      if (view !== "3d") { nv.drawScene(); return; }
+      if (!showsMeshes()) { nv.drawScene(); return; }
       nv.scene.volScaleMultiplier = 1;
       nv.setRenderAzimuthElevation(DEFAULT_AZIMUTH, DEFAULT_ELEVATION);
     },
@@ -554,7 +586,7 @@
       meshesReady.then(function () {
         if (load !== loadCount) { return null; }
         removeVolumes();
-        var list = [{ url: slices.ct, name: fileName(slices.ct), colormap: "gray", cal_min: -160, cal_max: 240 }];
+        var list = [{ url: slices.ct, name: fileName(slices.ct), colormap: "gray", cal_min: ctWindow.min, cal_max: ctWindow.max }];
         if (slices.labels) { list.push({ url: slices.labels, name: fileName(slices.labels), colormap: "gray" }); }
         return nv.loadVolumes(list);
       }).then(function () {
@@ -562,6 +594,8 @@
         // Marked as a label map, NiiVue looks each id up exactly and leaves 0 clear. Otherwise it treats the ids as
         // brightness and the background picks up the first organ's colour (as the macOS client found).
         if (nv.volumes[1]) { nv.volumes[1].hdr.intent_code = 1002; } // NIFTI_INTENT_LABEL
+        nv.volumes[0].cal_min = ctWindow.min; // NiiVue may set its own window while loading
+        nv.volumes[0].cal_max = ctWindow.max;
         labelValues = slices.labelValues || {};
         applyLabelColours();
         nv.scene.crosshairPos = [0.5, 0.5, 0.5];
@@ -574,14 +608,14 @@
       }).catch(fail);
     },
     setView: function (name) {
-      view = AXIS[name] === undefined ? "3d" : name;
+      view = name === "all" || AXIS[name] !== undefined ? name : "3d";
       applyView();
       schedulePins();
       applyTool();
       postSlice();
     },
     setSlicePosition: function (value) {
-      if (!nv || view === "3d" || nv.volumes.length === 0) { return; }
+      if (!nv || AXIS[view] === undefined || nv.volumes.length === 0) { return; }
       nv.scene.crosshairPos[AXIS[view]] = clamp(Number(value), 0, 1);
       nv.drawScene();
       postSlice();
@@ -615,7 +649,30 @@
     setOpacity: function (group, value) {
       if (group === "lesions") { return; } // lesions always stay fully visible
       opacity[group] = clamp(Number(value), 0, 1);
+      // A group's slider sets every structure in it.
+      caseStructures.forEach(function (s) { if (s.group === group) { delete structureOpacity[s.id]; } });
       if (renderer === "meshes") { applyMeshProperties(); }
+    },
+    setStructureOpacity: function (id, value) {
+      var structure = structureById(id);
+      if (!structure || structure.group === "lesions") { return; }
+      if (value == null) { delete structureOpacity[id]; } else { structureOpacity[id] = clamp(Number(value), 0, 1); }
+      if (renderer === "meshes") { applyMeshProperties(); }
+    },
+    setWindow: function (min, max) {
+      min = Number(min); max = Number(max);
+      if (!isFinite(min) || !isFinite(max) || max <= min) { min = DEFAULT_WINDOW.min; max = DEFAULT_WINDOW.max; }
+      ctWindow = { min: min, max: max };
+      applyWindow();
+    },
+    setLabelOpacity: function (value) {
+      labelOpacity = value == null ? DEFAULT_LABEL_OPACITY : clamp(Number(value), 0, 1);
+      if (nv && nv.volumes[1] && view !== "3d") { nv.volumes[1].opacity = labelOpacity; nv.updateGLVolume(); }
+    },
+    setCamera: function (side) {
+      var angles = CAMERA[side];
+      if (!angles || renderer !== "meshes") { return; }
+      nv.setRenderAzimuthElevation(angles[0], angles[1]);
     }
   };
 
@@ -635,12 +692,24 @@
         measureLineColor: [1, 0.8, 0.2, 1],
         rulerColor: [1, 0.8, 0.2, 1],
         rulerWidth: 3,
-        measureTextColor: [1, 1, 1, 1]
+        measureTextColor: [1, 1, 1, 1],
+        // "all": the three slices and 3D in a 2 x 2 grid, with a small gap; meshes aren't drawn over the slices.
+        multiplanarShowRender: window.niivue.SHOW_RENDER ? window.niivue.SHOW_RENDER.ALWAYS : 1,
+        multiplanarLayout: window.niivue.MULTIPLANAR_TYPE ? window.niivue.MULTIPLANAR_TYPE.GRID : 2,
+        multiplanarPadPixels: 8,
+        meshThicknessOn2D: 0
       });
       await instance.attachTo("gl");
       // Pins follow everything NiiVue draws: wrap its draw to place them again afterwards.
       var draw = instance.drawScene;
       instance.drawScene = function () { var result = draw.apply(instance, arguments); schedulePins(); return result; };
+      // The CT is never shown in 3D. NiiVue would still ray-cast it on every frame when transparent, and in "all" it
+      // can't be made clear in the 3D tile only, so its volume rendering is skipped whenever meshes are showing.
+      var drawImage3D = instance.drawImage3D;
+      instance.drawImage3D = function () {
+        if (renderer === "meshes" && showsMeshes()) { return; }
+        return drawImage3D.apply(instance, arguments);
+      };
       instance.setSliceType(instance.sliceTypeRender);
       // Touching a 2D view moves the crosshair there: report the slice, and name the structure under it.
       instance.onLocationChange = function () {

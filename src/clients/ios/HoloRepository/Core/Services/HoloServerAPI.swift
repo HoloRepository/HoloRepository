@@ -105,6 +105,17 @@ struct APIRecord: Decodable, Hashable, Identifiable, Sendable {
         if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { return name }
         return "Scan \(shortID)"
     }
+
+    /// The longest name the server takes (`RecordRename`).
+    static let maxNameLength = 100
+
+    /// `text` as the server would save it (trimmed), or nil if it's empty or too long. The server counts characters
+    /// as Python does (Unicode scalars), so some emoji count as two or more.
+    static func validName(_ text: String) -> String? {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.unicodeScalars.count <= maxNameLength else { return nil }
+        return name
+    }
 }
 
 /// Why a server request failed, in plain words for the screen.
@@ -115,6 +126,12 @@ enum HoloServerError: LocalizedError, Equatable {
     case fileNotFound
     /// The server says the record or its file is gone (`record_not_found`, `file_not_found`).
     case scanDeleted
+    /// The scan's job is still running, or one of its files is being downloaded (`job_not_finished`, `file_in_use`).
+    case scanInUse
+    /// The server is older than rename and delete (`PATCH`/`DELETE /records/{id}` answer 404 without a code).
+    case serverNeedsUpdate
+    /// The server refused the name (422).
+    case invalidName
     case unexpectedStatus(Int)
 
     var errorDescription: String? {
@@ -129,13 +146,20 @@ enum HoloServerError: LocalizedError, Equatable {
             "The server no longer has this file. Refresh the list and try again."
         case .scanDeleted:
             "This scan has been deleted from the server."
+        case .scanInUse:
+            "This scan is in use on the server. Try again in a moment."
+        case .serverNeedsUpdate:
+            "This server needs updating to rename or delete scans."
+        case .invalidName:
+            "A name needs 1 to \(APIRecord.maxNameLength) characters."
         case .unexpectedStatus(let code):
             "The server couldn't answer (error \(code)). Try again in a moment."
         }
     }
 }
 
-/// Reads records and downloads files from the HoloRepository server. Viewing only: it never uploads.
+/// Reads records and downloads files from the HoloRepository server, and renames or deletes records. It never uploads
+/// scans.
 struct HoloServerClient: Sendable {
     let baseURL: URL
     var session: URLSession = .shared
@@ -192,9 +216,29 @@ struct HoloServerClient: Sendable {
         try manager.moveItem(at: temporary, to: destination)
     }
 
+    /// `PATCH /records/{id}`: sets the record's name for everyone using the server. `name` should come from
+    /// `APIRecord.validName`.
+    func rename(id: String, to name: String) async throws {
+        let body = try JSONEncoder().encode(["name": name])
+        _ = try await send("PATCH", "records/\(id)", body: body, timeout: 15)
+    }
+
+    /// `DELETE /records/{id}`: deletes the scan and everything found on it from the server, for everyone.
+    func delete(id: String) async throws {
+        _ = try await send("DELETE", "records/\(id)", timeout: 30)
+    }
+
     private func get(_ path: String, timeout: TimeInterval) async throws -> Data {
+        try await send("GET", path, timeout: timeout)
+    }
+
+    private func send(_ method: String, _ path: String, body: Data? = nil, timeout: TimeInterval) async throws -> Data {
         var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
-        request.httpMethod = "GET"
+        request.httpMethod = method
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         let data: Data
         let response: URLResponse
         do {
@@ -208,13 +252,19 @@ struct HoloServerClient: Sendable {
     }
 
     /// The error for a failed reply. The server's error replies carry a `code`: `record_not_found` and
-    /// `file_not_found` mean the scan was deleted. A 404 without one isn't from a HoloRepository server, except for
-    /// a file, which older servers (before the codes) answered that way.
+    /// `file_not_found` mean the scan was deleted; `job_not_finished` and `file_in_use` that it's busy. A 404 without
+    /// one isn't from a HoloRepository server, except for a file, which older servers (before the codes) answered
+    /// that way, and for `records/{id}`, which servers before rename and delete don't have.
     static func error(status: Int, body: Data?, path: String) -> HoloServerError {
         let code = body.flatMap { try? JSONDecoder().decode(APIErrorReply.self, from: $0) }?.code
         switch (status, code) {
         case (_, "record_not_found"), (_, "file_not_found"): return .scanDeleted
-        case (404, nil): return path.hasPrefix("files/") ? .fileNotFound : .notAHoloRepositoryServer
+        case (_, "job_not_finished"), (_, "file_in_use"): return .scanInUse
+        case (404, nil) where path.hasPrefix("files/"): return .fileNotFound
+        case (404, nil) where path.hasPrefix("records/"): return .serverNeedsUpdate
+        case (405, nil) where path.hasPrefix("records/"): return .serverNeedsUpdate
+        case (404, nil): return .notAHoloRepositoryServer
+        case (422, _): return .invalidName
         default: return .unexpectedStatus(status)
         }
     }
@@ -305,5 +355,17 @@ enum ServerFileCache {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: directory.appending(path: name), options: [.atomic, .completeFileProtection])
         return name
+    }
+
+    /// Deletes everything cached for one record from one server (`server` is `HoloServerClient.cacheKey`): its
+    /// downloads and the organs cut from them. Every such file is named "<server>-<record id>-…".
+    static func removeFiles(forRecord id: String, server: String) {
+        guard ScanLink.isValidRecordID(id) else { return }
+        let manager = FileManager.default
+        let prefix = "\(server)-\(id)-"
+        let names = (try? manager.contentsOfDirectory(atPath: directory.path())) ?? []
+        for name in names where name.hasPrefix(prefix) {
+            try? manager.removeItem(at: directory.appending(path: name))
+        }
     }
 }
