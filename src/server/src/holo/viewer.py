@@ -990,35 +990,46 @@ function show(record) {
 
 // A NIfTI being uploaded, shown as slices from the browser's own copy while it uploads and segments; the result
 // replaces it when the job is done. (A DICOM ZIP is unpacked on the server only, so it shows nothing until then.)
+// It goes on screen at once, not after a result still loading in the queue (its CT can take minutes to download);
+// that result's download, landing later, puts it back, so it's shown again once the queue reaches it.
 let uploads = 0;
 function previewUpload(file) {
   clearMeshHover();
   const id = `upload-${++uploads}`;  // no record has this id, so choosing one stops the preview
   current = id;
   renderRecords(lastRecords);
+  const shown = showPreview(id, file);
   loading = loading.catch(() => {}).then(async () => {
-    if (current !== id) return;
-    parts = [];
-    names = {};
-    hiddenLabels.clear();
-    organAlpha.clear();
-    for (const m of [...nv.meshes]) nv.removeMesh(m);
-    while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
-    renderOrgans("Organs appear when segmenting finishes.");
-    document.querySelector('[data-mode="3d"]').disabled = true;
-    mode = "slices";
-    applyMode();
-    const url = URL.createObjectURL(file);
-    try {
-      await nv.loadVolumes([{ url, name: file.name, colormap: "gray", cal_min: -160, cal_max: 240 }]);
-    } catch {
-      return;  // a file the browser can't read is still sent: the server says what's wrong with it
-    } finally {
-      URL.revokeObjectURL(url);
-    }
-    if (current === id) applyMode();
+    await shown;
+    const onScreen = nv.volumes.length === 1 && nv.volumes[0].holoPreview === id;
+    if (current === id && !onScreen) await showPreview(id, file);
   });
   return loading;
+}
+
+async function showPreview(id, file) {
+  if (current !== id) return;
+  parts = [];
+  names = {};
+  hiddenLabels.clear();
+  organAlpha.clear();
+  for (const m of [...nv.meshes]) nv.removeMesh(m);
+  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+  renderOrgans("Organs appear when segmenting finishes.");
+  document.querySelector('[data-mode="3d"]').disabled = true;
+  mode = "slices";
+  applyMode();
+  const url = URL.createObjectURL(file);
+  try {
+    await nv.loadVolumes([{ url, name: file.name, colormap: "gray", cal_min: -160, cal_max: 240 }]);
+  } catch {
+    return;  // a file the browser can't read is still sent: the server says what's wrong with it
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  if (current !== id) return;
+  if (nv.volumes[0]) nv.volumes[0].holoPreview = id;
+  applyMode();
 }
 
 // An upload's preview, when the scan won't be segmented (rejected, or the job failed): the result that was on screen

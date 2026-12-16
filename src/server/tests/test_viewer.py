@@ -210,7 +210,7 @@ result = { order, mode, status: statuses.at(-1) };
 def test_an_uploaded_nifti_shows_as_slices_until_its_result_replaces_it():
     script = (
         VIEWER_STUBS
-        + viewer_functions("show", "load", "loadMesh", "previewUpload")
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview")
         + """
 nv.meshes = [{ id: "old mesh" }];
 const file = new Blob(["not read by the stub"]);
@@ -231,7 +231,7 @@ result = { during, after: nv.volumes.map((v) => v.url), mode };
 def test_a_result_chosen_while_an_upload_is_previewed_stays_on_screen():
     script = (
         VIEWER_STUBS
-        + viewer_functions("show", "load", "loadMesh", "previewUpload")
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview")
         + """
 const file = new Blob(["x"]);
 file.name = "scan.nii";
@@ -245,10 +245,29 @@ result = { volumes: nv.volumes.map((v) => v.url), current };
     assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
 
 
+def test_an_upload_shows_its_slices_at_once_even_while_a_result_is_still_loading():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview")
+        + """
+show({ id: "a" });  // its CT still downloading
+await later(5);
+const file = new Blob(["x"]);
+file.name = "scan.nii";
+const done = previewUpload(file);
+await later(35);  // the preview is in, the result's CT not yet
+const early = nv.volumes.map((v) => v.name);
+await done;  // the result's CT landed, then the preview came back
+result = { early, after: nv.volumes.map((v) => v.name), mode, current: current.startsWith("upload") };
+"""
+    )
+    assert run_in_node(script) == {"early": ["scan.nii"], "after": ["scan.nii"], "mode": "slices", "current": True}
+
+
 def test_an_upload_that_fails_brings_back_the_result_shown_before():
     script = (
         VIEWER_STUBS
-        + viewer_functions("show", "load", "loadMesh", "previewUpload", "endPreview")
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview", "endPreview")
         + """
 await show({ id: "a" });
 const file = new Blob(["x"]);
@@ -265,7 +284,7 @@ result = { volumes: nv.volumes.map((v) => v.url), current };
 def test_an_upload_that_fails_with_no_result_before_leaves_nothing_on_screen():
     script = (
         VIEWER_STUBS
-        + viewer_functions("show", "load", "loadMesh", "previewUpload", "endPreview")
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview", "endPreview")
         + """
 const file = new Blob(["x"]);
 file.name = "scan.nii";
@@ -280,7 +299,7 @@ result = { volumes: nv.volumes.length, meshes: nv.meshes.length, current };
 def test_a_failed_upload_leaves_a_result_chosen_meanwhile_on_screen():
     script = (
         VIEWER_STUBS
-        + viewer_functions("show", "load", "loadMesh", "previewUpload", "endPreview")
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview", "endPreview")
         + """
 const file = new Blob(["x"]);
 file.name = "scan.nii";
