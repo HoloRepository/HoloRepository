@@ -94,6 +94,8 @@ The voxel limit is a memory guard: 200 M is just above the largest scan tested (
 
 Each job has a time limit: 3 × its own estimate (from this machine's learned speeds), at least 10 minutes. A job with no estimate yet (a device type with no measured speeds before its first job, or a scan whose size couldn't be worked out) gets `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN`, long enough for a large scan on a slow CPU. A job past its limit is marked failed (`error`, saying so) and the next job starts. Python can't stop the stuck job's thread: it stops itself at its next stage and writes nothing more, but until then it may hold device memory, so the next job can run short of it; restart the server if jobs keep failing this way.
 
+On Linux the server keeps RAM from growing job after job: glibc's malloc gives each thread that allocates at once its own memory pool and keeps what is freed in it, so a server with several threads per job (add-ons run at once, meshing) held 28.6 GB after 50 jobs on cream. The server caps the pools at 2 when it starts (`src/holo/memory.py`): 15.8 GB after the same 50 jobs, at the same speed. Setting `MALLOC_ARENA_MAX=2` where the server starts does better still (12.9 GB), since it applies before Python starts; the server then leaves it as set. macOS and Windows have their own allocators and are left alone.
+
 ## Tests
 
 Run them through `uv run`, which uses this folder's `.venv` whatever environment is activated.
