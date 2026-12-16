@@ -19,8 +19,10 @@ Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 2 GB of m
 ## Run
 
 ```sh
-uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
+MALLOC_ARENA_MAX=2 uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
 ```
+
+`MALLOC_ARENA_MAX=2` keeps a Linux server's RAM from growing job after job (see [Settings and limits](#settings-and-limits)). macOS ignores it, so the same command works there. On Windows, leave it out: PowerShell doesn't take this form, and Windows doesn't need it.
 
 Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). The Organs sidebar finds organs by name and hides or fades them, one at a time or by group. While it is open, clicking an organ in 3D selects it there. Finished jobs from earlier runs are listed there too; ✎ renames one and 🗑 deletes it (after asking).
 
@@ -71,7 +73,7 @@ Each job writes to `jobs/<id>/` in the data folder:
 | `labels.json` | `{"<id>": {"name", "parent", "ml", "tissue"}}` for every id present (`parent`: e.g. a kidney cyst's kidney; `ml`: its volume in mL; `tissue`: what the viewer groups it by, e.g. `artery`, `bone`, `brain`, `other`); listed in `/records` as `label_table` |
 | `mesh-textured.mz3` | every label resampled to a 1 mm grid, blurred (1.5 mm, more on thick slices) and meshed separately (marching cubes, Taubin smoothing), then merged, in RAS mm like the NIfTIs. Vessels and nerves are blurred 0.75 mm and keep every voxel, so thin branches stay joined. Not written when there are no labels. Each vertex carries its tissue (`src/holo/processing/texturing.py`) and its light, so a viewer draws both the textured and the coloured style from this one file. Results from before December 2026 also have `mesh-coloured.mz3` (the same geometry in flat colours), or only that |
 | `mesh-parts.json` | which label each range of the mesh's vertices and faces belongs to, so a viewer can show or hide single structures; listed in `/records` as `mesh_parts` |
-| `run.json` | status, versions, model settings, add-on outcomes, label clean-up, `warnings` (a result that may be incomplete: the height check skipped, a major organ missing though the scan covers it), time and memory per stage; on failure the error and traceback |
+| `run.json` | status, versions, model settings, add-on outcomes, label clean-up, `warnings` (a result that may be incomplete: the height check skipped, a major organ missing though the scan covers it), time and memory per stage (an add-on whose model ran beside others also has `alone_seconds`: what it takes alone, which the time estimates learn); on failure the error and traceback |
 
 Job statuses are stored in `run.json`. On startup, the server marks any previously queued or running jobs as failed.
 
@@ -93,6 +95,8 @@ While a job waits or runs, `GET /job-status` also gives `queue_position` and `et
 The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. The upload limits are disk guards: one series is under 0.5 GB unpacked (200 M voxels of 2-byte pixels), but a whole study exported in one ZIP (several contrast phases at 0.6 mm, reformats) can pass 2 GB and 10,000 files, and the server picks one series from it. They stop a runaway upload or a ZIP bomb, which unpacks to terabytes, without refusing real studies. A new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
 
 Each job has a time limit: 3 × its own estimate (from this machine's learned speeds), at least 10 minutes. A job with no estimate yet (a device type with no measured speeds before its first job, or a scan whose size couldn't be worked out) gets `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN`, long enough for a large scan on a slow CPU. A job past its limit is marked failed (`error`, saying so) and the next job starts. Python can't stop the stuck job's thread: it stops itself at its next stage and writes nothing more, but until then it may hold device memory, so the next job can run short of it; restart the server if jobs keep failing this way.
+
+On Linux the server keeps RAM from growing job after job: glibc's malloc gives each thread that allocates at once its own memory pool and keeps what is freed in it, so a server with several threads per job (add-ons run at once, meshing) held 28.6 GB after 50 jobs on cream. The server caps the pools at 2 when it starts (`src/holo/memory.py`): 16–18 GB after the same 50 jobs (two runs), at the same speed. Setting `MALLOC_ARENA_MAX=2` where the server starts does better still (12.9 GB), since it applies before Python starts; the server then leaves it as set. macOS and Windows have their own allocators and are left alone.
 
 ## Tests
 

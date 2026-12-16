@@ -48,6 +48,14 @@ def test_learn_ignores_an_add_on_that_did_not_run():
     assert learned.addons == RATES.addons and learned.finishing == 1.0
 
 
+def test_learn_takes_an_add_on_that_ran_ahead_at_what_it_takes_alone():
+    """Its model ran beside others: its stage was mostly the wait for a run nearly done, not what it costs alone."""
+    timing = {**stages(inference=20.0), "add-on kidney": {"seconds": 2.0, "alone_seconds": 30.0}}
+    learned = eta.learn(RATES, 10, timing, ran={"kidney"})
+    assert learned.addons["kidney"] == RATES.addons["kidney"] + 0.5 * (30.0 - RATES.addons["kidney"])
+    assert learned.finishing == RATES.finishing + 0.5 * (0.0 - RATES.finishing)  # the stage isn't finishing either
+
+
 def test_learn_without_inference_keeps_the_rates():
     assert eta.learn(RATES, 10, stages(meshing=10.0), ran=set()) is RATES
 
