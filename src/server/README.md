@@ -19,8 +19,10 @@ Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 2 GB of m
 ## Run
 
 ```sh
-uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
+MALLOC_ARENA_MAX=2 uv run fastapi run src/holo/main.py     # `fastapi dev` restarts on every code change (and reloads the model)
 ```
+
+`MALLOC_ARENA_MAX=2` keeps a Linux server's RAM from growing job after job (see [Settings and limits](#settings-and-limits)). macOS ignores it, so the same command works there. On Windows, leave it out: PowerShell doesn't take this form, and Windows doesn't need it.
 
 Then open <http://127.0.0.1:8000/docs> to browse every endpoint and model, or <http://127.0.0.1:8000/> for a viewer: upload a scan, wait for the job, then look at the mesh in 3D or the label map over the CT's slices (NiiVue, loaded from a CDN). The Organs sidebar finds organs by name and hides or fades them, one at a time or by group. While it is open, clicking an organ in 3D selects it there. Finished jobs from earlier runs are listed there too; ✎ renames one and 🗑 deletes it (after asking).
 
