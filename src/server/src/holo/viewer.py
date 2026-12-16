@@ -1000,15 +1000,16 @@ function previewUpload(file) {
   renderRecords(lastRecords);
   const shown = showPreview(id, file);
   loading = loading.catch(() => {}).then(async () => {
-    await shown;
+    if (!(await shown)) return;  // not read: nothing to put back
     const onScreen = nv.volumes.length === 1 && nv.volumes[0].holoPreview === id;
     if (current === id && !onScreen) await showPreview(id, file);
   });
   return loading;
 }
 
+// False if the browser couldn't read the file.
 async function showPreview(id, file) {
-  if (current !== id) return;
+  if (current !== id) return true;
   parts = [];
   names = {};
   hiddenLabels.clear();
@@ -1023,16 +1024,17 @@ async function showPreview(id, file) {
   try {
     await nv.loadVolumes([{ url, name: file.name, colormap: "gray", cal_min: -160, cal_max: 240 }]);
   } catch {
-    return;  // a file the browser can't read is still sent: the server says what's wrong with it
+    return false;  // a file the browser can't read is still sent: the server says what's wrong with it
   } finally {
     URL.revokeObjectURL(url);
   }
-  if (current !== id) return;
+  if (current !== id) return true;
   if (nv.volumes[0]) nv.volumes[0].holoPreview = id;
   applyMode();
+  return true;
 }
 
-// The upload's result when its job is done: in 3D, whichever view the preview's slices left chosen.
+// The upload's result when its job is done: in 3D, even if Slices was chosen during the upload.
 function showFinished(record) {
   preferredMode = "3d";
   return show(record);

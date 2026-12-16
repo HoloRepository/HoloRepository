@@ -264,6 +264,22 @@ result = { early, after: nv.volumes.map((v) => v.name), mode, current: current.s
     assert run_in_node(script) == {"early": ["scan.nii"], "after": ["scan.nii"], "mode": "slices", "current": True}
 
 
+def test_a_file_the_browser_cant_read_is_tried_once():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview")
+        + """
+let reads = 0;
+nv.loadVolumes = async () => { reads++; throw new Error("not a NIfTI"); };
+const file = new Blob(["x"]);
+file.name = "broken.nii";
+await previewUpload(file);
+result = { reads };
+"""
+    )
+    assert run_in_node(script) == {"reads": 1}
+
+
 def test_an_upload_opens_in_3d_when_its_job_is_done_after_its_slices():
     script = (
         VIEWER_STUBS
