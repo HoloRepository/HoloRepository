@@ -1,4 +1,6 @@
 import numpy as np
+import pytest
+import trimesh
 
 from holo.processing import meshing as M
 
@@ -61,3 +63,45 @@ def test_thick_slices_smooth_the_kept_voxels_but_keep_the_vessel():
 
     assert len(mesh.split(only_watertight=False)) == 1
     assert mesh.extents[2] > 40  # spans the 10 slices
+
+
+def blob() -> np.ndarray:
+    """An uneven solid, so the surface has both broad curves and voxel steps."""
+    noise = M.ndimage.gaussian_filter(np.random.default_rng(0).random((30, 28, 20)), 3)
+    mask = np.zeros(noise.shape, bool)
+    mask[3:-3, 3:-3, 3:-3] = (noise > np.median(noise))[3:-3, 3:-3, 3:-3]
+    return mask
+
+
+def test_resample_gives_scipys_trilinear_zoom():
+    volume = np.random.default_rng(0).random((17, 12, 9), np.float32)  # not 0 at the edges: they must match too
+    zoom = np.array([0.57, 0.83, 5.0])
+
+    expected = M.ndimage.zoom(volume, zoom, order=1, grid_mode=True, mode="grid-constant")
+
+    np.testing.assert_allclose(M.resample(volume, zoom), expected, atol=1e-5)
+
+
+def test_smooth_gives_the_taubin_passes_it_stands_in_for():
+    vertices, faces, _, _ = M.marching_cubes(blob().astype(np.float32), level=0.5, allow_degenerate=False)
+    mesh = trimesh.Trimesh(vertices - vertices.mean(axis=0), faces)
+    assert mesh.is_watertight
+
+    smoothed = M.smooth(mesh)
+    moved = np.linalg.norm(smoothed - mesh.vertices, axis=1).max()
+    trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=0.51, iterations=200)
+
+    assert moved > 0.1
+    np.testing.assert_allclose(smoothed, mesh.vertices, atol=1e-3)
+
+
+@pytest.mark.parametrize("x_mm", [1.5, -1.5])  # -1.5 mirrors the voxel grid, as many scans' affines do
+def test_faces_point_away_from_the_tissue_also_around_a_cavity(x_mm):
+    mask = np.zeros((24, 24, 24), bool)
+    mask[2:22, 2:22, 2:22] = True
+    mask[8:16, 8:16, 8:16] = False
+
+    outer, cavity = sorted(M.meshing(mask, np.diag([x_mm, 1.5, 1.5, 1.0])).split(), key=lambda part: -part.extents[0])
+
+    assert outer.volume > 0
+    assert cavity.volume < 0  # faces into the cavity

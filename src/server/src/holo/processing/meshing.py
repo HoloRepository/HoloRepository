@@ -8,7 +8,7 @@ import numpy as np
 import numpy.typing as npt
 import trimesh
 from nibabel.affines import apply_affine
-from scipy import ndimage
+from scipy import ndimage, sparse
 from skimage.measure import marching_cubes
 
 GRID_MM = 1.0  # each label is resampled to this isotropic grid before meshing
@@ -23,6 +23,9 @@ KEPT = 0.55  # thin labels: the fine grid's inside voxels stay at least this, ab
 # pieces and 39 mL against 16 and 44 mL kept exactly (the label map: 51 mL).
 THICK_SLICE_MM = 3.0
 PAD = 4  # voxels around a label's crop: room for the blur to fall to 0
+TAUBIN_LAMB, TAUBIN_NU = 0.5, 0.51  # the smoothing passes' shrink and grow steps
+TAUBIN_PASSES = 200
+TAUBIN_DEGREE = 30  # of the polynomial standing in for those passes: within 4e-7 of them at every frequency
 WORKERS = 8  # labels meshed at once: scipy, scikit-image and numpy release the GIL for most of the work
 
 
@@ -47,7 +50,7 @@ def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64], thin: 
     # vessels and ribs, so it is only as strong as the grid needs: 1.5 mm on the model's 1.5 mm grid, 2 mm for 5 mm slices.
     # Something too thin to survive that is meshed on its own grid, unblurred
     spacing = np.linalg.norm(affine[:3, :3], axis=0)
-    fine = ndimage.zoom(padded, spacing / GRID_MM, order=1, grid_mode=True, mode="grid-constant")
+    fine = resample(padded, spacing / GRID_MM)
     sigma = max(THIN_SIGMA_MM if thin else MIN_SIGMA_MM, 0.4 * spacing.max())
     blurred = ndimage.gaussian_filter(fine, sigma=sigma / GRID_MM)
     if thin:  # every voxel inside stays inside: exactly, or smoothed first on thick slices
@@ -71,16 +74,64 @@ def meshing(mask: npt.NDArray[np.bool_], affine: npt.NDArray[np.float64], thin: 
     # so they line up with the source NIfTI without any further transform
     vertices_mm = apply_affine(affine, vertices)
 
-    # smoothed around the origin and moved back: far from it (scans sit hundreds of mm out) trimesh's
-    # Taubin filter is unstable and can stretch a small piece tens or hundreds of mm out of place.
-    # nu close to lamb lowers the pass band so the filter also flattens the ~5 mm ridges thick slices leave
-    # (more volume blur would do that too, but thins ribs and cartilage); it keeps volume, unlike the blur.
+    # smoothed around the origin and moved back: scans sit hundreds of mm out, where 32-bit floats are coarser
     centre = vertices_mm.mean(axis=0)
     mesh = trimesh.Trimesh(vertices=vertices_mm - centre, faces=faces, process=True)
-    mesh.fix_normals(multibody=True)
-    _ = trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=0.51, iterations=200)
-    mesh.apply_translation(centre)
+    # marching cubes winds every face the same way, so a mirroring affine turns all of them inside out or none. (The
+    # wall of a cavity faces into the cavity: away from the tissue, like the rest of the surface.)
+    if mesh.volume < 0:
+        mesh.invert()
+    mesh.vertices = smooth(mesh) + centre
     return mesh
+
+
+def resample(volume: npt.NDArray[np.float32], zoom: npt.NDArray[np.float64]) -> npt.NDArray[np.float32]:
+    """`ndimage.zoom(volume, zoom, order=1, grid_mode=True, mode="grid-constant")`, one axis at a time: the same values
+    several times faster, as trilinear interpolation splits into a linear one per axis."""
+    for axis in np.argsort(zoom):  # shrinking axes first, so the later ones have less to do
+        size = volume.shape[axis]
+        new_size = round(size * zoom[axis])
+        position = (np.arange(new_size) + 0.5) * size / new_size - 0.5
+        below = np.floor(position).astype(np.intp)
+        fraction = position - below
+        shape = [1, 1, 1]
+        shape[axis] = new_size
+        resampled = np.zeros((), np.float32)
+        for index, weight in ((below, 1 - fraction), (below + 1, fraction)):
+            weight = np.where((index >= 0) & (index < size), weight, 0).astype(np.float32)  # 0 outside the volume
+            resampled = resampled + volume.take(index.clip(0, size - 1), axis) * weight.reshape(shape)
+        volume = resampled
+    return volume
+
+
+def smooth(mesh: trimesh.Trimesh) -> npt.NDArray[np.float64]:
+    """`mesh`'s vertices after TAUBIN_PASSES of Taubin smoothing, which keeps volume, unlike the blur.
+
+    Its nu close to lamb lowers the pass band, so it also flattens the ~5 mm ridges thick slices leave (more volume blur
+    would do that too, but thins ribs and cartilage). Every pass multiplies by the same neighbour-average matrix, so all
+    of them together are one polynomial of it, evaluated here as a Chebyshev series: 30 multiplications, not 200."""
+    vertices = np.asarray(mesh.vertices, np.float32)
+    edges = np.asarray(mesh.edges_unique)
+    rows, columns = np.concatenate([edges, edges[:, ::-1]]).T
+    shape = (len(vertices), len(vertices))
+    average = sparse.coo_matrix((np.ones(len(rows), np.float32), (rows, columns)), shape=shape).tocsr()
+    neighbours = np.diff(average.indptr)
+    average.data /= np.repeat(neighbours, neighbours).astype(np.float32)
+
+    previous, current = vertices, average @ vertices
+    smoothed = TAUBIN_SERIES[0] * previous + TAUBIN_SERIES[1] * current
+    for coefficient in TAUBIN_SERIES[2:]:
+        previous, current = current, 2 * (average @ current) - previous
+        smoothed += coefficient * current
+    return smoothed.astype(np.float64)
+
+
+def _taubin(average: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """What the passes scale a surface wave by, `average` (-1 to 1) being what one neighbour average scales it by."""
+    return ((1 - TAUBIN_LAMB * (1 - average)) * (1 + TAUBIN_NU * (1 - average))) ** (TAUBIN_PASSES // 2)
+
+
+TAUBIN_SERIES = np.polynomial.chebyshev.chebinterpolate(_taubin, TAUBIN_DEGREE).astype(np.float32)
 
 
 def bridge_corners(mask: npt.NDArray[np.bool_]) -> npt.NDArray[np.bool_]:
