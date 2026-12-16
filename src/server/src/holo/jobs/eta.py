@@ -87,9 +87,11 @@ def learn(rates: Rates, work: int, stages: dict[str, Any], ran: Collection[str])
     """Rates moved towards a finished job's: `stages` is its timing report's, `ran` the add-ons that ran (one skipped
     for a missing organ takes no time, so it teaches nothing)."""
     seconds: dict[str, float] = {stage: value["seconds"] for stage, value in stages.items()}
-    addons = {
-        stage.removeprefix("add-on "): seconds.pop(stage) for stage in list(seconds) if stage.startswith("add-on ")
-    }
+    # an add-on whose model ran ahead, beside others: what it takes alone, so one run by itself is estimated right
+    addons: dict[str, float] = {}
+    for stage in [stage for stage in seconds if stage.startswith("add-on ")]:
+        taken = seconds.pop(stage)
+        addons[stage.removeprefix("add-on ")] = stages[stage].get("alone_seconds", taken)
     if "inference" not in seconds or work <= 0:
         return rates
     inference = sum(seconds.pop(stage, 0.0) for stage in INFERENCE)

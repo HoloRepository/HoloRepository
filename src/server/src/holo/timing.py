@@ -15,7 +15,8 @@ RAM_INTERVAL = 0.1  # seconds between RAM samples while a stage runs
 class StageTimer:
     """Per stage of one job: seconds, peak device memory and peak RAM. `with timer("inference"): ...`.
 
-    Repeated stages add their seconds and keep the highest peaks. Stages don't nest (each resets the device peak).
+    Repeated stages add their seconds and keep the highest peaks. Stages don't nest (each resets the device peak). A
+    stage that overlapped work done in another thread can also be given what it would have taken alone (`alone`).
     """
 
     def __init__(self, device: Device | None = None) -> None:
@@ -23,6 +24,7 @@ class StageTimer:
         self.seconds: dict[str, float] = {}
         self.device_gb: dict[str, float | None] = {}
         self.ram_gb: dict[str, float] = {}
+        self.alone: dict[str, float] = {}  # per stage that overlapped others: its seconds had it run alone
         self._process = psutil.Process()
 
     @contextmanager
@@ -51,6 +53,7 @@ class StageTimer:
                     "device_gb": self.device_gb.get(stage),
                     "ram_gb": self.ram_gb.get(stage),
                 }
+                | ({"alone_seconds": round(self.alone[stage], 2)} if stage in self.alone else {})
                 for stage, s in self.seconds.items()
             },
             "peak_device_gb": max((g for g in self.device_gb.values() if g is not None), default=None),

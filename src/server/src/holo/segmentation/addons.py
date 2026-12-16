@@ -99,9 +99,10 @@ _BASE_BOXES: list[tuple[slice, ...] | None] | None = None  # the base map's, kep
 # Add-on models run at once per device type, each on its crop of the base map, while the job merges their labels in
 # ADDONS order: the GPU is kept busy through the others' resampling and merging, a third of an add-on's time. Every
 # add-on on 33 public scans (cream, Quadro RTX 6000, 2026-12-15): job 55.6 s one at a time, 41.5 s two at once, 38.9 s
-# three at once; labels the same (Dice within 0.0003), peak GPU memory the same (the base model's). With at most twice
-# that many runs waiting to merge, peak RAM over one at a time is up 0.3 GB on a typical scan and 2.2 GB at the most
-# (8 scans, cream). Elsewhere one at a time: a CPU has no idle time to fill, and PyTorch's MPS aborts the whole process
+# three at once; labels the same (Dice within 0.0003), peak GPU memory the same (the base model's). At most twice that
+# many runs wait to be merged. Over many jobs in one process the extra threads made glibc keep more freed memory
+# (28.6 GB held after 50 jobs, against 21.4 GB one at a time); holo.memory's cap on malloc's arenas brings that to
+# 16-18 GB, and MALLOC_ARENA_MAX=2 where the server starts to 12.9 GB. Elsewhere one at a time: a CPU has no idle time to fill, and PyTorch's MPS aborts the whole process
 # when used from several threads (MPSGraph, Apple silicon Mac). XPU ran 3 at once safely (Arc 140V laptop, 5 scans,
 # labels identical) but no faster than its own run-to-run drift, with RAM up 1.4 GB on a machine left 0.1 GB free: to
 # be tried again on the project's laptops.
@@ -132,13 +133,24 @@ def sharing_runs(
     global _RUNS, _BOXES, _NEAR, _BASE, _BASE_BOXES, _AHEAD
     _RUNS, _BASE = {}, base
     if ct is not None and base is not None and ahead:
-        _AHEAD = _Ahead(ct, base, ahead)
+        try:
+            _AHEAD = _Ahead(ct, base, ahead)
+        except Exception:  # the add-ons still run, one at a time, and each still fails on its own
+            log.warning("Add-on models can't run ahead in this job: running them one at a time", exc_info=True)
     try:
         yield
     finally:
         if _AHEAD is not None:
             _AHEAD.close()
         _RUNS = _BOXES = _NEAR = _BASE = _BASE_BOXES = _AHEAD = None  # the boxes hold their maps: let go of them
+
+
+def ran_ahead(task: str) -> tuple[float, float] | None:
+    """Inside `sharing_runs`: for a task whose model ran ahead, its run's seconds and how long its add-on waited for it.
+    The add-on's stage minus the wait plus the run is what it takes alone: what the time estimates learn."""
+    if _AHEAD is None or task not in _AHEAD.model_seconds or task not in _AHEAD.waited:
+        return None
+    return _AHEAD.model_seconds[task], _AHEAD.waited[task]
 
 
 class _Ahead:
@@ -158,6 +170,8 @@ class _Ahead:
         self.waiting = list(first.values())
         self.order = list(first)
         self.running: dict[str, Future[sitk.Image]] = {}
+        self.model_seconds: dict[str, float] = {}  # per task: its model's run, in its thread
+        self.waited: dict[str, float] = {}  # per task: how long its add-on waited for that run
         self.pool = ThreadPoolExecutor(workers, thread_name_prefix="add-on") if workers > 1 and len(first) > 1 else None
         self.limit = 2 * workers
         self._top_up()
@@ -165,16 +179,26 @@ class _Ahead:
     def _top_up(self) -> None:
         while self.pool is not None and self.waiting and len(self.running) < self.limit:
             addon = self.waiting.pop(0)
-            self.running[addon.task] = self.pool.submit(addon._predict_once, self.ct, self.base)
+            self.running[addon.task] = self.pool.submit(self._timed, addon)
+
+    def _timed(self, addon: TotalSegmentatorAddOn) -> sitk.Image:
+        start = time.perf_counter()
+        try:
+            return addon._predict_once(self.ct, self.base)
+        finally:
+            self.model_seconds[addon.task] = time.perf_counter() - start
 
     def take(self, task: str) -> Future[sitk.Image] | None:
-        """The task's run, started ahead; None when it wasn't (run it now). Runs of tasks before it are let go."""
-        if task not in self.running:
+        """The task's run, started ahead; None when it wasn't (run it now). Runs of tasks before it are let go, and
+        neither it nor they start later."""
+        if task not in self.order:
             return None
-        for passed in self.order[: self.order.index(task)]:
+        done = self.order[: self.order.index(task) + 1]
+        for passed in done[:-1]:
             if (future := self.running.pop(passed, None)) is not None:
                 future.cancel()  # a run already going finishes, unread
-        future = self.running.pop(task)
+        future = self.running.pop(task, None)
+        self.waiting = [addon for addon in self.waiting if addon.task not in done]
         self._top_up()
         return future
 
@@ -536,7 +560,14 @@ class TotalSegmentatorAddOn(AddOn):
         if _RUNS is not None and (run := _RUNS.get(self.task)) is not None and run[0] is ct:
             return run[1]
         ahead = _AHEAD.take(self.task) if _AHEAD is not None and _AHEAD.ct is ct else None
-        found = self._predict_once(ct, label_map) if ahead is None else ahead.result()
+        if ahead is None:
+            found = self._predict_once(ct, label_map)
+        else:
+            start = time.perf_counter()
+            try:
+                found = ahead.result()
+            finally:
+                _AHEAD.waited[self.task] = time.perf_counter() - start
         if _RUNS is not None:
             _RUNS[self.task] = (ct, found)
         return found

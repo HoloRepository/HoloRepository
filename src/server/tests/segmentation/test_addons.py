@@ -897,3 +897,77 @@ def test_add_on_models_run_one_at_a_time_where_not_measured(predict, monkeypatch
     monkeypatch.setattr(TotalSegmentatorAddOn, "segment_box", recorded)
     run_in_order((KidneyAddOn, LiverAddOn), base_map())
     assert names == ["MainThread", "MainThread"]
+
+
+def test_an_add_on_run_ahead_reports_its_models_seconds_and_its_wait(threads):
+    m = heart_map()
+    ct, merged = image(m), image(m)
+    kidney, liver = ready(KidneyAddOn), ready(LiverAddOn)
+    with sharing_runs(merged, ct, [kidney, liver]):
+        kidney.run(ct, merged)
+        model, waited = addons.ran_ahead(kidney.task)
+        assert model >= 0 and waited >= 0
+        assert addons.ran_ahead(liver.task) is None  # not reached yet
+    assert addons.ran_ahead(kidney.task) is None  # after the job
+
+
+def test_an_add_on_reached_before_its_run_started_is_not_run_ahead_later(monkeypatch):
+    import threading
+
+    gate = threading.Event()
+
+    class Fake:
+        device = SimpleNamespace(type="cpu")
+
+        def __init__(self, task):
+            self.task, self.calls = task, 0
+
+        def main_organ_ml(self, _base):
+            return 100.0
+
+        def _predict_once(self, _ct, _base):
+            self.calls += 1
+            gate.wait(5)  # the first runs keep both workers busy
+            return self.task
+
+    monkeypatch.setattr(addons, "ADDON_WORKERS", {"cpu": 2})  # 2 at once, 4 started ahead at most
+    fakes = [Fake(task) for task in "abcdef"]
+    ahead = addons._Ahead(object(), object(), fakes)
+    assert set(ahead.running) == set("abcd") and [f.task for f in ahead.waiting] == ["e", "f"]
+
+    assert ahead.take("f") is None  # reached before its run started (a to e passed): the job runs it now
+    assert ahead.waiting == [] and ahead.running == {}
+    gate.set()
+    ahead.close()
+    assert [f.calls for f in fakes] == [1, 1, 0, 0, 0, 0]  # the two already going finish; nothing else starts
+
+
+def test_a_failure_setting_up_runs_ahead_leaves_the_add_ons_to_run_one_at_a_time(predict, monkeypatch, caplog):
+    def broken(*_args):
+        raise RuntimeError("no volumes")
+
+    monkeypatch.setattr(addons, "ADDON_WORKERS", {"cpu": 3})
+    monkeypatch.setattr(addons.TotalSegmentatorAddOn, "main_organ_ml", broken, raising=True)
+    m = heart_map()
+    ct, merged = image(m), image(m)
+    kidney = ready(KidneyAddOn)
+    with sharing_runs(merged, ct, [kidney, ready(LiverAddOn)]):
+        assert addons._AHEAD is None
+    assert "one at a time" in caplog.text
+
+
+def test_the_pipeline_records_what_an_add_on_run_ahead_takes_alone(threads):
+    from holo.jobs import pipeline, store
+    from holo.timing import StageTimer
+
+    m = heart_map()
+    kidney, liver = ready(KidneyAddOn), ready(LiverAddOn)
+    job = SimpleNamespace(id="job", ct=image(m), addons=("kidney", "liver"))
+    loaded = SimpleNamespace(addons={"kidney": kidney, "liver": liver})
+    timer, outcome = StageTimer(), store.AddonOutcome()
+
+    pipeline._run_addons(job, loaded, image(m), timer, outcome)
+
+    stages = timer.report()["stages"]
+    assert outcome.failed == {}
+    assert all("alone_seconds" in stages[f"add-on {name}"] for name in ("kidney", "liver"))

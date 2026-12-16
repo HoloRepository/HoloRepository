@@ -28,7 +28,7 @@ from holo.processing.meshing import mesh_labels
 from holo.processing.occlusion import Occlusion
 from holo.processing.texturing import LABELS, Tissue
 from holo.segmentation import labels
-from holo.segmentation.addons import ADDONS, AddOn, TotalSegmentatorAddOn, second_labels, sharing_runs
+from holo.segmentation.addons import ADDONS, AddOn, TotalSegmentatorAddOn, ran_ahead, second_labels, sharing_runs
 from holo.segmentation.engines import ENGINES, Engine
 from holo.segmentation.postprocess import clean_up, missing_organs, spine_scale
 from holo.timing import StageTimer
@@ -199,6 +199,9 @@ def _run_each_addon(
         try:
             with timer(f"add-on {name}"):
                 merged = addon.run(job.ct, label_map)
+            if isinstance(addon, TotalSegmentatorAddOn) and (ahead := ran_ahead(addon.task)) is not None:
+                model, waited = ahead  # its model ran in another thread: what it takes alone is what estimates learn
+                timer.alone[f"add-on {name}"] = timer.seconds[f"add-on {name}"] - waited + model
         except Exception as error:
             log.exception("%s add-on failed on job %s", name, job.id)
             outcome.failed[name] = str(error)
