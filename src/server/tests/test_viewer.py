@@ -132,7 +132,7 @@ const applyMode = () => {}, loadRecords = async () => [];
 const statusKinds = [];
 const setStatus = (text, kind = "") => { statuses.push(text); statusKinds.push(kind); };
 const failure = async () => "failed";
-let loading = Promise.resolve();
+let loading = Promise.resolve(), uploads = 0;
 """
 
 
@@ -205,6 +205,44 @@ result = { order, mode, status: statuses.at(-1) };
 """
     )
     assert run_in_node(script) == {"order": ["/files/a-mesh-textured", "volumes, mesh up"], "mode": "3d", "status": ""}
+
+
+def test_an_uploaded_nifti_shows_as_slices_until_its_result_replaces_it():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload")
+        + """
+nv.meshes = [{ id: "old mesh" }];
+const file = new Blob(["not read by the stub"]);
+file.name = "scan.nii.gz";
+await previewUpload(file);
+const during = { volumes: nv.volumes.map((v) => [v.url.slice(0, 5), v.name]), meshes: nv.meshes.length, mode };
+await show({ id: "a" });  // the job is done
+result = { during, after: nv.volumes.map((v) => v.url), mode };
+"""
+    )
+    assert run_in_node(script) == {
+        "during": {"volumes": [["blob:", "scan.nii.gz"]], "meshes": 0, "mode": "slices"},
+        "after": ["/files/a-ct", "/files/a-labels"],
+        "mode": "3d",
+    }
+
+
+def test_a_result_chosen_while_an_upload_is_previewed_stays_on_screen():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload")
+        + """
+const file = new Blob(["x"]);
+file.name = "scan.nii";
+previewUpload(file);
+await show({ id: "b" });  // chosen from the list before the preview's turn
+await loading;
+await later(50);
+result = { volumes: nv.volumes.map((v) => v.url), current };
+"""
+    )
+    assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
 
 
 def test_show_all_makes_every_organ_visible_and_solid_again():

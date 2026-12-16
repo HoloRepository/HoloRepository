@@ -988,6 +988,39 @@ function show(record) {
   return loading;
 }
 
+// A NIfTI being uploaded, shown as slices from the browser's own copy while it uploads and segments; the result
+// replaces it when the job is done. (A DICOM ZIP is unpacked on the server only, so it shows nothing until then.)
+let uploads = 0;
+function previewUpload(file) {
+  clearMeshHover();
+  const id = `upload-${++uploads}`;  // no record has this id, so choosing one stops the preview
+  current = id;
+  renderRecords(lastRecords);
+  loading = loading.catch(() => {}).then(async () => {
+    if (current !== id) return;
+    parts = [];
+    names = {};
+    hiddenLabels.clear();
+    organAlpha.clear();
+    for (const m of [...nv.meshes]) nv.removeMesh(m);
+    while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+    renderOrgans("Organs appear when segmenting finishes.");
+    document.querySelector('[data-mode="3d"]').disabled = true;
+    mode = "slices";
+    applyMode();
+    const url = URL.createObjectURL(file);
+    try {
+      await nv.loadVolumes([{ url, name: file.name, colormap: "gray", cal_min: -160, cal_max: 240 }]);
+    } catch {
+      return;  // a file the browser can't read is still sent: the server says what's wrong with it
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    if (current === id) applyMode();
+  });
+  return loading;
+}
+
 // The mesh first (tens of MB) so the 3D view shows quickly, then the CT and labels for the slices (the CT is hundreds of
 // MB on a fine scan, and isn't compressed).
 async function load(record) {
@@ -1216,6 +1249,7 @@ $("upload").onsubmit = async (event) => {
   $("run").disabled = true;
   try {
     $("scans").hidePopover();
+    if (!file.name.toLowerCase().endsWith(".zip")) previewUpload(file);
     setStatus("Uploading…", "busy");
     const r = await fetch("/new-job", { method: "POST", body: form });
     const body = await r.json();
