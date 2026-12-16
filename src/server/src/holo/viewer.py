@@ -988,6 +988,74 @@ function show(record) {
   return loading;
 }
 
+// A NIfTI being uploaded, shown as slices from the browser's own copy while it uploads and segments; the result
+// replaces it when the job is done. (A DICOM ZIP is unpacked on the server only, so it shows nothing until then.)
+// It goes on screen at once, not after a result still loading in the queue (its CT can take minutes to download);
+// that result's download, landing later, puts it back, so it's shown again once the queue reaches it.
+let uploads = 0;
+function previewUpload(file) {
+  clearMeshHover();
+  const id = `upload-${++uploads}`;  // no record has this id, so choosing one stops the preview
+  current = id;
+  renderRecords(lastRecords);
+  const shown = showPreview(id, file);
+  loading = loading.catch(() => {}).then(async () => {
+    if (!(await shown)) return;  // not read: nothing to put back
+    const onScreen = nv.volumes.length === 1 && nv.volumes[0].holoPreview === id;
+    if (current === id && !onScreen) await showPreview(id, file);
+  });
+  return loading;
+}
+
+// False if the browser couldn't read the file.
+async function showPreview(id, file) {
+  if (current !== id) return true;
+  parts = [];
+  names = {};
+  hiddenLabels.clear();
+  organAlpha.clear();
+  for (const m of [...nv.meshes]) nv.removeMesh(m);
+  while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+  renderOrgans("Organs appear when segmenting finishes.");
+  document.querySelector('[data-mode="3d"]').disabled = true;
+  mode = "slices";
+  applyMode();
+  const url = URL.createObjectURL(file);
+  try {
+    await nv.loadVolumes([{ url, name: file.name, colormap: "gray", cal_min: -160, cal_max: 240 }]);
+  } catch {
+    return false;  // a file the browser can't read is still sent: the server says what's wrong with it
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+  if (current !== id) return true;
+  if (nv.volumes[0]) nv.volumes[0].holoPreview = id;
+  applyMode();
+  return true;
+}
+
+// The upload's result when its job is done: in 3D, even if Slices was chosen during the upload.
+function showFinished(record) {
+  preferredMode = "3d";
+  return show(record);
+}
+
+// An upload's preview, when the scan won't be segmented (rejected, or the job failed): the result that was on screen
+// before comes back, or nothing when there was none. Choosing another result meanwhile already ended it.
+function endPreview(id, previous) {
+  if (current !== id) return loading;
+  if (previous) return show(previous);
+  current = null;
+  loading = loading.catch(() => {}).then(() => {
+    if (current !== null) return;
+    parts = [];
+    for (const m of [...nv.meshes]) nv.removeMesh(m);
+    while (nv.volumes.length) nv.removeVolume(nv.volumes[0]);
+    renderOrgans("No result open.");
+  });
+  return loading;
+}
+
 // The mesh first (tens of MB) so the 3D view shows quickly, then the CT and labels for the slices (the CT is hundreds of
 // MB on a fine scan, and isn't compressed).
 async function load(record) {
@@ -1214,8 +1282,14 @@ $("upload").onsubmit = async (event) => {
   form.append("file_type", file.name.toLowerCase().endsWith(".zip") ? "dicom" : "nifti");
   for (const box of document.querySelectorAll("input[name=addons]:checked")) form.append("addons", box.value);
   $("run").disabled = true;
+  const previous = lastRecords.find((rec) => rec.id === current);
+  let preview = null;
   try {
     $("scans").hidePopover();
+    if (!file.name.toLowerCase().endsWith(".zip")) {
+      previewUpload(file);
+      preview = current;
+    }
     setStatus("Uploading…", "busy");
     const r = await fetch("/new-job", { method: "POST", body: form });
     const body = await r.json();
@@ -1223,10 +1297,11 @@ $("upload").onsubmit = async (event) => {
     await poll(body.id);
     const records = await loadRecords();
     const record = records.find((rec) => rec.id === body.id);
-    if (record) await show(record);
+    if (record) await showFinished(record);
     setStatus("Done.", "done");
   } catch (error) {
-    setStatus(error.message, "error");
+    if (preview) await endPreview(preview, previous).catch(() => {});
+    setStatus(error.message, "error");  // after the result that came back has loaded, so it isn't overwritten
   } finally {
     $("run").disabled = false;
   }
