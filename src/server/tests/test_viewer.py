@@ -264,6 +264,23 @@ result = { early, after: nv.volumes.map((v) => v.name), mode, current: current.s
     assert run_in_node(script) == {"early": ["scan.nii"], "after": ["scan.nii"], "mode": "slices", "current": True}
 
 
+def test_an_upload_opens_in_3d_when_its_job_is_done_after_its_slices():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "showPreview", "showFinished")
+        + """
+const file = new Blob(["x"]);
+file.name = "scan.nii";
+await previewUpload(file);
+preferredMode = "slices";  // Slices chosen while it segments
+const during = mode;
+await showFinished({ id: "a" });
+result = { during, after: mode };
+"""
+    )
+    assert run_in_node(script) == {"during": "slices", "after": "3d"}
+
+
 def test_an_upload_that_fails_brings_back_the_result_shown_before():
     script = (
         VIEWER_STUBS

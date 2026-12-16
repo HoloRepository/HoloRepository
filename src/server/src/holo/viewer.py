@@ -1032,6 +1032,12 @@ async function showPreview(id, file) {
   applyMode();
 }
 
+// The upload's result when its job is done: in 3D, whichever view the preview's slices left chosen.
+function showFinished(record) {
+  preferredMode = "3d";
+  return show(record);
+}
+
 // An upload's preview, when the scan won't be segmented (rejected, or the job failed): the result that was on screen
 // before comes back, or nothing when there was none. Choosing another result meanwhile already ended it.
 function endPreview(id, previous) {
@@ -1289,7 +1295,7 @@ $("upload").onsubmit = async (event) => {
     await poll(body.id);
     const records = await loadRecords();
     const record = records.find((rec) => rec.id === body.id);
-    if (record) await show(record);
+    if (record) await showFinished(record);
     setStatus("Done.", "done");
   } catch (error) {
     if (preview) await endPreview(preview, previous).catch(() => {});
