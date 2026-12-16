@@ -245,6 +245,55 @@ result = { volumes: nv.volumes.map((v) => v.url), current };
     assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
 
 
+def test_an_upload_that_fails_brings_back_the_result_shown_before():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "endPreview")
+        + """
+await show({ id: "a" });
+const file = new Blob(["x"]);
+file.name = "scan.nii";
+previewUpload(file);
+const preview = current;
+await endPreview(preview, { id: "a" });  // the server rejected it
+result = { volumes: nv.volumes.map((v) => v.url), current };
+"""
+    )
+    assert run_in_node(script) == {"volumes": ["/files/a-ct", "/files/a-labels"], "current": "a"}
+
+
+def test_an_upload_that_fails_with_no_result_before_leaves_nothing_on_screen():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "endPreview")
+        + """
+const file = new Blob(["x"]);
+file.name = "scan.nii";
+previewUpload(file);
+await endPreview(current, undefined);
+result = { volumes: nv.volumes.length, meshes: nv.meshes.length, current };
+"""
+    )
+    assert run_in_node(script) == {"volumes": 0, "meshes": 0, "current": None}
+
+
+def test_a_failed_upload_leaves_a_result_chosen_meanwhile_on_screen():
+    script = (
+        VIEWER_STUBS
+        + viewer_functions("show", "load", "loadMesh", "previewUpload", "endPreview")
+        + """
+const file = new Blob(["x"]);
+file.name = "scan.nii";
+previewUpload(file);
+const preview = current;
+await show({ id: "b" });
+await endPreview(preview, { id: "a" });
+result = { volumes: nv.volumes.map((v) => v.url), current };
+"""
+    )
+    assert run_in_node(script) == {"volumes": ["/files/b-ct", "/files/b-labels"], "current": "b"}
+
+
 def test_show_all_makes_every_organ_visible_and_solid_again():
     script = (
         VIEWER_STUBS
