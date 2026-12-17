@@ -2,6 +2,16 @@
 
 FastAPI server that takes a DICOM (zipped) or NIfTI upload, segments it with a selected model, and returns downloadable results, including an `.mz3` mesh for viewing in NiiVue.
 
+- [Setup](#setup)
+  - [Licensed add-ons (optional)](#licensed-add-ons-optional)
+- [Run](#run)
+- [Jobs](#jobs)
+- [Settings and limits](#settings-and-limits)
+- [Tests](#tests)
+- [Label clean-up](#label-clean-up)
+- [Mesh textures](#mesh-textures)
+- [API contract](#api-contract)
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automatically). Pick the command for your machine:
@@ -15,6 +25,32 @@ Requires [uv](https://docs.astral.sh/uv/) (Python 3.14 is installed automaticall
 Always repeat the same extra, or uv swaps torch back to the CPU build.
 
 Disk: about 2 GB for `.venv` on a Mac (more with `cuda` / `xpu`), plus 2 GB of model files downloaded on first start (NV-Segment-CT and the free TotalSegmentator add-ons, 237 MB each; each licensed add-on adds its own once a licence is set).
+
+### Licensed add-ons (optional)
+
+Five add-ons (`coronary_arteries`, `abdominal_arteries`, `venous_sinuses`, `heart_chambers`, `brain_regions`; see [Jobs](#jobs)) use TotalSegmentator models that need a licence number. Everything else works without one. Without a licence these five are left out of every result: `run.json` lists them under `addons.unavailable`, and nothing is downloaded for them.
+
+1. Get your own licence: TotalSegmentator's is [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/); commercial use needs the author's permission. The number looks like `aca_` followed by 14 characters. It is personal and for your own internal use: don't commit it, paste it into an issue or share it, and don't set it on someone else's machine. Someone you share this code with needs their own.
+2. Set `HOLO_TOTALSEG_LICENSE` in the same terminal, then start the server ([Run](#run)):
+
+   ```sh
+   export HOLO_TOTALSEG_LICENSE=aca_XXXXXXXXXXXXXX     # macOS, Linux
+   ```
+
+   ```powershell
+   $env:HOLO_TOTALSEG_LICENSE = "aca_XXXXXXXXXXXXXX"  # Windows PowerShell
+   ```
+
+   When the Windows app starts the server (**Start server** on its Server page), the server gets the app's environment, not a terminal's: set the variable for your Windows user (**Edit environment variables for your account**, or `setx HOLO_TOTALSEG_LICENSE aca_XXXXXXXXXXXXXX` in a terminal), then open the app again.
+3. At startup the server saves the number in `totalsegmentator/config.json` in the data folder (readable by you only) and downloads the five add-ons' models: four of about 240 MB, since `venous_sinuses` and `brain_regions` share one.
+
+You only need the variable once. The saved number stays after you unset it, and a model that has been downloaded isn't checked against the licence again.
+
+**Check it worked:** in `logs/server.log`, the `Ready in … s` line at startup lists the add-ons the server loaded; the five should be among them. If they aren't:
+- The number isn't in the right form: the log says `HOLO_TOTALSEG_LICENSE ignored: not a TotalSegmentator licence number`, and nothing is saved.
+- The licence server rejected the number, or the download failed: the log says `add-on unavailable: weights download failed`, with the error. Jobs list these add-ons under `addons.unavailable` in `run.json`.
+
+**Remove it:** unset the variable and delete `totalsegmentator/config.json` in the data folder. Models already downloaded stay in `totalsegmentator/nnunet/` and keep working until you delete them too.
 
 ## Run
 
@@ -61,7 +97,7 @@ curl -F file=@scan.nii.gz -F file_type=nifti -F addons=kidney -F addons=liver ht
 
 Each vessel add-on keeps only its model's vessels; the lung and neck models' other structures are the `airway_wall` and `larynx` add-ons, and the brain model's regions `brain_regions`. Add-ons of one model share its run: with both ticked, the second takes only its merge. Every add-on leaves out its pieces under 0.05 mL (specks, about 100 per scan from the lung model), except kidney cysts. The last five add-ons write only over their organ (the chambers inside the heart) and empty space, so no neighbouring organ loses voxels to them; the base heart beyond the chambers (where the two models' outlines differ) joins the nearest chamber or the pulmonary artery within 10 mm (further away, a stray scrap, it goes), so no plain heart is left. The brain beyond the `brain_regions` add-on's regions joins the nearest region the same way, unless the regions cover under half of the brain: then the brain is kept beside them; a structure that is part of an organ is listed with it as its `parent` in `labels.json`. In the viewer they are under **Circulatory system add-ons** (Cardiac anatomy, the heart chambers add-on, and every vessel add-on) and **Other structure add-ons**, two dropdowns: each one's box ticks all its add-ons, and opening it picks single ones. In the organ list, the heart's parts are one **Heart** group, like the lung lobes: its box shows or hides them all.
 
-The licensed add-ons' weights come from TotalSegmentator's licence server: [free for non-commercial use](https://backend.totalsegmentator.com/license-academic/), commercial use needs the author's permission. Without a licence they are reported as unavailable (`run.json`, `addons.unavailable`) and nothing is downloaded. To use them, set `HOLO_TOTALSEG_LICENSE` to your licence number where the server starts; at startup it is saved in `<data folder>/totalsegmentator/config.json` (readable by you only) and their four models are downloaded once. The free licence is personal and for your own internal use: don't commit the number or share it, and don't set it on someone else's machine.
+The add-ons marked *TotalSegmentator licence* need a licence number to download their models; see [Licensed add-ons](#licensed-add-ons-optional) to set one up. Without one they are reported as unavailable (`run.json`, `addons.unavailable`).
 
 Each job writes to `jobs/<id>/` in the data folder:
 
@@ -90,7 +126,7 @@ While a job waits or runs, `GET /job-status` also gives `queue_position` and `et
 | `HOLO_MAX_EXTRACTED_MB` | `16384` | largest a ZIP's contents, or a `.nii.gz` image, may be once unpacked |
 | `HOLO_MAX_ZIP_FILES` | `50000` | most files a DICOM ZIP may hold |
 | `HOLO_JOB_LIMIT_WITHOUT_ESTIMATE_MIN` | `120` | time limit for a job with no estimate (see below) |
-| `HOLO_TOTALSEG_LICENSE` | unset | your TotalSegmentator licence number, for the licensed add-ons (see Jobs) |
+| `HOLO_TOTALSEG_LICENSE` | unset | your TotalSegmentator licence number, for the licensed add-ons (see [Licensed add-ons](#licensed-add-ons-optional)) |
 
 The voxel limit is a memory guard: 200 M is just above the largest scan tested (512 × 512 × 734 = 192.4 M voxels, which ran within 8 GB of GPU memory). Raise or lower it per machine with the variable; to change the default, edit `MAX_VOXELS` in `src/holo/settings.py` and this table. Every `HOLO_` variable is read in that file. The upload limits are disk guards: one series is under 0.5 GB unpacked (200 M voxels of 2-byte pixels), but a whole study exported in one ZIP (several contrast phases at 0.6 mm, reformats) can pass 2 GB and 10,000 files, and the server picks one series from it. They stop a runaway upload or a ZIP bomb, which unpacks to terabytes, without refusing real studies. A new limit should follow the same pattern (a `HOLO_` variable, a default with its reason here, and `413`).
 
