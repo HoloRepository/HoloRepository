@@ -30,3 +30,23 @@ export function zoomOnScroll(canvas, options, modes, wantsZoom, later = (run) =>
     later(() => { options.dragMode = modes.windowing })
   }, { capture: true })
 }
+
+/**
+ * Where the 3D model goes after a drag of `dx`, `dy` canvas pixels (right and down) in a 3D view, so it moves with
+ * the pointer. `position` is NiiVue's offset of the model in front of the camera, in mm (`nv.position`); NiiVue
+ * mirrors x. `view` is the 3D view's size in canvas pixels, NiiVue's `furthestFromPivot` and its 3D zoom
+ * (`volScaleMultiplier`).
+ *
+ * @param {number[]} position [x, y, z] in mm
+ * @param {number} dx
+ * @param {number} dy
+ * @param {{ width: number, height: number, furthestFromPivot: number, zoom: number }} view
+ * @returns {number[]}
+ */
+export function panIn3D(position, dx, dy, { width, height, furthestFromPivot, zoom }) {
+  if (!(width > 0 && height > 0 && zoom > 0)) return [...position]
+  // NiiVue shows 0.8 × furthestFromPivot / zoom mm each side of the middle, along the shorter side (calculateMvpMatrix).
+  const half = (0.8 * furthestFromPivot) / zoom
+  const mmPerPixel = width >= height ? (2 * half) / height : (2 * half) / width
+  return [position[0] - dx * mmPerPixel, position[1] - dy * mmPerPixel, position[2]]
+}

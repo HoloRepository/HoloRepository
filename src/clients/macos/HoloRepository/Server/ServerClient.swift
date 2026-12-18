@@ -148,12 +148,6 @@ nonisolated struct ServerClient: Sendable {
         url("files").appending(path: fileID)
     }
 
-    /// Where each organ is in a finished job's 3D model (`GET /viewer/mesh-parts/{job}`), so single
-    /// organs can be hidden in 3D. Older servers don't have it.
-    func meshPartsURL(_ jobID: String) -> URL {
-        url("viewer/mesh-parts").appending(path: jobID)
-    }
-
     // MARK: - Helpers
 
     private func url(_ path: String) -> URL {
@@ -252,14 +246,55 @@ extension ServerClient {
 
     /// Optional extra models the server runs after the main one.
     nonisolated enum Addon: String, CaseIterable, Codable, Sendable, Identifiable {
-        case kidney, liver
+        case kidney, liver, heartChambers = "heart_chambers", lungVessels = "lung_vessels",
+             airwayWall = "airway_wall", neckVessels = "neck_vessels", larynx,
+             coronaryArteries = "coronary_arteries", abdominalArteries = "abdominal_arteries",
+             venousSinuses = "venous_sinuses", brainRegions = "brain_regions", headGlands = "head_glands"
 
         var id: String { rawValue }
+
+        /// How the sheet lists the add-ons.
+        enum Group: CaseIterable {
+            case circulatory, structures
+
+            var title: String {
+                switch self {
+                case .circulatory: "Blood vessels and heart"
+                case .structures: "Other structures"
+                }
+            }
+        }
+
+        var group: Group {
+            switch self {
+            case .kidney, .airwayWall, .larynx, .brainRegions, .headGlands: .structures
+            case .liver, .heartChambers, .lungVessels, .neckVessels, .coronaryArteries, .abdominalArteries,
+                 .venousSinuses: .circulatory
+            }
+        }
+
+        /// True if the server needs a TotalSegmentator licence to run it.
+        var needsLicence: Bool {
+            switch self {
+            case .heartChambers, .coronaryArteries, .abdominalArteries, .venousSinuses, .brainRegions: true
+            case .kidney, .liver, .lungVessels, .airwayWall, .neckVessels, .larynx, .headGlands: false
+            }
+        }
 
         var title: String {
             switch self {
             case .kidney: "Kidney cysts"
             case .liver: "Liver vessels"
+            case .heartChambers: "Heart chambers and pulmonary artery"
+            case .lungVessels: "Lung arteries and veins"
+            case .airwayWall: "Airway wall"
+            case .neckVessels: "Neck arteries and veins"
+            case .larynx: "Larynx, hyoid and cartilages"
+            case .coronaryArteries: "Coronary arteries"
+            case .abdominalArteries: "Abdominal arteries"
+            case .venousSinuses: "Brain venous sinuses"
+            case .brainRegions: "Brain regions"
+            case .headGlands: "Eyes, optic nerves, glands and cavities"
             }
         }
 
@@ -267,6 +302,16 @@ extension ServerClient {
             switch self {
             case .kidney: "Also find cysts in the kidneys. Skipped if the scan has no kidneys."
             case .liver: "Also find the blood vessels in the liver. Skipped if the scan has no liver."
+            case .heartChambers: "Also find the heart's chambers and the pulmonary artery. Skipped if the scan has no heart."
+            case .lungVessels: "Also find the lung arteries and veins. Skipped if the scan has no lung."
+            case .airwayWall: "Also find the wall of the bronchi. Skipped if the scan has no lung."
+            case .neckVessels: "Also find the internal carotid arteries and internal jugular veins. Skipped if the scan has no neck."
+            case .larynx: "Also find the larynx, the hyoid and its cartilages, and parts of the skull. Skipped if the scan has no neck."
+            case .coronaryArteries: "Also find the coronary arteries. Skipped if the scan has no heart."
+            case .abdominalArteries: "Also find the celiac trunk, the superior mesenteric artery and the renal arteries. Skipped if the scan has no kidneys."
+            case .venousSinuses: "Also find the venous sinuses of the brain. Skipped if the scan has no brain."
+            case .brainRegions: "Also find 15 regions of the brain, such as the lobes, cerebellum and brainstem. Skipped if the scan has no brain."
+            case .headGlands: "Also find the eyes, optic nerves, salivary glands, nasal cavities and palate. Skipped if the scan has no skull."
             }
         }
     }
@@ -274,15 +319,30 @@ extension ServerClient {
 
 // MARK: - Errors
 
+/// The `code` values the server sends with an error. The app checks these, never the words of the message.
+nonisolated enum ErrorCode {
+    static let unreadableScan = "unreadable_scan"
+    static let scanTooLarge = "scan_too_large"
+    static let uploadTooLarge = "upload_too_large"
+    static let jobNotFound = "job_not_found"
+    static let recordNotFound = "record_not_found"
+    static let fileNotFound = "file_not_found"
+    static let jobNotFinished = "job_not_finished"
+    static let fileInUse = "file_in_use"
+}
+
 /// A problem talking to the server, with a message to show the user.
 nonisolated struct ServerError: LocalizedError, Sendable {
     let message: String
     /// The HTTP status, when the server answered with an error.
     var status: Int?
+    /// What the server says went wrong, for the app to check (see `ErrorCode`). Nil when it sent none.
+    var code: String?
 
-    init(_ message: String, status: Int? = nil) {
+    init(_ message: String, status: Int? = nil, code: String? = nil) {
         self.message = message
         self.status = status
+        self.code = code
     }
 
     var errorDescription: String? { message }
@@ -303,11 +363,11 @@ nonisolated struct ServerError: LocalizedError, Sendable {
         }
     }
 
-    /// FastAPI sends errors as `{"detail": "…"}`, or a list of validation problems.
+    /// The server sends errors as `{"detail": "…", "code": "…"}`, or FastAPI's list of validation problems.
     init(status: Int, body: Data) {
         let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
         if let detail = object?["detail"] as? String, !detail.isEmpty {
-            self.init(detail, status: status)
+            self.init(detail, status: status, code: object?["code"] as? String)
         } else if let list = object?["detail"] as? [[String: Any]],
                   case let messages = list.compactMap({ $0["msg"] as? String }), !messages.isEmpty {
             self.init(messages.joined(separator: "; "), status: status)

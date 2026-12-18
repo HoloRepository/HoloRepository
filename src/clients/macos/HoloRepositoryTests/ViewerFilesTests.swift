@@ -18,7 +18,7 @@ final class ViewerFilesTests {
         configuration.setURLSchemeHandler(files, forURLScheme: ViewerSchemeHandler.scheme)
         webView = WKWebView(frame: .zero, configuration: configuration)
         // A small page of the app's own, so what it fetches comes from the same place.
-        webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "labels.json")))
+        webView.load(URLRequest(url: ViewerSchemeHandler.appURL(for: "index.html")))
         #expect(await waitUntil(20) { !self.webView.isLoading && self.webView.url != nil })
     }
 
@@ -50,11 +50,16 @@ final class ViewerFilesTests {
     @Test func thePagesOwnFilesAreServedWithTheirTypes() async throws {
         #expect(try await fetch(ViewerSchemeHandler.appURL(for: "index.html")).type == "text/html; charset=utf-8")
         #expect(try await fetch(ViewerSchemeHandler.appURL(for: "viewer.js")).type == "text/javascript")
-        let names = try await fetch(ViewerSchemeHandler.appURL(for: "labels.json"))
-        #expect(names.status == 200 && names.type == "application/json")
-        #expect(names.text.contains(#""name": "liver""#))
         #expect(try await fetch(ViewerSchemeHandler.appURL(for: "textures/liver.jpg")).type == "image/jpeg")
         #expect(try await fetch(ViewerSchemeHandler.appURL(for: "missing.js")).status == 404)
+    }
+
+    @Test func labelsJsonIsNotShipped() async throws {
+        // The names come from each result's own label table, so the app carries no copy.
+        let folder = try #require(Bundle.main.resourceURL).appendingPathComponent("WebViewer")
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("viewer.js").path))
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("labels.json").path))
+        #expect(try await fetch(ViewerSchemeHandler.appURL(for: "labels.json")).status == 404)
     }
 
     @Test func nothingOutsideTheViewersFolderIsServed() async throws {

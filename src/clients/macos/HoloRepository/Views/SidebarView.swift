@@ -126,6 +126,8 @@ struct SidebarView: View {
                             Button("Remove from List") { model.removeFromRecents(scan) }
                         }
                 }
+                // Dragging changes the order, which is saved. Only within this section: each has its own list.
+                .onMove { model.moveUnsegmentedScans(fromOffsets: $0, toOffset: $1) }
             }
             Section("Segmented Scans") {
                 if serverJobs.jobs.isEmpty {
@@ -167,6 +169,7 @@ struct SidebarView: View {
                             }
                         }
                 }
+                .onMove { serverJobs.move(fromOffsets: $0, toOffset: $1) }
             }
         }
         .onDeleteCommand {

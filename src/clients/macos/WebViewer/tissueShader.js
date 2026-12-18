@@ -1,16 +1,12 @@
 // The shader and textures that draw the server's 3D models, copied from the server's own viewer
 // (src/server/src/holo/viewer.py) so a model looks the same here. When the server's look changes,
-// copy the new shader, TISSUES and the constants from there (the constants are what
-// `_tissue_glsl()` prints).
+// copy the new shader and the constants from there (the constants are what `_tissue_glsl()` prints), and
+// update TISSUES in labels.js.
 //
-// The server writes each model in two styles with the same shape:
-// - Coloured: one flat colour per tissue, in the vertex colours.
-// - Textured: per vertex, ambient light in red and the tissue's index (into TISSUES) in green.
-//   The shader draws that tissue's texture per pixel, projected along the three axes in mm.
+// The server writes each model with, per vertex, ambient light in red and the tissue's index (into
+// TISSUES) in green. The shader draws that tissue's texture per pixel, projected along the three axes in mm.
 
-/** Texture array layers, in the server's Tissue order. */
-const TISSUES = ['liver', 'spleen', 'kidney', 'pancreas', 'adrenal', 'thyroid', 'prostate', 'gallbladder', 'heart',
-  'muscle', 'bone', 'lung', 'gut', 'bladder', 'artery', 'vein', 'nerve', 'brain', 'other']
+import { TISSUES } from './labels.js'
 
 const TISSUE_GLSL = `const int TISSUE_COUNT = 19;
 const vec3 TINT[19] = vec3[19](vec3(0.588, 0.235, 0.196), vec3(0.510, 0.196, 0.275), vec3(0.667, 0.314, 0.275), vec3(0.882, 0.725, 0.549), vec3(0.843, 0.667, 0.314), vec3(0.627, 0.314, 0.255), vec3(0.804, 0.627, 0.549), vec3(0.373, 0.490, 0.255), vec3(0.549, 0.196, 0.176), vec3(0.706, 0.275, 0.275), vec3(0.902, 0.863, 0.765), vec3(0.882, 0.588, 0.627), vec3(0.824, 0.588, 0.510), vec3(0.882, 0.765, 0.725), vec3(0.725, 0.235, 0.227), vec3(0.314, 0.282, 0.529), vec3(0.922, 0.863, 0.686), vec3(0.843, 0.706, 0.686), vec3(0.784, 0.667, 0.588));
@@ -19,7 +15,7 @@ const float RELIEF[19] = float[19](0.350, 0.400, 0.400, 0.900, 0.700, 0.500, 0.4
 const float GLOSS[19] = float[19](0.900, 0.700, 0.750, 0.400, 0.400, 0.600, 0.500, 1.000, 0.800, 0.550, 0.250, 0.800, 0.900, 0.800, 0.800, 0.800, 0.500, 0.800, 0.600);
 const float TRANSLUCENCY[19] = float[19](0.450, 0.500, 0.500, 0.600, 0.500, 0.550, 0.600, 0.800, 0.450, 0.500, 0.300, 0.750, 0.750, 0.800, 0.600, 0.700, 0.500, 0.700, 0.600);`
 
-// Softer than NiiVue's default mesh shading. View space: the camera looks along z. Both styles share a
+// Softer than NiiVue's default mesh shading. View space: the camera looks along z. The model has a
 // key light from above and in front, a weak cool fill from below and sky/ground ambient.
 const SHADER = `#version 300 es
 precision highp int;
@@ -31,7 +27,6 @@ uniform sampler2DArray tissueColour;   // sRGB, decoded to linear when sampled
 uniform sampler2DArray tissueNormal;
 uniform sampler2DArray tissueSurface;  // R wetness, G cavity, B height
 uniform float texturesReady;
-uniform float textured;  // 1 while the model shown is the textured style
 in vec4 vClr;
 in vec3 vN;
 in vec4 vP;
@@ -46,16 +41,6 @@ const float MACRO_SCALE = 0.23;  // the second colour sample's repeat, relative 
 vec3 triplanar(sampler2DArray maps, vec2 ux, vec2 uy, vec2 uz, float layer, vec3 w) {
   return texture(maps, vec3(ux, layer)).rgb * w.x + texture(maps, vec3(uy, layer)).rgb * w.y
        + texture(maps, vec3(uz, layer)).rgb * w.z;
-}
-
-vec4 shadeColoured(vec3 n) {
-  float k = max((dot(n, KEY) + 0.15) / 1.15, 0.0);
-  float f = max((dot(n, FILL) + 0.3) / 1.3, 0.0);
-  vec3 ambient = mix(vec3(0.5, 0.47, 0.47), vec3(0.85, 0.85, 0.88), dot(n, vec3(0.0, 1.0, 0.0)) * 0.5 + 0.5);
-  vec3 lit = vClr.rgb * (0.28 * ambient + 0.72 * k + 0.14 * f * vec3(0.9, 0.95, 1.05));
-  float sheen = 0.08 * pow(max(dot(reflect(KEY, n), vec3(0.0, 0.0, 1.0)), 0.0), 48.0);
-  float rim = 1.0 - abs(vN.z);
-  return vec4(lit * (1.0 - 0.25 * rim * rim) + sheen, opacity);
 }
 
 vec4 shadeTextured(vec3 n) {
@@ -114,15 +99,15 @@ vec4 shadeTextured(vec3 n) {
 
 void main() {
   vec3 n = normalize(vN);
-  color = textured > 0.5 ? shadeTextured(n) : shadeColoured(n);
+  color = shadeTextured(n);
 }`
 
 // Texture units NiiVue leaves alone (11-15 are only used by its drawing tools).
 const COLOUR_UNIT = 13, NORMAL_UNIT = 14, SURFACE_UNIT = 15
 
 /**
- * Adds the model shader to NiiVue. Returns its index, and functions to tell it which style is
- * shown and to load the textures (once, the first time a textured model is shown).
+ * Adds the model shader to NiiVue. Returns its index, and a function to load the textures (once, the
+ * first time a textured model is shown).
  */
 export function addTissueShader(nv) {
   const index = nv.setCustomMeshShader(SHADER, 'Tissue')
@@ -136,10 +121,6 @@ export function addTissueShader(nv) {
   let texturesLoading = null
   return {
     index,
-    setTextured(on) {
-      gl.useProgram(program())
-      gl.uniform1f(gl.getUniformLocation(program(), 'textured'), on ? 1 : 0)
-    },
     /** Until they load (or if they can't), textured models are drawn in each tissue's flat colour. */
     loadTextures() {
       texturesLoading ??= (async () => {

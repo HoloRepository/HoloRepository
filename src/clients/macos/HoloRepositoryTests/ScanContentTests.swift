@@ -105,7 +105,7 @@ struct ScanContentTests {
         let scan = Scan(name: "CT", format: .dicom, modality: "CT", summary: "", imageFiles: [])
         #expect(scan.symbol == "square.stack.3d.up")
         #expect(Scan(name: "CT", format: .nifti, modality: "", summary: "", imageFiles: []).symbol == "cube")
-        #expect(ServerClient.Addon.allCases.map(\.title) == ["Kidney cysts", "Liver vessels"])
+        #expect(ServerClient.Addon.allCases.map(\.title).prefix(2) == ["Kidney cysts", "Liver vessels"])
         #expect(ServerClient.Addon.allCases.allSatisfy { !$0.help.isEmpty && $0.id == $0.rawValue })
     }
 }

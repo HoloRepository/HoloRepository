@@ -1,4 +1,4 @@
-// The server's table of where each organ is in a result's 3D model (`GET /viewer/mesh-parts/{job}`).
+// The server's table of where each organ is in a result's 3D model (the record's `mesh_parts` file).
 // Kept apart from viewer.js, which needs a web page and NiiVue, so the tests can run it on their own.
 
 /**

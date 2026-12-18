@@ -195,6 +195,81 @@ final class ViewerPageTests {
         #expect(viewer.status == .ready) // the page took every change without an error
     }
 
+    /// Drags from the middle of the canvas by `dx`, `dy` CSS pixels, as the mouse would, and returns where the 3D view is moved to.
+    private func dragAcrossTheMiddle(_ viewer: ViewerController, dx: Double, dy: Double) async throws -> [Double] {
+        let script = """
+            const canvas = document.getElementById('gl')
+            const rect = canvas.getBoundingClientRect()
+            const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+            canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: x, clientY: y, button: 0, buttons: 1, bubbles: true, cancelable: true }))
+            window.dispatchEvent(new MouseEvent('mousemove', { clientX: x + dx, clientY: y + dy, bubbles: true }))
+            window.dispatchEvent(new MouseEvent('mouseup', { clientX: x + dx, clientY: y + dy, button: 0, bubbles: true }))
+            return window.holo.modelOffset()
+            """
+        let offset = try await viewer.webView.callAsyncJavaScript(script, arguments: ["dx": dx, "dy": dy], in: nil, contentWorld: .page)
+        return (offset as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } ?? []
+    }
+
+    @Test func panMovesThe3DViewAndResetPutsItBack() async throws {
+        let viewer = await makeViewer()
+        viewer.load(try niftiScan())
+        #expect(await loaded(viewer))
+        viewer.setLayout(.render)
+
+        viewer.setTool(.crosshair) // Point turns the model instead
+        #expect(try await dragAcrossTheMiddle(viewer, dx: 40, dy: 0) == [0, 0, 0])
+
+        viewer.setTool(.pan)
+        let moved = try await dragAcrossTheMiddle(viewer, dx: 40, dy: 20)
+        #expect(moved.count == 3)
+        #expect(moved[0] < 0 && moved[1] < 0 && moved[2] == 0) // right and down (NiiVue mirrors x)
+
+        viewer.resetView()
+        try await Task.sleep(for: .milliseconds(50))
+        let offset = try await viewer.webView.callAsyncJavaScript("return window.holo.modelOffset()", arguments: [:], in: nil, contentWorld: .page)
+        #expect((offset as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue } == [0, 0, 0])
+        #expect(viewer.status == .ready)
+    }
+
+    @Test func panKeepsMovingTheModelWhenTheDragLeavesThe3DView() async throws {
+        try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job())
+            #expect(await loaded(viewer))
+            viewer.setLayout(.multiplanar)
+            viewer.setTool(.pan)
+            // Starts in the middle of the 3D view, then goes left out of the window, further, and back.
+            let script = """
+                const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+                let view = null
+                for (let i = 0; i < 30 && !view; i++) { await wait(100); view = window.holo.modelViewport() }
+                if (!view) return null
+                const canvas = document.getElementById('gl')
+                const rect = canvas.getBoundingClientRect()
+                const x = rect.left + (view[0] + view[2] / 2) * rect.width / canvas.width
+                const y = rect.top + (canvas.height - 1 - (view[1] + view[3] / 2)) * rect.height / canvas.height
+                const across = []
+                const move = (clientX) => {
+                  window.dispatchEvent(new MouseEvent('mousemove', { clientX, clientY: y, bubbles: true }))
+                  across.push(window.holo.modelOffset()[0])
+                }
+                canvas.dispatchEvent(new MouseEvent('mousedown', { clientX: x, clientY: y, button: 0, buttons: 1, bubbles: true, cancelable: true }))
+                move(-20)
+                move(-60)
+                move(x)
+                window.dispatchEvent(new MouseEvent('mouseup', { clientX: x, clientY: y, button: 0, bubbles: true }))
+                return across
+                """
+            let result = try await viewer.webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+            let across = try #require((result as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue })
+            try #require(across.count == 3)
+            // Left moves the model left, which NiiVue keeps as a larger x; it keeps up outside the window, and comes back.
+            #expect(across[0] > 0)
+            #expect(across[1] > across[0])
+            #expect(abs(across[2]) < 0.001)
+        }
+    }
+
     @Test func windowNumbersHaveAsManyDecimalsAsTheScanNeeds() async throws {
         let viewer = await makeViewer()
         #expect(viewer.windowNumber(40.4) == "40") // no scan: as for CT
@@ -221,20 +296,82 @@ final class ViewerPageTests {
         let standard: [String: PretendServer.Reply] = [
             "/files/ct1": .file(TestNifti.ct),
             "/files/lab1": .file(labels),
-            "/files/tab1": .json(#"{"1": {"name": "liver", "ml": 1520.5}, "3": {"name": "spleen", "ml": 210}, "6": {"name": "aorta"}}"#),
+            "/files/tab1": .json(#"{"1": {"name": "liver", "ml": 1520.5, "tissue": "liver"}, "3": {"name": "spleen", "ml": 210, "tissue": "spleen"}, "6": {"name": "aorta", "tissue": "artery"}}"#),
             "/files/mesh1": .file(mesh.model),
-            "/viewer/mesh-parts/srv1": .json(mesh.parts),
+            "/files/abc-mesh_parts": .json(mesh.parts),
         ]
         let replies = standard.merging(files) { _, new in new }
         return { request in replies[request.url.path] ?? .notFound }
     }
 
     private func job(_ files: [(id: String, type: String, style: String?)] = [("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil),
-                                                                             ("tab1", "label_table", nil), ("mesh1", "mz3", "textured")],
+                                                                             ("tab1", "label_table", nil), ("mesh1", "mz3", "textured"),
+                                                                             ("abc-mesh_parts", "mesh_parts", nil)],
                      server: URL = PretendServer.address) -> ServerJob {
         var job = ServerJob.make(serverID: "srv1", state: .done, server: server)
         job.resultFiles = files.map { ServerClient.FileRecord(id: $0.id, fileType: $0.type, meshStyle: $0.style) }
         return job
+    }
+
+    @Test func organsAreGroupedByTheirTissue() async throws {
+        let job = job()
+        let table = #"{"1": {"name": "aorta", "tissue": "artery"}, "3": {"name": "right rib 5", "tissue": "bone"}, "6": {"name": "left kidney cyst", "tissue": "other"}}"#
+        try await PretendServer.run(Self.result(files: ["/files/tab1": .json(table)])) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job)
+            #expect(await loaded(viewer))
+            let groups = OrganGroup.grouping(viewer.organs)
+            #expect(groups.map(\.name) == ["Blood Vessels", "Bones", "Other Structures"])
+            #expect(groups.map { $0.allOrgans.map(\.name) } == [["Aorta"], ["Right rib 5"], ["Left kidney cyst"]])
+        }
+    }
+
+    @Test func anUnknownOrMissingTissueIsListedUnderOtherStructures() async throws {
+        let job = job()
+        let table = #"{"1": {"name": "liver", "tissue": "cartilage"}, "3": {"name": "spleen"}, "6": {"name": "aorta", "tissue": "artery"}}"#
+        try await PretendServer.run(Self.result(files: ["/files/tab1": .json(table)])) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job)
+            #expect(await loaded(viewer))
+            #expect(viewer.organs.map(\.tissue) == ["artery", "other", "other"])
+            #expect(OrganGroup.grouping(viewer.organs).map(\.name) == ["Blood Vessels", "Other Structures"])
+        }
+    }
+
+    @Test func meshPartsComeFromTheRecordsFile() async throws {
+        let requests = try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job())
+            #expect(await loaded(viewer))
+            #expect(viewer.hidesOrgansIn3D)
+        }
+        #expect(requests.contains { $0.url.path == "/files/abc-mesh_parts" })
+        #expect(!requests.contains { $0.url.path.hasPrefix("/viewer/mesh-parts") })
+    }
+
+    @Test func noMeshPartsFileMeansNoParts() async throws {
+        let requests = try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("tab1", "label_table", nil), ("mesh1", "mz3", "textured")]))
+            #expect(await loaded(viewer))
+            #expect(viewer.showsMesh)
+            #expect(!viewer.hidesOrgansIn3D)
+        }
+        #expect(requests.contains { $0.url.path == "/files/mesh1" })
+        #expect(!requests.contains { $0.url.path == "/files/abc-mesh_parts" || $0.url.path.hasPrefix("/viewer/mesh-parts") })
+    }
+
+    @Test func badMeshPartsLeaveTheMeshShown() async throws {
+        for reply in [PretendServer.Reply.notFound, .json("not json")] {
+            try await PretendServer.run(Self.result(files: ["/files/abc-mesh_parts": reply])) {
+                let viewer = await makeViewer()
+                viewer.loadResult(job())
+                #expect(await loaded(viewer))
+                #expect(viewer.showsMesh)
+                #expect(!viewer.hidesOrgansIn3D) // organs can't be hidden one by one in 3D
+                #expect(viewer.organs.count == 3)
+            }
+        }
     }
 
     @Test func aResultShowsTheOrgansTheServerFound() async throws {
@@ -249,7 +386,7 @@ final class ViewerPageTests {
             #expect(viewer.organs.map(\.tissue) == ["artery", "liver", "spleen"])
             #expect(viewer.organs.map(\.millilitres) == [nil, 1520.5, 210])
             #expect(viewer.hidesOrgansIn3D)
-            #expect(viewer.shownMeshStyle == .textured)
+            #expect(viewer.showsMesh)
             #expect(viewer.looksLikeCT)
             #expect(viewer.loadedScan == nil)
 
@@ -295,7 +432,33 @@ final class ViewerPageTests {
             viewer.updateLoadedResult(renamed)
             #expect(viewer.loadedResult?.displayName == "Liver check")
         }
-        #expect(Set(requests.map(\.url.path)).isSuperset(of: ["/files/ct1", "/files/lab1", "/files/tab1", "/files/mesh1", "/viewer/mesh-parts/srv1"]))
+        #expect(Set(requests.map(\.url.path)).isSuperset(of: ["/files/ct1", "/files/lab1", "/files/tab1", "/files/mesh1", "/files/abc-mesh_parts"]))
+        #expect(!requests.contains { $0.url.path.hasPrefix("/viewer/mesh-parts") })
+    }
+
+    /// How many loaded files NiiVue still keeps a note of, with the whole file in it.
+    private func imagesKept(_ viewer: ViewerController) async throws -> Int {
+        let count = try await viewer.webView.callAsyncJavaScript("return window.holo.imagesKept()", arguments: [:], in: nil, contentWorld: .page)
+        return (count as? NSNumber)?.intValue ?? -1
+    }
+
+    @Test func openingOneThingAfterAnotherDoesNotKeepTheOldFiles() async throws {
+        let job = job()
+        _ = try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            for _ in 0..<3 {
+                viewer.load(try niftiScan())
+                #expect(await waitUntil(20) { viewer.status == .ready && viewer.loadedScan != nil })
+                #expect(try await imagesKept(viewer) == 1) // the scan shown, nothing from before
+                viewer.loadResult(job)
+                #expect(await waitUntil(20) { viewer.status == .ready && viewer.loadedResult != nil })
+                #expect(try await imagesKept(viewer) == 2) // its CT and label map
+            }
+            viewer.unload()
+            #expect(await waitUntil { viewer.status == .idle })
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(try await imagesKept(viewer) == 0)
+        }
     }
 
     @Test func aResultSeenAMomentAgoIsShownFromMemory() async throws {
@@ -318,28 +481,55 @@ final class ViewerPageTests {
         #expect(requests.filter { $0.url.path == "/files/ct1" }.count == 2)
     }
 
-    @Test func anOlderResultUsesTheAppsOwnNamesAndHasNoModel() async throws {
+    @Test func organNamesComeOnlyFromTheResultsTable() async throws {
+        // The app has no names of its own: a label the table doesn't list is only a number.
+        let table = #"{"1": {"name": "liver", "tissue": "liver"}, "3": {"name": "spleen", "tissue": "spleen"}}"#
+        try await PretendServer.run(Self.result(files: ["/files/tab1": .json(table)])) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("tab1", "label_table", nil)]))
+            #expect(await loaded(viewer))
+            #expect(viewer.organs.map(\.name) == ["Liver", "Spleen", "Structure 6"])
+            #expect(viewer.organs.map(\.tissue) == ["liver", "spleen", "other"])
+            #expect(!viewer.hidesOrgansIn3D)
+            #expect(!viewer.showsMesh)
+        }
+    }
+
+    @Test func aResultWithoutATableNamesEveryLabelByItsNumber() async throws {
         try await PretendServer.run(Self.result()) {
             let viewer = await makeViewer()
             viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil)]))
             #expect(await loaded(viewer))
-            #expect(viewer.organs.map(\.name) == ["Aorta", "Liver", "Spleen"]) // from the app's copy of the names
+            #expect(viewer.organs.map(\.name) == ["Structure 1", "Structure 3", "Structure 6"])
             #expect(viewer.organs.allSatisfy { $0.millilitres == nil })
-            #expect(!viewer.hidesOrgansIn3D)
-            #expect(viewer.shownMeshStyle == nil)
         }
     }
 
     @Test func aModelThatDoesNotMatchItsTableStillShows() async throws {
-        let wrongTable: [String: PretendServer.Reply] = ["/viewer/mesh-parts/srv1": .json(#"[{"label": 1, "first_face": 0, "face_count": 2}]"#)]
-        try await PretendServer.run(Self.result(files: wrongTable)) {
+        let wrongTable: [String: PretendServer.Reply] = ["/files/abc-mesh_parts": .json(#"[{"label": 1, "first_face": 0, "face_count": 2}]"#)]
+        let requests = try await PretendServer.run(Self.result(files: wrongTable)) {
             let viewer = await makeViewer()
-            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("mesh1", "mz3", "coloured")]))
+            viewer.loadResult(job())
             #expect(await loaded(viewer))
-            #expect(viewer.shownMeshStyle == .coloured)
+            #expect(viewer.showsMesh)
             #expect(!viewer.hidesOrgansIn3D) // organs can't be hidden one by one in 3D
             #expect(viewer.organs.count == 3)
         }
+        #expect(requests.contains { $0.url.path == "/files/abc-mesh_parts" }) // the table was read, and didn't match
+    }
+
+    @Test func aRecordWithOnlyAColouredMeshShowsNoMesh() async throws {
+        let requests = try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("tab1", "label_table", nil),
+                                   ("mesh1", "mz3", "coloured"), ("abc-mesh_parts", "mesh_parts", nil)]))
+            #expect(await loaded(viewer))
+            #expect(!viewer.showsMesh)
+            #expect(!viewer.hidesOrgansIn3D)
+            #expect(viewer.organs.count == 3) // the slices are shown
+            #expect(viewer.status == .ready)
+        }
+        #expect(!requests.contains { $0.url.path == "/files/mesh1" || $0.url.path == "/files/abc-mesh_parts" })
     }
 
     @Test func aResultTheServerNoLongerHasFails() async throws {
@@ -379,6 +569,90 @@ final class ViewerPageTests {
     private func pageSays(_ viewer: ViewerController, _ message: String) async throws {
         _ = try await viewer.webView.callAsyncJavaScript("window.webkit.messageHandlers.holo.postMessage(\(message))",
                                                          arguments: [:], in: nil, contentWorld: .page)
+    }
+
+    /// The organs found by pointing all over the 3D view.
+    private func organsFoundIn3D(_ viewer: ViewerController) async throws -> Set<Int> {
+        let script = """
+            const found = new Set()
+            for (let i = 0; i <= 60; i++) for (let j = 0; j <= 60; j++) found.add(window.holo.organIn3DAt(i / 60, j / 60))
+            found.delete(0)
+            return [...found]
+            """
+        let labels = try await viewer.webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        return Set((labels as? [Any])?.compactMap { ($0 as? NSNumber)?.intValue } ?? [])
+    }
+
+    @Test func pointingAtTheModelFindsEachOrgan() async throws {
+        try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job())
+            #expect(await loaded(viewer))
+            viewer.setLayout(.render)
+            var found: Set<Int> = []
+            for _ in 0..<50 where found.count < 3 {
+                try await Task.sleep(for: .milliseconds(100))
+                found = try await organsFoundIn3D(viewer)
+            }
+            #expect(found == [1, 3, 6]) // liver, spleen and aorta, and nothing that isn't an organ
+        }
+    }
+
+    /// Rests the pointer on an organ in the 3D model, as the mouse would, and returns the name shown; nil if none is.
+    private func pointAtAnOrganIn3D(_ viewer: ViewerController) async throws -> String? {
+        let script = """
+            const canvas = document.getElementById('gl')
+            const tip = document.getElementById('organ-name')
+            const rect = canvas.getBoundingClientRect()
+            const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+            for (let i = 1; i < 30; i++) for (let j = 1; j < 30; j++) {
+              const label = window.holo.organIn3DAt(i / 30, j / 30)
+              if (!label) continue
+              const view = window.holo.modelViewport()
+              const x = view[0] + i / 30 * view[2], y = canvas.height - 1 - (view[1] + j / 30 * view[3])
+              const clientX = rect.left + x * rect.width / canvas.width, clientY = rect.top + y * rect.height / canvas.height
+              canvas.dispatchEvent(new PointerEvent('pointermove', { clientX, clientY, pointerType: 'mouse', bubbles: true }))
+              await wait(200) // the name comes once the pointer rests
+              return tip.hidden ? null : tip.textContent
+            }
+            return null
+            """
+        return try await viewer.webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page) as? String
+    }
+
+    private func organNameShown(_ viewer: ViewerController) async throws -> Bool {
+        try await Task.sleep(for: .milliseconds(150)) // the page has been told
+        let hidden = try await viewer.webView.callAsyncJavaScript("return document.getElementById('organ-name').hidden",
+                                                                  arguments: [:], in: nil, contentWorld: .page)
+        return (hidden as? Bool) == false
+    }
+
+    @Test func anOrgansNameGoesWhenTheViewChangesUnderThePointer() async throws {
+        try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job())
+            #expect(await loaded(viewer))
+            let changes: [(String, () -> Void)] = [
+                ("Reset", { viewer.resetView() }),
+                ("Look from", { viewer.lookFrom(.left) }),
+                ("a layout", { viewer.setLayout(.multiplanar) }),
+                ("hiding organs", { viewer.setHidden(viewer.organs, true) }),
+                ("going to an organ", { if let liver = viewer.organs.first { viewer.goTo(liver) } }),
+                ("fading organs", { viewer.setOpacity(viewer.organs, 0.3) }),
+            ]
+            for (change, make) in changes {
+                viewer.setHidden(viewer.organs, false)
+                viewer.setLayout(.render)
+                var name: String?
+                for _ in 0..<30 where name == nil { // until the model is drawn
+                    try await Task.sleep(for: .milliseconds(100))
+                    name = try await pointAtAnOrganIn3D(viewer)
+                }
+                #expect(name != nil, "no organ's name shown before \(change)")
+                make()
+                #expect(try await !organNameShown(viewer), "the name stayed after \(change)")
+            }
+        }
     }
 
     @Test func theAppFollowsWhatThePageReports() async throws {

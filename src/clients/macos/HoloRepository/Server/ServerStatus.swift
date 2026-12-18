@@ -83,6 +83,15 @@ import Observation
         checking = Task { await checkNow() }
     }
 
+    /// An answer from Settings' Test Connection: the dot shows it too, so the two never disagree. Only for the
+    /// address in Settings now; a check of the dot's own still on its way is overtaken by it.
+    func record(_ answer: State, for tested: String) {
+        guard tested == address() ?? ServerClient.defaultAddress, let client = ServerClient(address: tested) else { return }
+        latestCheck += 1
+        server = client.baseURL
+        state = answer
+    }
+
     /// Asks the server whether it is there, and updates `state`. If another check starts meanwhile,
     /// or this one is cancelled, its answer is dropped.
     func checkNow() async {

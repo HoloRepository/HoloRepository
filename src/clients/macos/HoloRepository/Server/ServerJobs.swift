@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// One scan sent to the server for segmentation.
-nonisolated struct ServerJob: Identifiable, Codable, Sendable {
+nonisolated struct ServerJob: Identifiable, Codable, Sendable, Equatable {
     enum State: Codable, Sendable, Equatable {
         /// Preparing the files and sending them. Not saved: an upload doesn't survive a restart.
         case uploading(progress: Double)
@@ -58,6 +58,12 @@ nonisolated struct ServerJob: Identifiable, Codable, Sendable {
 }
 
 extension ServerJob {
+    /// The seconds left at `now`, counted down from the server's last estimate; nil without one.
+    func secondsLeft(at now: Date) -> Double? {
+        guard let secondsLeft, let estimateTime else { return nil }
+        return Double(secondsLeft) - now.timeIntervalSince(estimateTime)
+    }
+
     /// Whether this job was sent for this scan. By what the files hold when both fingerprints are known
     /// (so a scan moved or opened again still finds it, and other files saved where it was don't); else by
     /// the scan's id in the list.
@@ -76,6 +82,12 @@ extension ServerJob {
     /// scan's name. A name given while the server can't be asked is shown at once, everywhere.
     var displayName: String { nameToSend ?? name ?? scanName }
 
+    /// The add-ons asked for, one after another. Some titles hold commas, so they are split with semicolons, and
+    /// the ones the server skips without a licence are marked *.
+    var addonList: String {
+        addons.map { $0.needsLicence ? "\($0.title) *" : $0.title }.joined(separator: "; ")
+    }
+
     /// The CT as the server read it. The label map and models are on its grid.
     var ctFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "nifti" } }
     /// One label id per voxel: which organ each voxel is.
@@ -83,18 +95,14 @@ extension ServerJob {
     /// Each label's name, parent organ and volume in mL. Results from older servers don't have one.
     var labelTableFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "label_table" } }
 
-    /// The 3D model of the organs in a style, if the server made one.
-    func meshFile(_ style: MeshStyle) -> ServerClient.FileRecord? {
-        resultFiles.first { $0.fileType == "mz3" && $0.meshStyle == style.rawValue }
-    }
+    /// Where each organ is in the textured 3D model, so single organs can be hidden or faded in 3D.
+    /// Results meshed before the server wrote it don't have one.
+    var meshPartsFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "mesh_parts" } }
 
-    /// The model the app shows: the textured one, or the coloured one for results from before the
-    /// server made textured models. Nil when the server made no model.
-    var shownMesh: (file: ServerClient.FileRecord, style: MeshStyle)? {
-        for style in [MeshStyle.textured, .coloured] {
-            if let file = meshFile(style) { return (file, style) }
-        }
-        return nil
+    /// The 3D model the app shows: the textured one. Nil when the server made none (a result that only
+    /// lists a coloured model has none the app can show).
+    var shownMesh: ServerClient.FileRecord? {
+        resultFiles.first { $0.fileType == "mz3" && $0.meshStyle == "textured" }
     }
 
     /// Finished or failed jobs the server knows about; it can rename (finished only) and delete these.
@@ -141,14 +149,6 @@ nonisolated struct RemovedJob: Codable, Sendable {
     func isFor(_ serverID: String, on server: URL) -> Bool {
         self.serverID == serverID && ServerClient.sameServer(self.server, server)
     }
-}
-
-/// How the server's 3D model of the organs is drawn. Raw values are the server's `mesh_style`.
-nonisolated enum MeshStyle: String, Sendable {
-    /// Each organ with the look of its tissue. The app always shows this one when the server made it.
-    case textured
-    /// One plain colour per tissue. Only for results from servers that didn't make textured models.
-    case coloured
 }
 
 /// Scans sent to the server and what became of them. The list is saved, so jobs that finish while
@@ -201,6 +201,9 @@ final class ServerJobs {
     /// The longest wait between checks on a job whose server doesn't answer.
     static var longestRetryInterval: Duration = .seconds(60)
 
+    /// How far, in seconds, the server's estimate may be from the countdown before it replaces it.
+    static let estimateTolerance: Double = 30
+
     init(storeURL: URL? = nil) {
         self.storeURL = storeURL ?? SavedLists.folder.appending(path: "server-jobs.json")
         removedURL = self.storeURL.deletingLastPathComponent().appending(path: "removed-jobs.json")
@@ -252,6 +255,9 @@ final class ServerJobs {
                     remove(id)
                 } else {
                     var reason = (error as? ServerError)?.message ?? error.localizedDescription
+                    if let code = (error as? ServerError)?.code, [ErrorCode.scanTooLarge, ErrorCode.uploadTooLarge].contains(code) {
+                        reason = "The scan is too large for this server. \(reason)"
+                    }
                     // An answer from the server (it refused the scan, say) means it made no job: its reason is the truth.
                     let lost = fullySent && (error as? ServerError)?.status == nil
                     if lost {
@@ -384,8 +390,8 @@ final class ServerJobs {
             // A newer name was asked for meanwhile: what became of that one is what counts.
             if renames[job.id]?.count != mine { throw CancellationError() }
             renames[job.id]?.newest = nil // an older rename still on its way may decide the name after all
-            if let error = error as? ServerError, error.status == 404, error.message.hasPrefix("No record") {
-                throw ServerError(Self.goneMessage, status: 404)
+            if let error = error as? ServerError, error.status == 404, error.code == ErrorCode.recordNotFound {
+                throw ServerError(Self.goneMessage, status: 404, code: ErrorCode.recordNotFound)
             }
             throw error
         }
@@ -504,7 +510,7 @@ final class ServerJobs {
         }
         do {
             try await ServerClient(baseURL: job.server).deleteRecord(serverID)
-        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No record") {
+        } catch let error as ServerError where error.status == 404 && error.code == ErrorCode.recordNotFound {
             // Already gone from the server (deleted from another computer, say): just drop it here.
         }
         remove(job.id)
@@ -582,8 +588,19 @@ final class ServerJobs {
                 // way): an older answer never moves it back.
                 if $0.hasResults && (status.status == .inQueue || status.status == .inProgress) { return }
                 $0.jobsAhead = status.queuePosition
-                $0.secondsLeft = status.etaSeconds
-                $0.estimateTime = status.etaSeconds == nil ? nil : .now
+                // The countdown carries on between checks. A new estimate only replaces it when it is well off, so
+                // a check that changes nothing shown leaves the list alone (a change redraws the sidebar, which
+                // drops a drag there).
+                if let seconds = status.etaSeconds {
+                    let now = Date.now
+                    if $0.secondsLeft(at: now).map({ abs($0 - Double(seconds)) >= Self.estimateTolerance }) ?? true {
+                        $0.secondsLeft = seconds
+                        $0.estimateTime = now
+                    }
+                } else {
+                    $0.secondsLeft = nil
+                    $0.estimateTime = nil
+                }
                 switch status.status {
                 case .inQueue: $0.state = .inQueue
                 case .inProgress: $0.state = .inProgress
@@ -606,7 +623,7 @@ final class ServerJobs {
                 nextCheck[job.id] = nil
                 save()
             }
-        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No job") {
+        } catch let error as ServerError where error.status == 404 && error.code == ErrorCode.jobNotFound {
             // The server itself says it has no such job. (Any other "not found" may come from something
             // else answering at that address while the server is down, so it is only a passing problem.)
             if let done = jobs.first(where: { $0.id == job.id }), done.state == .done {
@@ -699,9 +716,20 @@ final class ServerJobs {
         update(id) { $0.state = .uploading(progress: fraction) }
     }
 
+    /// Puts jobs the user dragged under Segmented Scans in their new place, and saves the list once. A job added
+    /// later still goes on top.
+    func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        guard let moved = jobs.moving(jobs.map(\.id), fromOffsets: offsets, toOffset: destination) else { return }
+        jobs = moved
+        save()
+    }
+
+    /// Changes a job. The list is only written when the job really changed, as every write redraws the sidebar.
     private func update(_ id: UUID, _ change: (inout ServerJob) -> Void) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
-        change(&jobs[index])
+        var job = jobs[index]
+        change(&job)
+        if job != jobs[index] { jobs[index] = job }
     }
 
     private func remove(_ id: UUID) {

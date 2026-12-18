@@ -65,6 +65,7 @@ struct HoloRepositoryApp: App {
 
         Settings {
             ServerSettingsView()
+                .environment(serverStatus) // its Test Connection updates the sidebar's dot
         }
     }
 }

@@ -298,7 +298,12 @@ private struct ResultSection: View {
             }
             LabeledContent("Model", value: ServerJobs.modelTitle)
             if !job.addons.isEmpty {
-                LabeledContent("Add-ons", value: job.addons.map(\.title).joined(separator: ", "))
+                LabeledContent("Add-ons") {
+                    Text(job.addonList).textSelection(.enabled)
+                }
+                .help(job.addons.contains(where: \.needsLicence)
+                      ? "* Needs a TotalSegmentator licence on the server. Without one it was skipped."
+                      : "")
             }
         }
     }
@@ -310,7 +315,7 @@ private struct ResultViewSection: View {
 
     var body: some View {
         Section {
-            if viewer.shownMeshStyle != nil {
+            if viewer.showsMesh {
                 OpacitySlider(title: "Model opacity", value: Binding(get: { viewer.meshOpacity }, set: { viewer.setMeshOpacity($0) }))
                     .help("How see-through the 3D model is")
             }
@@ -331,9 +336,9 @@ private struct ResultViewSection: View {
         } header: {
             Text("View")
         } footer: {
-            Text(viewer.shownMeshStyle == nil
-                 ? "The server made no 3D model for this scan."
-                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model. Point at an organ to see its name; click one in the 3D model to find it in the list.")
+            Text(!viewer.showsMesh
+                 ? "This result has no 3D model the app can show."
+                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model. Point at an organ to see its name at the bottom of the view; click one in the 3D model to find it in the list.")
                 .font(.caption2)
         }
     }
@@ -486,11 +491,14 @@ private struct OrganGroupView: View {
             Text(group.name)
                 .fontWeight(.medium)
                 .lineLimit(1)
-                .layoutPriority(1)
+                .layoutPriority(3)
             Text("\(organs.count)")
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .layoutPriority(2)
             Spacer(minLength: 4)
             if whole && viewer.hidesOrgansIn3D {
                 GroupOpacitySlider(group: group)
@@ -540,12 +548,12 @@ private struct OrganOpacitySlider: View {
             }
             .labelsHidden()
             .controlSize(.mini)
-            .frame(width: 56)
+            .frame(width: 44)
             Text(text ?? percent)
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .trailing)
+                .frame(width: 32, alignment: .trailing)
         }
         .help("How solid \(name) is in the 3D model: \(text ?? percent)")
     }
