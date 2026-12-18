@@ -81,7 +81,7 @@ enum MouseTool: String, CaseIterable, Identifiable {
     var help: String {
         switch self {
         case .crosshair: "Click to move the crosshair and read the value under it"
-        case .pan: "Drag to move the image. Scroll or pinch to zoom."
+        case .pan: "Drag to move the image, also in 3D. Scroll or pinch to zoom."
         case .measurement: "Drag across the image to measure a distance in mm"
         }
     }

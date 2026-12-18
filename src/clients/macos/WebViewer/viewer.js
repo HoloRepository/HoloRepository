@@ -12,9 +12,10 @@ import { tileAt, tipSpot } from './organTip.js'
 import { findOrgans, labelEntry, labelName, organTitle, readLabelTable } from './labels.js'
 import { KeptInMemory } from './memory.js'
 import { partCentre, partsFit, readMeshParts } from './meshParts.js'
+import { PICK_FRAGMENT_SHADER, PICK_VERTEX_SHADER } from './pickShaders.js'
 import { guardPage, startPage } from './pageGuards.js'
 import { locationText, sliceNumbers } from './readout.js'
-import { dragModesFor, zoomOnScroll } from './tools.js'
+import { dragModesFor, panIn3D, zoomOnScroll } from './tools.js'
 
 // ---- Native bridge -------------------------------------------------------
 // macOS: window.webkit.messageHandlers.holo   Windows (WebView2): window.chrome.webview
@@ -252,12 +253,24 @@ async function dicomToNifti(urls, names, job) {
 function clearVolumes() {
   clearMeasurements() // they belong to the scan they were drawn on
   while (nv.volumes.length > 0) nv.removeVolumeByIndex(0)
+  forgetLoadedImages()
   for (const mesh of [...nv.meshes]) nv.removeMesh(mesh)
   state.win2D = state.win3D = state.winLoaded = null
   state.result = null
   lastModelView = null
   hideOrganName()
   delete nv.drawImage3D // back to NiiVue's own 3D rendering of the scan (see `loadResult`)
+}
+
+// NiiVue notes how each volume was loaded, with the whole file it was read from, and never forgets it: removing the
+// volume leaves the note (its document's removeImage exists, but nothing calls it). Every scan and result opened
+// stayed in memory that way, until the page used so much that macOS stopped it. All volumes are gone when this is
+// called, so all the notes go too.
+function forgetLoadedImages() {
+  const document = nv.document
+  if (!document?.data?.imageOptionsArray) return
+  document.data.imageOptionsArray.length = 0
+  document.imageOptionsMap?.clear()
 }
 
 // Only the newest load may change the volumes. Loads run one after another (NiiVue can't
@@ -273,6 +286,7 @@ const recentVolumes = new KeptInMemory()
 function resetCamera() {
   nv.setPan2Dxyzmm([0, 0, 0, 1])
   nv.scene.volScaleMultiplier = 1
+  nv.position = [0, 0, 0] // where Pan moved the 3D view to (see `pan3D`)
   nv.setRenderAzimuthElevation(FRONT_VIEW.azimuth, FRONT_VIEW.elevation)
 }
 
@@ -348,9 +362,8 @@ async function runLoad(job, key, name, format, urls, names) {
 // ---- Server results ------------------------------------------------------
 //
 // A finished server job: the CT as the server read it, its label map (one id per organ, on the same
-// grid), a label table with each organ's name and volume, and a 3D model of the organs. The server
-// writes the model in a textured style, which the app shows. The app downloads them from the server into memory as the page asks;
-// nothing is saved on this Mac.
+// grid), a label table with each organ's name and volume, and a textured 3D model of the organs. The app
+// downloads them from the server into memory as the page asks; nothing is saved on this Mac.
 //
 // Slices show the CT with the labels over it, each organ in the colour it has in the model. The 3D view shows only
 // the model: a 3D rendering of the CT would hide it (and NiiVue would draw it every frame even when
@@ -465,7 +478,7 @@ function applyLabelOpacitySoon() {
 
 let tissueShader = null
 
-/** Fetches the server's table of where each organ is in the model (see `readMeshParts`); null when it has none (an older server, say). */
+/** Fetches the server's table of where each organ is in the model (see `readMeshParts`); null when the record lists none, or it can't be read. */
 async function fetchMeshParts(url) {
   try {
     const response = await fetch(url)
@@ -553,7 +566,7 @@ nv.drawMesh3D = (...args) => {
 async function showMesh(buffer) {
   tissueShader ??= addTissueShader(nv)
   // NiiVue may keep the buffer it reads; the kept copy stays untouched.
-  const mesh = await NVMesh.readMesh(buffer.slice(0), "textured.mz3", nv.gl)
+  const mesh = await NVMesh.readMesh(buffer.slice(0), 'textured.mz3', nv.gl)
   for (const old of [...nv.meshes]) nv.removeMesh(old)
   nv.addMesh(mesh)
   nv.setMeshShader(mesh.id, tissueShader.index)
@@ -565,30 +578,14 @@ async function showMesh(buffer) {
 //
 // In a server result, the organ under the pointer is named at the bottom of its view: on the slices from the label map, in
 // the 3D view from the model. Clicking an organ in the 3D view tells the app, which finds it in the list.
-// The 3D picking is the server viewer's (src/server/src/holo/viewer.py): the model is drawn again, off
-// screen, into a 3×3 pixel buffer round the pointer, with each pixel holding the vertex drawn there.
+// The 3D picking works like the server viewer's (src/server/src/holo/viewer.py): the model is drawn again, off
+// screen, into a 3×3 pixel buffer round the pointer, organ by organ, with each pixel holding the organ drawn there.
 
 let lastModelView = null // { mvp, viewport }: how the model was last drawn on screen
 
 function createPicker(gl) {
   const program = gl.createProgram()
-  const sources = [
-    [gl.VERTEX_SHADER, `#version 300 es
-      layout(location = 0) in vec3 position;
-      uniform mat4 mvp;
-      flat out highp uint vertex;
-      out highp vec3 mm;
-      void main() {
-        vertex = uint(gl_VertexID) + 1u;
-        mm = position;
-        gl_Position = mvp * vec4(position, 1.0);
-      }`],
-    [gl.FRAGMENT_SHADER, `#version 300 es
-      flat in highp uint vertex;
-      in highp vec3 mm;
-      out highp uvec4 hit;
-      void main() { hit = uvec4(vertex, floatBitsToUint(mm)); }`],
-  ]
+  const sources = [[gl.VERTEX_SHADER, PICK_VERTEX_SHADER], [gl.FRAGMENT_SHADER, PICK_FRAGMENT_SHADER]]
   for (const [type, source] of sources) {
     const shader = gl.createShader(type)
     gl.shaderSource(shader, source)
@@ -622,7 +619,7 @@ function createPicker(gl) {
     gl.deleteProgram(program)
     return null
   }
-  return { program, framebuffer, mvp: gl.getUniformLocation(program, 'mvp') }
+  return { program, framebuffer, mvp: gl.getUniformLocation(program, 'mvp'), organ: gl.getUniformLocation(program, 'organ') }
 }
 
 let picker // made the first time it's needed; null if it couldn't be
@@ -678,11 +675,16 @@ function pickModelOrgan(px, py) {
   if (state.result?.parts) {
     // Faint organs first, then the rest over a fresh depth buffer: the pointer looks through a faint organ
     // to a more solid one behind it, and still finds the faint one where there's nothing else.
+    const drawOrgan = (part) => {
+      gl.uniform1ui(picker.organ, part.label)
+      drawPart(part)
+    }
     const visible = visibleParts()
-    visible.filter(({ label }) => organAlpha(label) < 0.5).forEach(drawPart)
+    visible.filter(({ label }) => organAlpha(label) < 0.5).forEach(drawOrgan)
     gl.clearBufferfv(gl.DEPTH, 0, [1])
-    visible.filter(({ label }) => organAlpha(label) >= 0.5).forEach(drawPart)
+    visible.filter(({ label }) => organAlpha(label) >= 0.5).forEach(drawOrgan)
   } else {
+    gl.uniform1ui(picker.organ, 1) // only marks a hit: the organ is looked up in the label map where it was
     gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_INT, 0)
   }
   gl.readPixels(0, 0, 3, 3, gl.RGBA_INTEGER, gl.UNSIGNED_INT, pickPixels)
@@ -699,14 +701,9 @@ function pickModelOrgan(px, py) {
   for (const pixel of PICK_ORDER) {
     const offset = pixel * 4
     if (!pickPixels[offset]) continue
-    let label
-    if (state.result?.parts) {
-      const vertex = pickPixels[offset] - 1
-      label = state.result.parts.find(({ first_vertex, vertex_count }) =>
-        vertex >= first_vertex && vertex < first_vertex + vertex_count)?.label ?? 0
-    } else {
-      label = labelAt(pickMM.subarray(offset + 1, offset + 4)) // without the table: the label map where it was hit
-    }
+    const label = state.result?.parts
+      ? pickPixels[offset]
+      : labelAt(pickMM.subarray(offset + 1, offset + 4)) // without the table: the label map where it was hit
     if (label) return label
   }
   return 0
@@ -754,6 +751,10 @@ function hideOrganName() {
   organNameTip.hidden = true
 }
 
+// The app changes what is under a pointer at rest (Reset, Look from, a layout, hiding, fading or going to an
+// organ), and the name shown was of what was there before. It goes, and comes back when the pointer moves.
+const viewChanged = hideOrganName
+
 /** Centred at the bottom of the view the pointer is in, just above its edge. */
 function placeOrganName(event) {
   const [x, y] = canvasPoint(event)
@@ -775,7 +776,6 @@ function nameOrgan() {
   }
   const title = organTitleOf(label)
   organNameTip.textContent = title
-  organNameTip.title = title // the whole name, when it is cut short to fit its view
   organNameTip.hidden = !placeOrganName(hoverEvent)
 }
 
@@ -801,6 +801,34 @@ canvas.addEventListener('pointermove', (event) => {
 // Scrolling moves to another slice, with another organ under the pointer.
 canvas.addEventListener('wheel', (event) => { if (state.result && !organNameTip.hidden) nameOrganSoon(event) })
 canvas.addEventListener('pointerleave', hideOrganName)
+
+// NiiVue's Pan only moves the slices; in the 3D view a drag always turns the model. With Pan chosen, a left-drag
+// there slides it instead, so on a tall scan the part zoomed into can be brought to the middle. It is done before
+// NiiVue sees the press, which then never starts turning.
+let pan3D = null // { x, y, view }: where the pointer was, in canvas pixels, and the 3D view the drag started in
+canvas.addEventListener('mousedown', (event) => {
+  if (state.tool !== 'pan' || event.button !== 0 || event.ctrlKey) return
+  const point = canvasPoint(event)
+  if (!in3DView(point)) return
+  event.stopImmediatePropagation()
+  event.preventDefault()
+  pan3D = { x: point[0], y: point[1], view: tileAt(nv.screenSlices, point[0], point[1]) }
+}, { capture: true })
+addEventListener('mousemove', (event) => {
+  if (!pan3D) return
+  // The pointer may be over another view or outside the window by now: the model still moves at the 3D view's scale.
+  const [x, y] = canvasPoint(event)
+  const { view } = pan3D
+  if (!view) return
+  nv.position = panIn3D(nv.position ?? [0, 0, 0], x - pan3D.x, y - pan3D.y, {
+    width: view[2], height: view[3], furthestFromPivot: nv.furthestFromPivot, zoom: nv.scene.volScaleMultiplier,
+  })
+  pan3D = { x, y, view }
+  nv.drawScene()
+})
+// The page gets the release even outside its window, as it started the drag. Losing focus ends it too.
+addEventListener('mouseup', () => { pan3D = null })
+addEventListener('blur', () => { pan3D = null })
 
 // A press and release in the same place in the 3D view is a click on an organ; anything further turns the view.
 let press = null
@@ -1031,6 +1059,7 @@ window.holo = {
   },
 
   setLayout(sliceType) {
+    viewChanged()
     state.layout = sliceType
     nv.setSliceType(sliceType)
     applyView()
@@ -1039,6 +1068,28 @@ window.holo = {
   /** Drops what is kept in memory for a scan (all its versions) or a result. */
   forget(key) {
     recentVolumes.forget(key)
+  },
+
+  /** The organ the pointer would find in the 3D model at a fraction of the 3D view across and up, or 0 (for the tests). */
+  organIn3DAt(across, up) {
+    if (!lastModelView) return 0
+    const [left, bottom, width, height] = lastModelView.viewport
+    return pickModelOrgan(left + across * width, canvas.height - 1 - (bottom + up * height))
+  },
+
+  /** Where the 3D model was last drawn: [left, bottom, width, height] in canvas pixels from the bottom left, or null (for the tests). */
+  modelViewport() {
+    return lastModelView ? [...lastModelView.viewport] : null
+  },
+
+  /** How many loaded files NiiVue still keeps a note of (for the tests; see `forgetLoadedImages`). */
+  imagesKept() {
+    return nv.document?.data?.imageOptionsArray?.length ?? 0
+  },
+
+  /** Where Pan moved the 3D view to, [x, y, z] in mm (for the tests). */
+  modelOffset() {
+    return [...(nv.position ?? [0, 0, 0])]
   },
 
   setTool(mode) {
@@ -1056,6 +1107,7 @@ window.holo = {
   },
 
   resetView() {
+    viewChanged()
     if (state.winLoaded) state.win2D = state.winLoaded
     state.win3D = null
     resetCamera()
@@ -1079,6 +1131,7 @@ window.holo = {
 
   /** Turns the 3D view to look from one side: `azimuth` 180 is the patient's front, `elevation` 90 the top. */
   setCamera(azimuth, elevation) {
+    viewChanged()
     nv.setRenderAzimuthElevation(azimuth, elevation) // also turns the cut-away with it
   },
 
@@ -1100,6 +1153,7 @@ window.holo = {
   /** Hides these organs on the slices, and in the 3D model when the server says where they are in it. */
   setHiddenOrgans(ids) {
     if (!state.result) return
+    viewChanged()
     state.result.hidden = new Set(ids)
     applyLabelColours()
     nv.drawScene()
@@ -1111,6 +1165,7 @@ window.holo = {
    */
   setOrganOpacity(ids, value) {
     if (!state.result) return
+    viewChanged()
     for (const id of ids) {
       if (value >= 1) state.result.organAlpha.delete(id)
       else state.result.organAlpha.set(id, Math.max(0, value))
@@ -1133,6 +1188,7 @@ window.holo = {
   goToMeasurement(id) {
     const line = nv.document.completedMeasurements[findMeasurement(id)]
     if (!line || !nv.volumes.length) return
+    viewChanged()
     const middle = [0, 1, 2].map((i) => (line.startMM[i] + line.endMM[i]) / 2)
     nv.scene.crosshairPos = nv.mm2frac(middle)
     nv.drawScene()
@@ -1143,6 +1199,7 @@ window.holo = {
   goToOrgan(id) {
     const organ = state.result?.organs.find((o) => o.id === id)
     if (!organ || !nv.volumes.length) return
+    viewChanged()
     nv.scene.crosshairPos = nv.mm2frac(organ.mm)
     nv.drawScene()
     nv.createOnLocationChange()

@@ -15,8 +15,9 @@ export function tileAt(tiles, x, y) {
 
 /**
  * The name's place on the page for a view: `x` is the middle of the view and `bottom` the distance from the
- * bottom of the window to a point `gap` above the view's bottom edge (both in CSS pixels). `maxWidth` keeps the name inside the view, a `gap` from each side. `canvas` is the
- * canvas's rectangle on the page, `size` its own pixel size.
+ * bottom of the window to a point `gap` above the view's bottom edge (both in CSS pixels). `maxWidth` keeps
+ * the name inside the view, a `gap` from each side. `canvas` is the canvas's rectangle on the page, `size`
+ * its own pixel size.
  */
 export function tipSpot([left, top, width, height], canvas, size, windowHeight, gap) {
   const scaleX = canvas.width / size.width

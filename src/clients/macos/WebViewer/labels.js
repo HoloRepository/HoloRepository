@@ -60,8 +60,8 @@ export function readLabelTable(table) {
 /**
  * The organs in a label map: for each label id, its name, colour, the volume the server measured
  * (when its label table says), and a point inside it that "go to" moves the crosshair to (its
- * centre, or the nearest voxel of it for curved ones). The names come
- * from the result's own label `table`; a label it doesn't list is named by its number.
+ * centre, or the nearest voxel of it for curved ones). The names come from the result's own label
+ * `table`; a label it doesn't list is named by its number.
  */
 export function findOrgans(vol, table) {
   const [, nx, ny, nz] = vol.hdr.dims
