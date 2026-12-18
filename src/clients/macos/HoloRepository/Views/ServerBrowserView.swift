@@ -22,9 +22,11 @@ struct ServerBrowserView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             Divider()
+            // Fills the space below the field, so the field stays at the top whatever the state shows.
             content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 460, minHeight: 360)
+        .frame(minWidth: 460, minHeight: 360, alignment: .top)
         .background {
             // ⌘F searches, as in other windows with a search field. Not shown; only its shortcut is used.
             Button("Find") { findRequests += 1 }
@@ -56,7 +58,6 @@ struct ServerBrowserView: View {
         switch browser.state {
         case .loading:
             ProgressView("Asking the server…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let reason):
             ContentUnavailableView {
                 Label("Couldn't get the list", systemImage: "exclamationmark.triangle")
