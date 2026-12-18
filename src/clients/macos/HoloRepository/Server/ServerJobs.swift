@@ -252,6 +252,9 @@ final class ServerJobs {
                     remove(id)
                 } else {
                     var reason = (error as? ServerError)?.message ?? error.localizedDescription
+                    if let code = (error as? ServerError)?.code, [ErrorCode.scanTooLarge, ErrorCode.uploadTooLarge].contains(code) {
+                        reason = "The scan is too large for this server. \(reason)"
+                    }
                     // An answer from the server (it refused the scan, say) means it made no job: its reason is the truth.
                     let lost = fullySent && (error as? ServerError)?.status == nil
                     if lost {
@@ -384,7 +387,7 @@ final class ServerJobs {
             // A newer name was asked for meanwhile: what became of that one is what counts.
             if renames[job.id]?.count != mine { throw CancellationError() }
             renames[job.id]?.newest = nil // an older rename still on its way may decide the name after all
-            if let error = error as? ServerError, error.status == 404, error.message.hasPrefix("No record") {
+            if let error = error as? ServerError, error.status == 404, error.code == ErrorCode.recordNotFound {
                 throw ServerError(Self.goneMessage, status: 404)
             }
             throw error
@@ -504,7 +507,7 @@ final class ServerJobs {
         }
         do {
             try await ServerClient(baseURL: job.server).deleteRecord(serverID)
-        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No record") {
+        } catch let error as ServerError where error.status == 404 && error.code == ErrorCode.recordNotFound {
             // Already gone from the server (deleted from another computer, say): just drop it here.
         }
         remove(job.id)
@@ -606,7 +609,7 @@ final class ServerJobs {
                 nextCheck[job.id] = nil
                 save()
             }
-        } catch let error as ServerError where error.status == 404 && error.message.hasPrefix("No job") {
+        } catch let error as ServerError where error.status == 404 && error.code == ErrorCode.jobNotFound {
             // The server itself says it has no such job. (Any other "not found" may come from something
             // else answering at that address while the server is down, so it is only a passing problem.)
             if let done = jobs.first(where: { $0.id == job.id }), done.state == .done {

@@ -274,15 +274,30 @@ extension ServerClient {
 
 // MARK: - Errors
 
+/// The `code` values the server sends with an error. The app checks these, never the words of the message.
+nonisolated enum ErrorCode {
+    static let unreadableScan = "unreadable_scan"
+    static let scanTooLarge = "scan_too_large"
+    static let uploadTooLarge = "upload_too_large"
+    static let jobNotFound = "job_not_found"
+    static let recordNotFound = "record_not_found"
+    static let fileNotFound = "file_not_found"
+    static let jobNotFinished = "job_not_finished"
+    static let fileInUse = "file_in_use"
+}
+
 /// A problem talking to the server, with a message to show the user.
 nonisolated struct ServerError: LocalizedError, Sendable {
     let message: String
     /// The HTTP status, when the server answered with an error.
     var status: Int?
+    /// What the server says went wrong, for the app to check (see `ErrorCode`). Nil when it sent none.
+    var code: String?
 
-    init(_ message: String, status: Int? = nil) {
+    init(_ message: String, status: Int? = nil, code: String? = nil) {
         self.message = message
         self.status = status
+        self.code = code
     }
 
     var errorDescription: String? { message }
@@ -303,11 +318,11 @@ nonisolated struct ServerError: LocalizedError, Sendable {
         }
     }
 
-    /// FastAPI sends errors as `{"detail": "…"}`, or a list of validation problems.
+    /// The server sends errors as `{"detail": "…", "code": "…"}`, or FastAPI's list of validation problems.
     init(status: Int, body: Data) {
         let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
         if let detail = object?["detail"] as? String, !detail.isEmpty {
-            self.init(detail, status: status)
+            self.init(detail, status: status, code: object?["code"] as? String)
         } else if let list = object?["detail"] as? [[String: Any]],
                   case let messages = list.compactMap({ $0["msg"] as? String }), !messages.isEmpty {
             self.init(messages.joined(separator: "; "), status: status)

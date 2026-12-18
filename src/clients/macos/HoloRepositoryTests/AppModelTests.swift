@@ -713,7 +713,7 @@ final class AppModelTests {
         let job = ServerJob.make(state: .done, files: true, for: chest)
         try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
-            case ("PATCH", _): .json(#"{"detail": "No record srv1."}"#, status: 404)
+            case ("PATCH", _): .json(#"{"detail": "No record srv1.", "code": "record_not_found"}"#, status: 404)
             case ("GET", "/records"): .json("[]")
             default: .notFound
             }
@@ -940,7 +940,7 @@ final class AppModelTests {
         try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
             case ("GET", "/records"): .json("[]")
-            case ("PATCH", _): .json(#"{"detail": "No record srv2."}"#, status: 404)
+            case ("PATCH", _): .json(#"{"detail": "No record srv2.", "code": "record_not_found"}"#, status: 404)
             default: .notFound
             }
         }) {
@@ -963,7 +963,7 @@ final class AppModelTests {
         let deleted = Shared(false)
         try await PretendServer.run({ request in
             guard deleted.value else { return .json(#"{"detail": "Busy"}"#, status: 503) }
-            return request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1."}"#, status: 404) : .notFound
+            return request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1.", "code": "job_not_found"}"#, status: 404) : .notFound
         }) {
             let model = try await makeModel(jobs: [job])
             let before = AppModel.frontmost

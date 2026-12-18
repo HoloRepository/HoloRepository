@@ -315,7 +315,7 @@ struct ServerJobsTests {
         try save([ServerJob.make(serverID: "srv1", state: .inQueue), ServerJob.make(serverID: "srv2", state: .inQueue)])
         try await PretendServer.run({ request in
             switch request.url.query {
-            case "job_id=srv1": .json(#"{"detail": "No job srv1."}"#, status: 404)
+            case "job_id=srv1": .json(#"{"detail": "No job srv1.", "code": "job_not_found"}"#, status: 404)
             // Something else answering at the server's address: only a passing problem.
             default: .notFound
             }
@@ -654,7 +654,7 @@ struct ServerJobsTests {
         try save([done])
         try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
-            case ("PATCH", "/records/srv1"): .json(#"{"detail": "No record srv1."}"#, status: 404)
+            case ("PATCH", "/records/srv1"): .json(#"{"detail": "No record srv1.", "code": "record_not_found"}"#, status: 404)
             case ("GET", "/records"): .json("[]")
             default: .notFound
             }
@@ -663,6 +663,67 @@ struct ServerJobsTests {
             let error = await #expect(throws: ServerError.self) { try await jobs.rename(done, to: "Liver") }
             #expect(error?.message == "The server no longer has this job. It may have been deleted from another computer.")
             #expect(jobs.jobs.first?.name == nil)
+        }
+    }
+
+    @Test func aGoneRecordIsToldByItsCodeNotItsWords() async throws {
+        let done = ServerJob.make(serverID: "srv1", state: .done, files: true)
+        let other = ServerJob.make(serverID: "srv2", state: .done, files: true)
+        try save([done, other])
+        try await PretendServer.run({ request in
+            switch (request.method, request.url.path) {
+            case ("PATCH", "/records/srv1"): .json(#"{"detail": "Record vanished", "code": "record_not_found"}"#, status: 404)
+            case ("DELETE", "/records/srv2"): .json(#"{"detail": "Record vanished", "code": "record_not_found"}"#, status: 404)
+            case ("GET", "/records"): .json("[]")
+            default: .notFound
+            }
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            let error = await #expect(throws: ServerError.self) { try await jobs.rename(done, to: "Liver") }
+            #expect(error?.message == ServerJobs.goneMessage)
+            try await jobs.deleteFromServer(other)
+            #expect(!jobs.jobs.contains { $0.serverID == "srv2" })
+            stopFollowing(jobs)
+        }
+    }
+
+    @Test func aJobGoneIsToldByItsCodeNotItsWords() async throws {
+        try save([ServerJob.make(serverID: "srv1", state: .inQueue)])
+        try await PretendServer.run({ _ in .json(#"{"detail": "Vanished", "code": "job_not_found"}"#, status: 404) }) {
+            let jobs = ServerJobs.forTest(store)
+            #expect(await waitUntil { jobs.jobs.first?.isActive == false })
+            #expect(jobs.jobs[0].state == .failed("The server no longer has this job. Its data may have been cleared."))
+        }
+    }
+
+    @Test func aNotFoundWithoutACodeDoesNotDropTheJob() async throws {
+        let done = ServerJob.make(serverID: "srv1", state: .done, files: true)
+        try save([done])
+        try await PretendServer.run({ request in
+            switch (request.method, request.url.path) {
+            case ("PATCH", "/records/srv1"), ("DELETE", "/records/srv1"): .json(#"{"detail": "No record srv1."}"#, status: 404)
+            case ("GET", "/records"): .json("[]")
+            default: .notFound
+            }
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            let error = await #expect(throws: ServerError.self) { try await jobs.rename(done, to: "Liver") }
+            #expect(error?.message == "No record srv1.")
+            let deleting = await #expect(throws: ServerError.self) { try await jobs.deleteFromServer(done) }
+            #expect(deleting?.message == "No record srv1.")
+            #expect(jobs.jobs.map(\.serverID) == ["srv1"])
+            stopFollowing(jobs)
+        }
+    }
+
+    @Test func aTooLargeUploadSaysWhichLimit() async throws {
+        try await PretendServer.run({ request in
+            request.url.path == "/new-job" ? .json(#"{"detail": "Over the 8 GB upload limit.", "code": "upload_too_large"}"#, status: 413) : .notFound
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            jobs.send(try niftiScan(), to: client, addons: [])
+            #expect(await waitUntil { jobs.jobs.first?.isActive == false })
+            #expect(jobs.jobs.first?.state == .failed("The scan is too large for this server. Over the 8 GB upload limit."))
         }
     }
 
@@ -755,7 +816,7 @@ struct ServerJobsTests {
         job.nameToSend = "Liver"
         try save([job])
         _ = try await PretendServer.run({ request in
-            request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1."}"#, status: 404) : .notFound
+            request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1.", "code": "job_not_found"}"#, status: 404) : .notFound
         }) {
             let jobs = ServerJobs.forTest(store)
             var changed: [(String, String?)] = []
@@ -798,7 +859,7 @@ struct ServerJobsTests {
         let requests = try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
             case ("DELETE", "/records/srv1"): .json("{}")
-            case ("DELETE", "/records/srv2"): .json(#"{"detail": "No record srv2."}"#, status: 404) // gone already
+            case ("DELETE", "/records/srv2"): .json(#"{"detail": "No record srv2.", "code": "record_not_found"}"#, status: 404) // gone already
             case ("DELETE", "/records/srv4"): .json(#"{"detail": "The disk is full."}"#, status: 500)
             case ("GET", "/job-status"): .json(#"{"status": "in_progress"}"#)
             case ("GET", "/records"): .json("[]")

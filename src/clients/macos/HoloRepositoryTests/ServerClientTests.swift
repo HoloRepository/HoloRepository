@@ -99,11 +99,20 @@ struct ServerClientTests {
     }
 
     @Test func aJobTheServerDoesntHaveIsAnError() async throws {
-        try await PretendServer.run({ _ in .json(#"{"detail": "No job abc123."}"#, status: 404) }) {
+        try await PretendServer.run({ _ in .json(#"{"detail": "No job abc123.", "code": "job_not_found"}"#, status: 404) }) {
             let error = await #expect(throws: ServerError.self) { try await client.jobStatus("abc123") }
             #expect(error?.message == "No job abc123.")
             #expect(error?.status == 404)
         }
+    }
+
+    @Test func anErrorReplysCodeIsRead() async throws {
+        try await PretendServer.run({ _ in .json(#"{"detail":"Anything","code":"record_not_found"}"#, status: 404) }) {
+            let error = await #expect(throws: ServerError.self) { try await client.jobStatus("abc123") }
+            #expect(error?.code == "record_not_found")
+            #expect(error?.message == "Anything")
+        }
+        #expect(ServerError(status: 404, body: Data(#"{"detail":"No record x."}"#.utf8)).code == nil)
     }
 
     // MARK: - Finished jobs
