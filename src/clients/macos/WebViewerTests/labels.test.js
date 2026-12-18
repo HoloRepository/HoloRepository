@@ -1,25 +1,30 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  TISSUE_COLOURS, TISSUE_WORDS, findOrgans, labelColour, labelEntry, labelName, organTitle, readLabelTable, tissueOf,
+  TISSUES, TISSUE_COLOURS, findOrgans, labelColour, labelEntry, labelName, organTitle, readLabelTable, tissueOfEntry,
 } from '../WebViewer/labels.js'
 
-test('each structure gets the tissue the server draws it with', () => {
-  const tissues = {
-    liver: 'liver', 'hepatic vessel': 'vein', aorta: 'artery', 'pulmonary trunk': 'artery', 'inferior vena cava': 'vein',
-    'left kidney': 'kidney', 'kidney cyst': 'other', 'liver tumor': 'other', spleen: 'spleen', 'right rib 3': 'bone',
-    'vertebrae L1': 'bone', sacrum: 'bone', heart: 'heart', 'gluteus maximus left': 'muscle', 'lung upper lobe left': 'lung',
-    gallbladder: 'gallbladder', 'urinary bladder': 'bladder', colon: 'gut', esophagus: 'gut', pancreas: 'pancreas',
-    'left adrenal gland': 'adrenal', 'thyroid gland': 'thyroid', prostate: 'prostate', brain: 'brain', 'spinal cord': 'nerve',
-    'Heart Atrium Left': 'heart', something: 'other', '': 'other',
-  }
-  for (const [name, tissue] of Object.entries(tissues)) assert.equal(tissueOf(name), tissue, name)
+test('tissue comes from the label table', () => {
+  assert.equal(tissueOfEntry({ name: 'left kidney cyst', tissue: 'other' }), 'other')
+  assert.equal(tissueOfEntry({ name: 'portal vein', tissue: 'vein' }), 'vein')
+  assert.equal(tissueOfEntry({ name: 'liver', tissue: 'liver' }), 'liver')
+})
+
+test('an unknown tissue is other', () => {
+  assert.equal(tissueOfEntry({ name: 'rib', tissue: 'cartilage' }), 'other')
+  assert.deepEqual(labelColour({ name: 'rib', tissue: 'cartilage' }, 'textured'), TISSUE_COLOURS.textured.other)
+  assert.equal(tissueOfEntry({ name: 'rib', tissue: 5 }), 'other')
+})
+
+test('a table without tissue is other', () => {
+  assert.equal(tissueOfEntry({ name: 'liver' }), 'other')
+  assert.equal(tissueOfEntry(undefined), 'other')
+  assert.equal(tissueOfEntry({ name: 'liver', tissue: 'toString' }), 'other')
 })
 
 test('every tissue has a colour in both kinds of model', () => {
-  const tissues = new Set([...TISSUE_WORDS.map(([, tissue]) => tissue), 'other'])
   for (const style of ['textured', 'coloured']) {
-    for (const tissue of tissues) {
+    for (const tissue of TISSUES) {
       const rgb = TISSUE_COLOURS[style][tissue]
       assert.ok(Array.isArray(rgb) && rgb.length === 3 && rgb.every((c) => c >= 0 && c <= 255), `${style} ${tissue}`)
     }
@@ -38,9 +43,9 @@ test("names come from the result's own table, then the app's copy", () => {
 })
 
 test("an organ's colour on the slices is its tissue's colour in the model", () => {
-  assert.deepEqual(labelColour({ name: 'liver' }, 'textured'), TISSUE_COLOURS.textured.liver)
-  assert.deepEqual(labelColour({ name: 'liver' }, 'coloured'), TISSUE_COLOURS.coloured.liver)
-  assert.deepEqual(labelColour({ name: 'liver' }, 'new style'), TISSUE_COLOURS.textured.liver)
+  assert.deepEqual(labelColour({ name: 'liver', tissue: 'liver' }, 'textured'), TISSUE_COLOURS.textured.liver)
+  assert.deepEqual(labelColour({ name: 'liver', tissue: 'liver' }, 'coloured'), TISSUE_COLOURS.coloured.liver)
+  assert.deepEqual(labelColour({ name: 'liver', tissue: 'liver' }, 'new style'), TISSUE_COLOURS.textured.liver)
   assert.deepEqual(labelColour(undefined, 'textured'), TISSUE_COLOURS.textured.other)
 })
 
@@ -70,7 +75,7 @@ function labelMap(size, value, Array = Uint8Array) {
 
 test('organs are found with their names, volumes and a point inside each', () => {
   const map = labelMap([10, 10, 10], (x, y, z) => (x < 4 ? 1 : x > 6 && y < 5 ? 5 : x > 6 ? 10 : 0))
-  const table = { 1: { name: 'liver', ml: 1520 }, 5: { name: 'right rib 5', parent: 1 }, 10: { name: 'right rib 10' } }
+  const table = { 1: { name: 'liver', ml: 1520, tissue: 'liver' }, 5: { name: 'right rib 5', parent: 1, tissue: 'bone' }, 10: { name: 'right rib 10', tissue: 'bone' } }
   const { organs, maxId } = findOrgans(map, 'textured', table, {})
   assert.equal(maxId, 10)
   assert.deepEqual(organs.map((o) => o.name), ['Liver', 'Right rib 5', 'Right rib 10']) // numbers in order

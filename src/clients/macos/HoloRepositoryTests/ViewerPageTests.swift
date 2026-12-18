@@ -221,7 +221,7 @@ final class ViewerPageTests {
         let standard: [String: PretendServer.Reply] = [
             "/files/ct1": .file(TestNifti.ct),
             "/files/lab1": .file(labels),
-            "/files/tab1": .json(#"{"1": {"name": "liver", "ml": 1520.5}, "3": {"name": "spleen", "ml": 210}, "6": {"name": "aorta"}}"#),
+            "/files/tab1": .json(#"{"1": {"name": "liver", "ml": 1520.5, "tissue": "liver"}, "3": {"name": "spleen", "ml": 210, "tissue": "spleen"}, "6": {"name": "aorta", "tissue": "artery"}}"#),
             "/files/mesh1": .file(mesh.model),
             "/viewer/mesh-parts/srv1": .json(mesh.parts),
         ]
@@ -235,6 +235,31 @@ final class ViewerPageTests {
         var job = ServerJob.make(serverID: "srv1", state: .done, server: server)
         job.resultFiles = files.map { ServerClient.FileRecord(id: $0.id, fileType: $0.type, meshStyle: $0.style) }
         return job
+    }
+
+    @Test func organsAreGroupedByTheirTissue() async throws {
+        let job = job()
+        let table = #"{"1": {"name": "aorta", "tissue": "artery"}, "3": {"name": "right rib 5", "tissue": "bone"}, "6": {"name": "left kidney cyst", "tissue": "other"}}"#
+        try await PretendServer.run(Self.result(files: ["/files/tab1": .json(table)])) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job)
+            #expect(await loaded(viewer))
+            let groups = OrganGroup.grouping(viewer.organs)
+            #expect(groups.map(\.name) == ["Blood Vessels", "Bones", "Other Structures"])
+            #expect(groups.map { $0.allOrgans.map(\.name) } == [["Aorta"], ["Right rib 5"], ["Left kidney cyst"]])
+        }
+    }
+
+    @Test func anUnknownOrMissingTissueIsListedUnderOtherStructures() async throws {
+        let job = job()
+        let table = #"{"1": {"name": "liver", "tissue": "cartilage"}, "3": {"name": "spleen"}, "6": {"name": "aorta", "tissue": "artery"}}"#
+        try await PretendServer.run(Self.result(files: ["/files/tab1": .json(table)])) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job)
+            #expect(await loaded(viewer))
+            #expect(viewer.organs.map(\.tissue) == ["artery", "other", "other"])
+            #expect(OrganGroup.grouping(viewer.organs).map(\.name) == ["Blood Vessels", "Other Structures"])
+        }
     }
 
     @Test func aResultShowsTheOrgansTheServerFound() async throws {

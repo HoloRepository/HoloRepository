@@ -2,34 +2,16 @@
 // Kept apart from viewer.js, which needs a web page and NiiVue, so the tests can run them on their own.
 
 // Each organ is coloured on the slices as it looks in the 3D model. The server gives each label a
-// tissue from its name (src/server/src/holo/processing/texturing.py, `KEYWORDS` and `tissue_of`), and
-// draws all organs of one tissue alike. Checked in order: findings, then vessels, then organs.
-export const BONE_WORDS = ['bone', 'vertebrae', 'rib', 'humerus', 'scapula', 'clavicula', 'femur', 'hip', 'sacrum', 'skull', 'sternum', 'cartilage']
-export const TISSUE_WORDS = [
-  [['tumor', 'cyst', 'mass', 'lesion', 'cancer'], 'other'],
-  [['artery', 'aorta', 'trunk'], 'artery'],
-  [['vein', 'vena', 'vessel'], 'vein'],
-  [['liver', 'hepatic'], 'liver'],
-  [['kidney'], 'kidney'],
-  [['spleen'], 'spleen'],
-  [BONE_WORDS, 'bone'],
-  [['heart'], 'heart'],
-  [['gluteus', 'autochthon', 'iliopsoas'], 'muscle'],
-  [['lung'], 'lung'],
-  [['gallbladder'], 'gallbladder'],
-  [['bladder'], 'bladder'],
-  [['stomach', 'duodenum', 'bowel', 'colon', 'esophagus', 'rectum'], 'gut'],
-  [['pancreas'], 'pancreas'],
-  [['adrenal'], 'adrenal'],
-  [['thyroid'], 'thyroid'],
-  [['prostate'], 'prostate'],
-  [['brain'], 'brain'],
-  [['spinal cord'], 'nerve'],
+// `tissue` in its label table, and draws all organs of one tissue alike.
+export const TISSUES = [
+  'liver', 'spleen', 'kidney', 'pancreas', 'adrenal', 'thyroid', 'prostate', 'gallbladder', 'heart', 'muscle',
+  'bone', 'lung', 'gut', 'bladder', 'artery', 'vein', 'nerve', 'brain', 'other',
 ]
 
-export function tissueOf(name) {
-  const words = name.toLowerCase()
-  return TISSUE_WORDS.find(([keys]) => keys.some((key) => words.includes(key)))?.[1] ?? 'other'
+/** A label table entry's tissue; `other` when it has none (older results) or one the app doesn't know. */
+export function tissueOfEntry(entry) {
+  const tissue = entry?.tissue
+  return typeof tissue === 'string' && TISSUES.includes(tissue) ? tissue : 'other'
 }
 
 // Textured models: the average colour of each tissue's texture (textures/<tissue>.jpg).
@@ -64,7 +46,7 @@ export function labelName(entry, id) {
 
 /** An organ's colour on the slices: its tissue's colour in the model on screen. */
 export function labelColour(entry, style) {
-  return (TISSUE_COLOURS[style] ?? TISSUE_COLOURS.textured)[tissueOf(entry?.name ?? '')]
+  return (TISSUE_COLOURS[style] ?? TISSUE_COLOURS.textured)[tissueOfEntry(entry)]
 }
 
 /** "Liver · 1,520 mL", as in the app's list; just the name when the server didn't measure it. */
@@ -162,7 +144,7 @@ export function findOrgans(vol, style, table, bundled) {
       name: labelName(entry, id),
       parent: Number.isInteger(entry?.parent) ? entry.parent : null,
       rgb: labelColour(entry, style),
-      tissue: tissueOf(entry?.name ?? ''), // which group the app lists it in
+      tissue: tissueOfEntry(entry), // which group the app lists it in
       // Only the server's own measurement, from the result's label table; none for older servers.
       millilitres: Number.isFinite(table?.[id]?.ml) ? table[id].ml : null,
       mm: toMM(centre.get(id)),
