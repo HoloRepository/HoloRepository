@@ -355,12 +355,7 @@ async function runLoad(job, key, name, format, urls, names) {
 // the model: a 3D rendering of the CT would hide it (and NiiVue would draw it every frame even when
 // fully transparent, which is slow for a big CT).
 
-// A copy of the server's label names (src/server/src/holo/segmentation/labels.json), for servers that
-// don't send a label table with each result. Newer servers do, and their names are used instead.
-let bundledLabels = {}
-const bundledLabelsLoaded = fetch('labels.json').then((r) => r.json()).then((table) => { bundledLabels = table }).catch(() => {})
-
-/** Fetches a result's label table (see `readLabelTable`); null when it can't be read, so the bundled names are used. */
+/** Fetches a result's label table (see `readLabelTable`); null when it can't be read, so its labels are shown by number. */
 async function fetchLabelTable(url) {
   try {
     const response = await fetch(url)
@@ -370,8 +365,8 @@ async function fetchLabelTable(url) {
   }
 }
 
-/** A label's name on screen: from the result's own label table when it has one, else the bundled copy. */
-const nameOf = (id) => labelName(labelEntry(id, state.result?.labels, bundledLabels), id)
+/** A label's name on screen: from the result's own label table, else "Structure 7". */
+const nameOf = (id) => labelName(labelEntry(id, state.result?.labels), id)
 
 /**
  * Downloads one result file from the server, through the app. `progress(received, total)` is told how far
@@ -893,7 +888,6 @@ async function runResultLoad(job, files, options) {
     const ct = ownCopy(downloaded.ct)
     const labels = ownCopy(downloaded.labels)
     const { mesh, parts, names } = downloaded
-    await bundledLabelsLoaded
     job.check()
 
     report(fromMemory ? 'Showing the results…' : 'Uploading to GPU…')
@@ -912,18 +906,18 @@ async function runResultLoad(job, files, options) {
     const vol = nv.volumes[0]
     if (!vol) throw new Error("NiiVue could not read the server's scan.")
     report('Finding the organs…')
-    if (files.table && !names) log("The result's label table couldn't be read, so the app's own copy of the names is used")
+    if (files.table && !names) log("The result's label table couldn't be read, so its labels are shown by number")
     state.result = {
       organs: [],
       maxId: 0,
-      labels: names, // the result's own names and volumes, or null (older servers)
+      labels: names, // the result's own names and volumes, or null when its table is missing
       hidden: new Set(options.hidden ?? []),
       organAlpha: new Map(Object.entries(options.organOpacity ?? {}).map(([id, alpha]) => [Number(id), alpha])),
       labelOpacity: options.labelOpacity ?? 0.5,
       meshOpacity: options.meshOpacity ?? 1,
       parts: null, // where each organ is in the model, so organs can be hidden and faded one by one in 3D
     }
-    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], names, bundledLabels))
+    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], names))
     if (mesh) {
       await showMesh(mesh)
       job.check()

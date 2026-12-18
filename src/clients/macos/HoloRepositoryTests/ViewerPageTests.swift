@@ -381,15 +381,27 @@ final class ViewerPageTests {
         #expect(requests.filter { $0.url.path == "/files/ct1" }.count == 2)
     }
 
-    @Test func anOlderResultUsesTheAppsOwnNamesAndHasNoModel() async throws {
+    @Test func organNamesComeOnlyFromTheResultsTable() async throws {
+        // The app has no names of its own: a label the table doesn't list is only a number.
+        let table = #"{"1": {"name": "liver", "tissue": "liver"}, "3": {"name": "spleen", "tissue": "spleen"}}"#
+        try await PretendServer.run(Self.result(files: ["/files/tab1": .json(table)])) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("tab1", "label_table", nil)]))
+            #expect(await loaded(viewer))
+            #expect(viewer.organs.map(\.name) == ["Liver", "Spleen", "Structure 6"])
+            #expect(viewer.organs.map(\.tissue) == ["liver", "spleen", "other"])
+            #expect(!viewer.hidesOrgansIn3D)
+            #expect(!viewer.showsMesh)
+        }
+    }
+
+    @Test func aResultWithoutATableNamesEveryLabelByItsNumber() async throws {
         try await PretendServer.run(Self.result()) {
             let viewer = await makeViewer()
             viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil)]))
             #expect(await loaded(viewer))
-            #expect(viewer.organs.map(\.name) == ["Aorta", "Liver", "Spleen"]) // from the app's copy of the names
+            #expect(viewer.organs.map(\.name) == ["Structure 1", "Structure 3", "Structure 6"])
             #expect(viewer.organs.allSatisfy { $0.millilitres == nil })
-            #expect(!viewer.hidesOrgansIn3D)
-            #expect(!viewer.showsMesh)
         }
     }
 

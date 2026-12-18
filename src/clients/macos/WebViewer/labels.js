@@ -23,9 +23,9 @@ export const TISSUE_COLOURS = {
   nerve: [223, 209, 172], brain: [213, 178, 168], other: [189, 148, 134],
 }
 
-/** A label's entry: from the result's own label table when it has one, else from the app's copy of the names. */
-export function labelEntry(id, table, bundled) {
-  return table?.[id] ?? bundled?.[id]
+/** A label's entry in the result's own label table; undefined when the table is missing or doesn't list it. */
+export function labelEntry(id, table) {
+  return table?.[id]
 }
 
 /** A label's name as shown, with a capital: "Liver", or "Structure 7" for a label nobody named. */
@@ -61,9 +61,9 @@ export function readLabelTable(table) {
  * The organs in a label map: for each label id, its name, colour, the volume the server measured
  * (when its label table says), and a point inside it that "go to" moves the crosshair to (its
  * centre, or the nearest voxel of it for curved ones). The names come
- * from the result's own label `table` when it has one, else from the app's copy of them (`bundled`).
+ * from the result's own label `table`; a label it doesn't list is named by its number.
  */
-export function findOrgans(vol, table, bundled) {
+export function findOrgans(vol, table) {
   const [, nx, ny, nz] = vol.hdr.dims
   const img = vol.img
   // One pass over every voxel (a big CT has over 100 million). Whole-number label maps (the server's) are
@@ -128,14 +128,14 @@ export function findOrgans(vol, table, bundled) {
   const a = vol.hdr.affine
   const toMM = ([x, y, z]) => [0, 1, 2].map((r) => a[r][0] * x + a[r][1] * y + a[r][2] * z + a[r][3])
   const organs = [...centre.keys()].map((id) => {
-    const entry = labelEntry(id, table, bundled)
+    const entry = labelEntry(id, table)
     return {
       id,
       name: labelName(entry, id),
       parent: Number.isInteger(entry?.parent) ? entry.parent : null,
       rgb: labelColour(entry),
       tissue: tissueOfEntry(entry), // which group the app lists it in
-      // Only the server's own measurement, from the result's label table; none for older servers.
+      // Only the server's own measurement, from the result's label table.
       millilitres: Number.isFinite(table?.[id]?.ml) ? table[id].ml : null,
       mm: toMM(centre.get(id)),
     }

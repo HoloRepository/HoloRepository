@@ -31,13 +31,11 @@ test('every tissue has a colour, and there is only the textured model\'s table',
   assert.equal(TISSUE_COLOURS.textured, undefined)
 })
 
-test("names come from the result's own table, then the app's copy", () => {
+test("names come only from the result's own table", () => {
   const table = { 1: { name: 'liver (from the result)' } }
-  const bundled = { 1: { name: 'liver' }, 2: { name: 'kidney' } }
-  assert.equal(labelEntry(1, table, bundled).name, 'liver (from the result)')
-  assert.equal(labelEntry(2, table, bundled).name, 'kidney')
-  assert.equal(labelEntry(2, null, bundled).name, 'kidney')
-  assert.equal(labelEntry(3, table, bundled), undefined)
+  assert.equal(labelEntry(1, table).name, 'liver (from the result)')
+  assert.equal(labelEntry(2, table), undefined)
+  assert.equal(labelEntry(2, null), undefined)
   assert.equal(labelName({ name: 'right kidney' }, 5), 'Right kidney')
   assert.equal(labelName(undefined, 7), 'Structure 7')
 })
@@ -74,7 +72,7 @@ function labelMap(size, value, Array = Uint8Array) {
 test('organs are found with their names, volumes and a point inside each', () => {
   const map = labelMap([10, 10, 10], (x, y, z) => (x < 4 ? 1 : x > 6 && y < 5 ? 5 : x > 6 ? 10 : 0))
   const table = { 1: { name: 'liver', ml: 1520, tissue: 'liver' }, 5: { name: 'right rib 5', parent: 1, tissue: 'bone' }, 10: { name: 'right rib 10', tissue: 'bone' } }
-  const { organs, maxId } = findOrgans(map, table, {})
+  const { organs, maxId } = findOrgans(map, table)
   assert.equal(maxId, 10)
   assert.deepEqual(organs.map((o) => o.name), ['Liver', 'Right rib 5', 'Right rib 10']) // numbers in order
   const [liver, rib5] = organs
@@ -91,21 +89,21 @@ test('organs are found with their names, volumes and a point inside each', () =>
 test("a curved organ's point is inside it, not at its middle", () => {
   // A C shape: its middle (x 5) is empty.
   const map = labelMap([11, 11, 3], (x, y) => (x <= 1 || y <= 1 || y >= 9 ? 2 : 0))
-  const { organs } = findOrgans(map, null, { 2: { name: 'colon' } })
+  const { organs } = findOrgans(map, { 2: { name: 'colon' } })
   const [x, y, z] = organs[0].mm.map((v, axis) => v - [10, 20, 30][axis])
   assert.equal(map.img[x + 11 * (y + 11 * z)], 2)
-  assert.equal(organs[0].millilitres, null) // the app's copy of the names has no volumes
+  assert.equal(organs[0].millilitres, null) // a table without volumes gives none
 })
 
 test('label maps stored as decimals or with big ids are read', () => {
   const decimals = labelMap([4, 4, 4], (x) => (x < 2 ? 2.0000001 : 0), Float32Array)
-  assert.deepEqual(findOrgans(decimals, {}, {}).organs.map((o) => o.id), [2])
+  assert.deepEqual(findOrgans(decimals, {}).organs.map((o) => o.id), [2])
 
   const big = labelMap([4, 4, 4], (x) => (x === 0 ? 3000 : x === 1 ? 7 : 0), Uint16Array)
-  const found = findOrgans(big, {}, {})
+  const found = findOrgans(big, {})
   assert.deepEqual(found.organs.map((o) => o.name), ['Structure 7', 'Structure 3000'])
   assert.equal(found.maxId, 3000)
 
   const notLabels = labelMap([4, 4, 4], (x) => (x === 0 ? 70000 : x === 1 ? 4 : -1), Float32Array)
-  assert.deepEqual(findOrgans(notLabels, {}, {}).organs.map((o) => o.id), [4])
+  assert.deepEqual(findOrgans(notLabels, {}).organs.map((o) => o.id), [4])
 })
