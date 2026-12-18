@@ -147,12 +147,16 @@ final class AppModel {
     /// again, doesn't lose the job. Each server keeps its own job: after a change of server the scan is sent
     /// there, and changing back finds the first job again.
     func existingJob(for scan: Scan) -> ServerJob? {
+        newestJob(for: scan) { if case .failed = $0.state { false } else { true } }
+    }
+
+    /// The job last sent for a scan to the server in Settings, of those `keep` allows. By when it was sent, not
+    /// by its place in the list, which the user can change by dragging.
+    private func newestJob(for scan: Scan, _ keep: (ServerJob) -> Bool) -> ServerJob? {
         let server = currentServer
-        return serverJobs.jobs.first { job in
-            guard job.isFor(scan), ServerClient.sameServer(job.server, server) else { return false }
-            if case .failed = job.state { return false }
-            return true
-        }
+        return serverJobs.jobs
+            .filter { $0.isFor(scan) && ServerClient.sameServer($0.server, server) && keep($0) }
+            .max { $0.sentAt < $1.sentAt }
     }
 
     /// The server set in Settings.
@@ -247,8 +251,7 @@ final class AppModel {
     /// Colours shows it plain. Jobs on other servers don't count, so after a change of server the scan is
     /// listed again and can be sent to the new one.
     func segmentedJob(for scan: Scan) -> ServerJob? {
-        let server = currentServer
-        return serverJobs.jobs.first { $0.state == .done && $0.isFor(scan) && ServerClient.sameServer($0.server, server) }
+        newestJob(for: scan) { $0.state == .done }
     }
 
     /// The scans listed under Unsegmented Scans: those opened on this Mac with no finished job on the server
@@ -264,6 +267,12 @@ final class AppModel {
             if let content = scan.contentID, contents.contains(content) { return false }
             return !(byScanID[scan.id]?.contains { $0.isFor(scan) } ?? false)
         }
+    }
+
+    /// Puts scans dragged under Unsegmented Scans in their new place. Segmented scans, which aren't listed
+    /// there, keep their places in the saved list, so they never move.
+    func moveUnsegmentedScans(fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        recents.move(unsegmentedScans.map(\.id), fromOffsets: offsets, toOffset: destination)
     }
 
     /// The scan on this Mac that a job was sent for, if the app still knows where it is.

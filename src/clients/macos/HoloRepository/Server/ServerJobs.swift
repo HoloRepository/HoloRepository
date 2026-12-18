@@ -690,6 +690,14 @@ final class ServerJobs {
         update(id) { $0.state = .uploading(progress: fraction) }
     }
 
+    /// Puts jobs the user dragged under Segmented Scans in their new place, and saves the list once. A job added
+    /// later still goes on top.
+    func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        guard let moved = jobs.moving(jobs.map(\.id), fromOffsets: offsets, toOffset: destination) else { return }
+        jobs = moved
+        save()
+    }
+
     private func update(_ id: UUID, _ change: (inout ServerJob) -> Void) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
         change(&jobs[index])

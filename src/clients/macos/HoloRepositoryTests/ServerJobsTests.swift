@@ -1057,6 +1057,66 @@ struct ServerJobsTests {
         #expect(try saved().map(\.scanContentID) == ["dicom:1.2:4", nil])
     }
 
+    // MARK: - Order
+
+    @Test func aMovedJobKeepsItsPlaceAfterARestart() throws {
+        let first = ServerJob.make(serverID: "srv1", state: .failed("x"))
+        let second = ServerJob.make(serverID: "srv2", state: .failed("x"))
+        let third = ServerJob.make(serverID: "srv3", state: .failed("x"))
+        try save([first, second, third])
+        let jobs = ServerJobs.forTest(store)
+        jobs.move(fromOffsets: [0], toOffset: 3) // the first dragged to the bottom
+        #expect(jobs.jobs.map(\.id) == [second.id, third.id, first.id])
+        #expect(try saved().map(\.id) == [second.id, third.id, first.id])
+        #expect(ServerJobs.forTest(store).jobs.map(\.id) == [second.id, third.id, first.id])
+        jobs.move(fromOffsets: [1, 2], toOffset: 0) // two at once, to the top
+        #expect(ServerJobs.forTest(store).jobs.map(\.id) == [third.id, first.id, second.id])
+    }
+
+    @Test func droppingAJobWhereItWasChangesNothing() throws {
+        try save([.make(serverID: "srv1", state: .failed("x")), .make(serverID: "srv2", state: .failed("x"))])
+        let jobs = ServerJobs.forTest(store)
+        let before = jobs.jobs.map(\.id)
+        let file = try Data(contentsOf: store)
+        jobs.move(fromOffsets: [0], toOffset: 0)
+        jobs.move(fromOffsets: [0], toOffset: 1)
+        jobs.move(fromOffsets: [], toOffset: 2)
+        #expect(jobs.jobs.map(\.id) == before)
+        #expect(try Data(contentsOf: store) == file) // not saved again
+    }
+
+    @Test func aNewJobGoesOnTopOfAMovedList() throws {
+        let mine = ServerJob.make(serverID: "srv1", state: .done, files: true)
+        let failed = ServerJob.make(serverID: "srv2", state: .failed("x"))
+        try save([mine, failed])
+        let jobs = ServerJobs.forTest(store)
+        jobs.move(fromOffsets: [0], toOffset: 2)
+        #expect(jobs.jobs.map(\.id) == [failed.id, mine.id])
+        // One from Browse Server.
+        let added = try #require(jobs.add(try record("srv3"), on: PretendServer.address))
+        #expect(jobs.jobs.map(\.id) == [added.id, failed.id, mine.id])
+        // One taken off the list and brought back from the server goes on top, not back where it was.
+        jobs.removeFromList(mine)
+        let back = try #require(jobs.add(try record("srv1"), on: PretendServer.address))
+        #expect(jobs.jobs.map(\.id) == [back.id, added.id, failed.id])
+        #expect(ServerJobs.forTest(store).jobs.map(\.id) == [back.id, added.id, failed.id])
+    }
+
+    @Test func aListSavedBeforeJobsCouldBeMovedLoadsInItsOrder() throws {
+        let jobs = [ServerJob.make(serverID: "srv1", state: .failed("x")), .make(serverID: "srv2", state: .failed("x")),
+                    .make(serverID: "srv3", state: .failed("x"))]
+        try save(jobs)
+        let keys = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+            .reduce(into: Set<String>()) { $0.formUnion($1.keys) }
+        let list = ServerJobs.forTest(store)
+        #expect(list.jobs.map(\.id) == jobs.map(\.id))
+        // A move saves nothing new with each job, so an older version still reads the list.
+        list.move(fromOffsets: [2], toOffset: 0)
+        let written = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        #expect(written.reduce(into: Set<String>()) { $0.formUnion($1.keys) } == keys)
+        #expect(written.map { $0["serverID"] as? String } == ["srv3", "srv1", "srv2"])
+    }
+
     // MARK: - One job
 
     // MARK: - One name everywhere

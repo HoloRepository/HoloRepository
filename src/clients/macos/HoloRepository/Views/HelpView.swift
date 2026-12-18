@@ -16,6 +16,7 @@ struct HelpView: View {
                 HelpSection(title: "Opening a scan", symbol: "folder") {
                     Tip("Choose **File ▸ Open Scan…** (⌘O) or the **Open…** button in the sidebar, or drag files onto the window. A scan is a NIfTI file (.nii or .nii.gz), DICOM files, or a folder of DICOM files.")
                     Tip("Every scan you open stays under **Unsegmented Scans** for next time, until you remove it or segment it. Only where it is is remembered: nothing is copied.")
+                    Tip("**Drag** a scan or a job up or down in the sidebar to change the order, within its own list. The order is kept after you quit; a new one goes on top.")
                     Tip("**File ▸ New Window** (⌘N) opens another window, to look at two scans side by side.")
                 }
 
