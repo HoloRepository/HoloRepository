@@ -1346,6 +1346,10 @@ struct ServerJobsTests {
         var job = ServerJob.make(state: .done)
         job.resultFiles = [file("t", "label_table"), file("c", "mz3", "coloured"), file("x", "mz3", "textured")]
         #expect(job.labelTableFile?.id == "t")
+        #expect(job.meshPartsFile == nil)
+        job.resultFiles.append(file("p", "mesh_parts"))
+        #expect(job.meshPartsFile?.id == "p")
+        job.resultFiles.removeLast()
         #expect(job.meshFile(.coloured)?.id == "c")
         #expect(job.shownMesh?.file.id == "x") // the textured model when there is one
         #expect(job.shownMesh?.style == .textured)

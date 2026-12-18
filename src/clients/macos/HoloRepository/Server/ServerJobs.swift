@@ -83,6 +83,10 @@ extension ServerJob {
     /// Each label's name, parent organ and volume in mL. Results from older servers don't have one.
     var labelTableFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "label_table" } }
 
+    /// Where each organ is in the textured 3D model, so single organs can be hidden or faded in 3D.
+    /// Results meshed before the server wrote it don't have one.
+    var meshPartsFile: ServerClient.FileRecord? { resultFiles.first { $0.fileType == "mesh_parts" } }
+
     /// The 3D model of the organs in a style, if the server made one.
     func meshFile(_ style: MeshStyle) -> ServerClient.FileRecord? {
         resultFiles.first { $0.fileType == "mz3" && $0.meshStyle == style.rawValue }

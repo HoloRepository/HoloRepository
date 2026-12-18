@@ -180,7 +180,7 @@ func waitUntil(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
 
 /// Makes small 3D models in the MZ3 format the server sends: one tetrahedron per organ, side by side.
 nonisolated enum TestMesh {
-    /// The model, and the table of which faces are which organ (`GET /viewer/mesh-parts/{job}`).
+    /// The model, and the table of which faces are which organ (the record's `mesh_parts` file).
     static func organs(_ labels: [Int]) -> (model: Data, parts: String) {
         var faces: [UInt32] = []
         var points: [Float32] = []

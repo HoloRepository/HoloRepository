@@ -418,9 +418,10 @@ final class ViewerController {
         if let mesh {
             kinds.append("mesh")
             sources.append(client.fileURL(mesh.file.id))
-            if let serverID = job.serverID {
+            // Only the textured model has a table of its organs.
+            if mesh.style == .textured, let parts = job.meshPartsFile {
                 kinds.append("parts")
-                sources.append(client.meshPartsURL(serverID))
+                sources.append(client.fileURL(parts.id))
             }
         }
         let urls = fileServer.publish(sources).map(\.absoluteString)
