@@ -10,6 +10,7 @@ enum ServerSettings {
 /// App ▸ Settings…: the server's address, with a connection test.
 struct ServerSettingsView: View {
     @AppStorage(ServerSettings.addressKey) private var address = ServerClient.defaultAddress
+    @Environment(ServerStatus.self) private var serverStatus
     @State private var check: ConnectionCheck = .notChecked
     /// The address `check` is about.
     @State private var checkedAddress = ""
@@ -62,7 +63,14 @@ struct ServerSettingsView: View {
             } catch {
                 result = .failed(error.localizedDescription)
             }
-            if address == tested { check = result } // the address may have been edited meanwhile
+            guard address == tested else { return } // the address may have been edited meanwhile
+            check = result
+            // The sidebar's dot says the same, rather than still checking or showing an older answer.
+            switch result {
+            case .ok: serverStatus.record(.connected, for: tested)
+            case .failed(let why): serverStatus.record(.unreachable(why), for: tested)
+            case .notChecked, .checking: break
+            }
         }
     }
 }
@@ -130,29 +138,26 @@ struct SendToServerSheet: View {
                 }
                 LabeledContent("Model", value: ServerJobs.modelTitle)
                 LabeledContent("Also find") {
-                    // Twelve add-ons are tall, so they scroll instead of making the sheet huge.
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(ServerClient.Addon.Group.allCases, id: \.self) { group in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(group.title).font(.subheadline.weight(.semibold))
-                                    ForEach(ServerClient.Addon.allCases.filter { $0.group == group }) { addon in
-                                        Toggle(addon.needsLicence ? "\(addon.title) *" : addon.title, isOn: Binding(
-                                            get: { addons.contains(addon) },
-                                            set: { if $0 { addons.insert(addon) } else { addons.remove(addon) } }))
-                                            .help(addon.help)
-                                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(ServerClient.Addon.Group.allCases, id: \.self) { group in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(group.title).font(.subheadline.weight(.semibold))
+                                ForEach(ServerClient.Addon.allCases.filter { $0.group == group }) { addon in
+                                    Toggle(addon.needsLicence ? "\(addon.title) *" : addon.title, isOn: Binding(
+                                        get: { addons.contains(addon) },
+                                        set: { if $0 { addons.insert(addon) } else { addons.remove(addon) } }))
+                                        .help(addon.help)
                                 }
                             }
-                            Text("* Needs a TotalSegmentator licence on the server. Without one it's skipped.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("* Needs a TotalSegmentator licence on the server. Without one it's skipped.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(height: 230)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .padding(.top, 6)
             }
             .formStyle(.columns)
 
@@ -282,8 +287,7 @@ struct ServerJobRow: View {
 
     /// "about 3 min left", counted down from the server's last estimate.
     private func timeLeft(now: Date) -> String? {
-        guard let seconds = job.secondsLeft, let given = job.estimateTime else { return nil }
-        let left = Double(seconds) - now.timeIntervalSince(given)
+        guard let left = job.secondsLeft(at: now) else { return nil }
         if left < 60 { return "under a minute left" }
         let minutes = Int((left / 60).rounded())
         return "about \(minutes) min left"
@@ -294,7 +298,7 @@ struct ServerJobRow: View {
                                                  : "Sent \(job.sentAt.formatted(date: .abbreviated, time: .shortened)) to \(job.server.absoluteString)"]
         if job.displayName != job.scanName { parts.insert("Scan: \(job.scanName)", at: 0) }
         if let problem = job.problem, job.isActive { parts.append(problem) }
-        if !job.addons.isEmpty { parts.append("Also finding: " + job.addons.map(\.title).joined(separator: ", ")) }
+        if !job.addons.isEmpty { parts.append("Also finding: " + job.addonList) }
         if job.hasResults {
             parts.append("Select to see the organs the server found")
         } else if job.state == .done {

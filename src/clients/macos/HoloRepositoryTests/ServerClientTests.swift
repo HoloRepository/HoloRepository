@@ -31,6 +31,7 @@ struct ServerClientTests {
         #expect(Set(grouped).count == 12)
         #expect(ServerClient.Addon.kidney.group == .structures)
         #expect(ServerClient.Addon.liver.group == .circulatory)
+        #expect(ServerClient.Addon.heartChambers.group == .circulatory)
     }
 
     @Test func aJobSavedWithTheOldTwoAddonsStillLoads() throws {

@@ -138,11 +138,18 @@ struct UploadPackageTests {
         #expect(throws: ServerError.self) { try UploadPackage.make(format: .dicom, files: [], model: "m", addons: []) }
     }
 
-    @Test func aScanWithTooManyFilesForAZipIsntSent() {
-        // 65,535 is already too many: in a ZIP's last record, it means "see the larger record" to some readers.
-        let files = (0..<65_535).map { URL(fileURLWithPath: "/nowhere/\($0).dcm") } // counted before they are read
+    @Test func aScanWithMoreFilesThanTheServerTakesIsntSent() {
+        // The server refuses more than 50,000 (upload_too_large), so a bigger folder isn't sent in full first.
+        let files = (0..<50_001).map { URL(fileURLWithPath: "/nowhere/\($0).dcm") } // counted before they are read
         let error = #expect(throws: ServerError.self) { try UploadPackage.make(format: .dicom, files: files, model: "m", addons: []) }
-        #expect(error?.message == "The scan has too many files to send in one piece (65,535 or more).")
+        #expect(error?.message == "The scan has 50,001 files, more than the server takes (50,000). Choose a folder with only the series you want segmented.")
+        #expect(error?.code == nil) // it says what's wrong on its own, without "too large for this server" before it
+
+        // 50,000 is allowed: these fail only because they don't exist.
+        let allowed = #expect(throws: ServerError.self) {
+            try UploadPackage.make(format: .dicom, files: Array(files.dropLast()), model: "m", addons: [])
+        }
+        #expect(allowed?.message.hasPrefix("Couldn't read the scan's files") == true)
     }
 
     // MARK: - The ZIP

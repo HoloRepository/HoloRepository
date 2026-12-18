@@ -68,7 +68,8 @@ struct ServerJobsTests {
             #expect(jobs.uploadsInProgress == 1)
             #expect(jobs.hasActiveJobs)
 
-            #expect(await waitUntil { jobs.jobs.first?.state == .inQueue })
+            // The upload's answer already makes it waiting: the first status check brings its place and time left.
+            #expect(await waitUntil { jobs.jobs.first?.state == .inQueue && jobs.jobs.first?.jobsAhead != nil })
             let waiting = try #require(jobs.jobs.first)
             #expect(waiting.serverID == "srv1")
             #expect(waiting.jobsAhead == 2)
@@ -107,6 +108,37 @@ struct ServerJobsTests {
         #expect(form.contains("nv-segment-ct"))
         #expect(form.contains("liver"))
         #expect(requests.filter { $0.url.path == "/new-job" }.count == 1)
+    }
+
+    /// The sidebar redraws its list whenever a job changes, and a redraw drops a drag that is under way there. So a
+    /// check whose answer changes nothing shown leaves the list alone: the time left counts down on its own.
+    @Test func checksThatChangeNothingShownLeaveTheListAlone() async throws {
+        let started = Date()
+        let eta = Shared(300)
+        try await PretendServer.run({ request in
+            switch request.url.path {
+            case "/new-job": .json(#"{"id": "srv1"}"#)
+            // The server counts down as the time passes, as the real one does.
+            case "/job-status": .json(#"{"status": "in_progress", "eta_seconds": \#(eta.value - Int(Date().timeIntervalSince(started)))}"#)
+            default: .notFound
+            }
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            jobs.send(try niftiScan(), to: client, addons: [])
+            #expect(await waitUntil { jobs.jobs.first?.state == .inProgress && jobs.jobs.first?.secondsLeft != nil })
+            let changed = Shared(false)
+            withObservationTracking { _ = jobs.jobs } onChange: { changed.value = true }
+
+            let asked = statusRequests()
+            #expect(await waitUntil { statusRequests() >= asked + 5 })
+            #expect(!changed.value)
+
+            // An estimate far from the countdown replaces it.
+            eta.value = 120
+            #expect(await waitUntil { (jobs.jobs.first?.secondsLeft ?? 0) <= 120 })
+            #expect(changed.value)
+            stopFollowing(jobs)
+        }
     }
 
     @Test func anUploadTheServerRefusesFailsWithItsReason() async throws {
@@ -681,6 +713,7 @@ struct ServerJobsTests {
             let jobs = ServerJobs.forTest(store)
             let error = await #expect(throws: ServerError.self) { try await jobs.rename(done, to: "Liver") }
             #expect(error?.message == ServerJobs.goneMessage)
+            #expect(error?.code == ErrorCode.recordNotFound)
             try await jobs.deleteFromServer(other)
             #expect(!jobs.jobs.contains { $0.serverID == "srv2" })
             stopFollowing(jobs)
@@ -716,15 +749,25 @@ struct ServerJobsTests {
         }
     }
 
-    @Test func aTooLargeUploadSaysWhichLimit() async throws {
+    @Test(arguments: ["upload_too_large", "scan_too_large"])
+    func aTooLargeUploadSaysWhichLimit(code: String) async throws {
         try await PretendServer.run({ request in
-            request.url.path == "/new-job" ? .json(#"{"detail": "Over the 8 GB upload limit.", "code": "upload_too_large"}"#, status: 413) : .notFound
+            request.url.path == "/new-job" ? .json(#"{"detail": "Over the limit.", "code": "\#(code)"}"#, status: 413) : .notFound
         }) {
             let jobs = ServerJobs.forTest(store)
             jobs.send(try niftiScan(), to: client, addons: [])
             #expect(await waitUntil { jobs.jobs.first?.isActive == false })
-            #expect(jobs.jobs.first?.state == .failed("The scan is too large for this server. Over the 8 GB upload limit."))
+            #expect(jobs.jobs.first?.state == .failed("The scan is too large for this server. Over the limit."))
         }
+    }
+
+    @Test func addonsAreListedSeparatedBySemicolons() {
+        func job(_ addons: [ServerClient.Addon]) -> ServerJob {
+            ServerJob(id: UUID(), serverID: "srv1", server: PretendServer.address, scanName: "Scan", scanID: UUID(),
+                      addons: addons, sentAt: .now, state: .done)
+        }
+        #expect(job([.larynx, .headGlands]).addonList == "Larynx, hyoid and cartilages; Eyes, optic nerves, glands and cavities")
+        #expect(job([.kidney, .coronaryArteries]).addonList == "\(ServerClient.Addon.kidney.title); \(ServerClient.Addon.coronaryArteries.title) *")
     }
 
     @Test func namesAreCountedAsTheServerCountsThem() async throws {

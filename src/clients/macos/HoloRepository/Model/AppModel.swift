@@ -145,7 +145,7 @@ final class AppModel {
     /// The job a scan was already sent in to the server in Settings, unless it failed. Matched by the scan's
     /// id in the list of scans, or by what its files hold, so moving the files, or removing the scan and opening it
     /// again, doesn't lose the job. Each server keeps its own job: after a change of server the scan is sent
-    /// there, and changing back finds the first job again.
+    /// there, and changing back finds its job on the first server again.
     func existingJob(for scan: Scan) -> ServerJob? {
         newestJob(for: scan) { if case .failed = $0.state { false } else { true } }
     }
@@ -432,7 +432,7 @@ final class AppModel {
                 renamed()
             } catch is CancellationError {
                 // A newer name was asked for meanwhile: its own answer says how that went.
-            } catch let error as ServerError where error.message == ServerJobs.goneMessage {
+            } catch let error as ServerError where error.status == 404 && error.code == ErrorCode.recordNotFound {
                 // Deleted on the server: take it off the list, as when its results can't be shown.
                 dropGoneJob(job)
                 Self.tell(UserMessage(title: title, detail: error.message + " It has been taken off the list."), in: replyTarget)
