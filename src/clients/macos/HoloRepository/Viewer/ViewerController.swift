@@ -252,8 +252,8 @@ final class ViewerController {
     private(set) var hidesOrgansIn3D = false
     /// How solid each organ is in the 3D model, from 0 to 1. Organs not listed are solid.
     private(set) var organOpacity: [Int: Double] = [:]
-    /// The style of the model on screen; nil when the result has no model.
-    private(set) var shownMeshStyle: MeshStyle?
+    /// Whether the result has a 3D model on screen.
+    private(set) var showsMesh = false
     private(set) var labelOpacity = 0.5
     private(set) var meshOpacity = 1.0
     /// The organ picked in the list or clicked in the 3D model, highlighted in the list.
@@ -402,9 +402,8 @@ final class ViewerController {
         }
         status = .loading("Opening the results…")
         let client = ServerClient(baseURL: job.server)
-        // The textured model, or the coloured one for results that only have that.
         let mesh = job.shownMesh
-        shownMeshStyle = mesh?.style
+        showsMesh = mesh != nil
         var kinds = ["ct"]
         var sources = [client.fileURL(ct.id)]
         if let labels = job.labelsFile {
@@ -417,17 +416,15 @@ final class ViewerController {
         }
         if let mesh {
             kinds.append("mesh")
-            sources.append(client.fileURL(mesh.file.id))
-            // Only the textured model has a table of its organs.
-            if mesh.style == .textured, let parts = job.meshPartsFile {
+            sources.append(client.fileURL(mesh.id))
+            if let parts = job.meshPartsFile {
                 kinds.append("parts")
                 sources.append(client.fileURL(parts.id))
             }
         }
         let urls = fileServer.publish(sources).map(\.absoluteString)
-        call("return await window.holo.loadResult(id, files, style, options)",
+        call("return await window.holo.loadResult(id, files, options)",
              ["id": loadID, "files": Dictionary(uniqueKeysWithValues: zip(kinds, urls)),
-              "style": mesh?.style.rawValue ?? "",
               "options": ["labelOpacity": labelOpacity, "meshOpacity": meshOpacity, "cacheKey": Self.cacheKey(of: job)]],
              load: loadID)
     }
@@ -529,7 +526,7 @@ final class ViewerController {
         organOpacity = [:]
         selectedOrganID = nil
         hidesOrgansIn3D = false
-        shownMeshStyle = nil
+        showsMesh = false
     }
 
     /// Takes the previous scan off screen and shows that this one is being opened, while the app

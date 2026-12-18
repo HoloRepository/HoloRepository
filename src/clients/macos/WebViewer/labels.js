@@ -14,23 +14,13 @@ export function tissueOfEntry(entry) {
   return typeof tissue === 'string' && TISSUES.includes(tissue) ? tissue : 'other'
 }
 
-// Textured models: the average colour of each tissue's texture (textures/<tissue>.jpg).
-// Coloured models (older results): the server's flat colour per tissue (`TISSUES` in texturing.py).
+// The average colour of each tissue's texture in the textured model (textures/<tissue>.jpg).
 export const TISSUE_COLOURS = {
-  textured: {
-    liver: [130, 50, 38], spleen: [103, 35, 52], kidney: [131, 52, 39], pancreas: [178, 143, 106],
-    adrenal: [204, 144, 57], thyroid: [138, 57, 45], prostate: [184, 132, 115], gallbladder: [64, 94, 59],
-    heart: [121, 33, 37], muscle: [117, 34, 35], bone: [223, 212, 182], lung: [212, 139, 141],
-    gut: [198, 142, 128], bladder: [213, 171, 162], artery: [180, 65, 60], vein: [78, 67, 122],
-    nerve: [223, 209, 172], brain: [213, 178, 168], other: [189, 148, 134],
-  },
-  coloured: {
-    liver: [150, 60, 50], spleen: [130, 50, 70], kidney: [170, 80, 70], pancreas: [225, 185, 140],
-    adrenal: [215, 170, 80], thyroid: [160, 80, 65], prostate: [205, 160, 140], gallbladder: [95, 125, 65],
-    heart: [140, 50, 45], muscle: [180, 70, 70], bone: [230, 220, 195], lung: [225, 150, 160],
-    gut: [210, 150, 130], bladder: [225, 195, 185], artery: [185, 60, 58], vein: [80, 72, 135],
-    nerve: [235, 220, 175], brain: [215, 180, 175], other: [200, 170, 150],
-  },
+  liver: [130, 50, 38], spleen: [103, 35, 52], kidney: [131, 52, 39], pancreas: [178, 143, 106],
+  adrenal: [204, 144, 57], thyroid: [138, 57, 45], prostate: [184, 132, 115], gallbladder: [64, 94, 59],
+  heart: [121, 33, 37], muscle: [117, 34, 35], bone: [223, 212, 182], lung: [212, 139, 141],
+  gut: [198, 142, 128], bladder: [213, 171, 162], artery: [180, 65, 60], vein: [78, 67, 122],
+  nerve: [223, 209, 172], brain: [213, 178, 168], other: [189, 148, 134],
 }
 
 /** A label's entry: from the result's own label table when it has one, else from the app's copy of the names. */
@@ -44,9 +34,9 @@ export function labelName(entry, id) {
   return name.charAt(0).toUpperCase() + name.slice(1)
 }
 
-/** An organ's colour on the slices: its tissue's colour in the model on screen. */
-export function labelColour(entry, style) {
-  return (TISSUE_COLOURS[style] ?? TISSUE_COLOURS.textured)[tissueOfEntry(entry)]
+/** An organ's colour on the slices: its tissue's colour in the model. */
+export function labelColour(entry) {
+  return TISSUE_COLOURS[tissueOfEntry(entry)]
 }
 
 /** "Liver · 1,520 mL", as in the app's list; just the name when the server didn't measure it. */
@@ -70,10 +60,10 @@ export function readLabelTable(table) {
 /**
  * The organs in a label map: for each label id, its name, colour, the volume the server measured
  * (when its label table says), and a point inside it that "go to" moves the crosshair to (its
- * centre, or the nearest voxel of it for curved ones). `style` is the model's, for the colours. The names come
+ * centre, or the nearest voxel of it for curved ones). The names come
  * from the result's own label `table` when it has one, else from the app's copy of them (`bundled`).
  */
-export function findOrgans(vol, style, table, bundled) {
+export function findOrgans(vol, table, bundled) {
   const [, nx, ny, nz] = vol.hdr.dims
   const img = vol.img
   // One pass over every voxel (a big CT has over 100 million). Whole-number label maps (the server's) are
@@ -143,7 +133,7 @@ export function findOrgans(vol, style, table, bundled) {
       id,
       name: labelName(entry, id),
       parent: Number.isInteger(entry?.parent) ? entry.parent : null,
-      rgb: labelColour(entry, style),
+      rgb: labelColour(entry),
       tissue: tissueOfEntry(entry), // which group the app lists it in
       // Only the server's own measurement, from the result's label table; none for older servers.
       millilitres: Number.isFinite(table?.[id]?.ml) ? table[id].ml : null,

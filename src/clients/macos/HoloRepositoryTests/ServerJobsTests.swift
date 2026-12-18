@@ -1350,13 +1350,18 @@ struct ServerJobsTests {
         job.resultFiles.append(file("p", "mesh_parts"))
         #expect(job.meshPartsFile?.id == "p")
         job.resultFiles.removeLast()
-        #expect(job.meshFile(.coloured)?.id == "c")
-        #expect(job.shownMesh?.file.id == "x") // the textured model when there is one
-        #expect(job.shownMesh?.style == .textured)
-        job.resultFiles.removeLast()
-        #expect(job.shownMesh?.style == .coloured)
+        #expect(job.shownMesh?.id == "x")
         job.resultFiles = [file("c", "mz3")]
         #expect(job.shownMesh == nil) // a model without a style isn't shown
+    }
+
+    @Test func onlyTheTexturedMeshIsShown() {
+        var job = ServerJob.make(state: .done)
+        job.resultFiles = [ServerClient.FileRecord(id: "c", fileType: "mz3", meshStyle: "coloured"),
+                           ServerClient.FileRecord(id: "x", fileType: "mz3", meshStyle: "textured")]
+        #expect(job.shownMesh?.id == "x")
+        job.resultFiles.removeLast()
+        #expect(job.shownMesh == nil) // a coloured model alone isn't shown
     }
 }
 

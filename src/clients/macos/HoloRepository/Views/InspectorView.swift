@@ -310,7 +310,7 @@ private struct ResultViewSection: View {
 
     var body: some View {
         Section {
-            if viewer.shownMeshStyle != nil {
+            if viewer.showsMesh {
                 OpacitySlider(title: "Model opacity", value: Binding(get: { viewer.meshOpacity }, set: { viewer.setMeshOpacity($0) }))
                     .help("How see-through the 3D model is")
             }
@@ -331,7 +331,7 @@ private struct ResultViewSection: View {
         } header: {
             Text("View")
         } footer: {
-            Text(viewer.shownMeshStyle == nil
+            Text(!viewer.showsMesh
                  ? "The server made no 3D model for this scan."
                  : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model. Point at an organ to see its name; click one in the 3D model to find it in the list.")
                 .font(.caption2)

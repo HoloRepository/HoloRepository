@@ -348,8 +348,7 @@ async function runLoad(job, key, name, format, urls, names) {
 //
 // A finished server job: the CT as the server read it, its label map (one id per organ, on the same
 // grid), a label table with each organ's name and volume, and a 3D model of the organs. The server
-// writes the model in a coloured and a textured style; the app shows the textured one (older results
-// have only the coloured one). The app downloads them from the server into memory as the page asks;
+// writes the model in a textured style, which the app shows. The app downloads them from the server into memory as the page asks;
 // nothing is saved on this Mac.
 //
 // Slices show the CT with the labels over it, each organ in the colour it has in the model. The 3D view shows only
@@ -554,19 +553,16 @@ nv.drawMesh3D = (...args) => {
   nv.readyForSync = true
 }
 
-/** Shows a downloaded model in the given style, replacing the one on screen. */
-async function showMesh(buffer, style) {
+/** Shows a downloaded (textured) model, replacing the one on screen. */
+async function showMesh(buffer) {
   tissueShader ??= addTissueShader(nv)
   // NiiVue may keep the buffer it reads; the kept copy stays untouched.
-  const mesh = await NVMesh.readMesh(buffer.slice(0), `${style}.mz3`, nv.gl)
+  const mesh = await NVMesh.readMesh(buffer.slice(0), "textured.mz3", nv.gl)
   for (const old of [...nv.meshes]) nv.removeMesh(old)
-  tissueShader.setTextured(style === 'textured')
   nv.addMesh(mesh)
   nv.setMeshShader(mesh.id, tissueShader.index)
   applyMeshOpacity()
-  if (style === 'textured') {
-    tissueShader.loadTextures().catch((error) => log(`Tissue textures not loaded, so the model is drawn in flat colours: ${error}`))
-  }
+  tissueShader.loadTextures().catch((error) => log(`Tissue textures not loaded, so the model is drawn in flat colours: ${error}`))
 }
 
 // ---- The organ under the pointer -----------------------------------------
@@ -826,13 +822,12 @@ canvas.addEventListener('pointerup', (event) => {
 
 /**
  * Opens a server result. `files` holds the URLs to download: `ct`, and `labels`, `table` (the label
- * table), `mesh` and `parts` when the result has them; `style` is the mesh style `files.mesh` is in
- * (textured, or coloured for older results). `options` holds the overlay settings.
+ * table), `mesh` and `parts` when the result has them. `options` holds the overlay settings.
  */
-function loadResult(id, files, style, options) {
+function loadResult(id, files, options) {
   currentLoad = id
   stopConversion?.()
-  return enqueue(() => runResultLoad(loadJob(id), files, style, options))
+  return enqueue(() => runResultLoad(loadJob(id), files, options))
 }
 
 /**
@@ -875,7 +870,7 @@ async function downloadResult(files, job, report) {
   }
 }
 
-async function runResultLoad(job, files, style, options) {
+async function runResultLoad(job, files, options) {
   try {
     job.check()
     const started = performance.now()
@@ -928,9 +923,9 @@ async function runResultLoad(job, files, style, options) {
       meshOpacity: options.meshOpacity ?? 1,
       parts: null, // where each organ is in the model, so organs can be hidden and faded one by one in 3D
     }
-    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], style || 'textured', names, bundledLabels))
+    if (nv.volumes[1]) Object.assign(state.result, findOrgans(nv.volumes[1], names, bundledLabels))
     if (mesh) {
-      await showMesh(mesh, style)
+      await showMesh(mesh)
       job.check()
       const model = nv.meshes[0]
       if (parts && model && partsFit(parts, model.tris)) {
@@ -966,7 +961,7 @@ async function runResultLoad(job, files, style, options) {
     })
     reportWindow()
     nv.createOnLocationChange()
-    log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? `, ${style} model` : ''}${state.result.parts ? `, ${state.result.parts.length} organ parts` : ''}`)
+    log(`Loaded a server result in ${seconds}s: ${state.result.organs.length} structures${mesh ? ', textured model' : ''}${state.result.parts ? `, ${state.result.parts.length} organ parts` : ''}`)
   } catch (error) {
     if (error instanceof Superseded || job.id !== currentLoad) return
     job.send({ type: 'error', message: String(error?.message ?? error) })

@@ -180,8 +180,7 @@ struct ServerClientTests {
         job.resultFiles = records[0].files
         #expect(job.ctFile?.id == "f1")
         #expect(job.labelsFile?.id == "f2")
-        #expect(job.shownMesh?.file.id == "f3")
-        #expect(job.shownMesh?.style == .textured)
+        #expect(job.shownMesh?.id == "f3")
         #expect(job.labelTableFile == nil)
         #expect(job.hasResults)
     }

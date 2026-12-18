@@ -279,7 +279,7 @@ final class ViewerPageTests {
             let viewer = await makeViewer()
             viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("tab1", "label_table", nil), ("mesh1", "mz3", "textured")]))
             #expect(await loaded(viewer))
-            #expect(viewer.shownMeshStyle == .textured)
+            #expect(viewer.showsMesh)
             #expect(!viewer.hidesOrgansIn3D)
         }
         #expect(requests.contains { $0.url.path == "/files/mesh1" })
@@ -292,7 +292,7 @@ final class ViewerPageTests {
                 let viewer = await makeViewer()
                 viewer.loadResult(job())
                 #expect(await loaded(viewer))
-                #expect(viewer.shownMeshStyle == .textured)
+                #expect(viewer.showsMesh)
                 #expect(!viewer.hidesOrgansIn3D) // organs can't be hidden one by one in 3D
                 #expect(viewer.organs.count == 3)
             }
@@ -311,7 +311,7 @@ final class ViewerPageTests {
             #expect(viewer.organs.map(\.tissue) == ["artery", "liver", "spleen"])
             #expect(viewer.organs.map(\.millilitres) == [nil, 1520.5, 210])
             #expect(viewer.hidesOrgansIn3D)
-            #expect(viewer.shownMeshStyle == .textured)
+            #expect(viewer.showsMesh)
             #expect(viewer.looksLikeCT)
             #expect(viewer.loadedScan == nil)
 
@@ -389,21 +389,35 @@ final class ViewerPageTests {
             #expect(viewer.organs.map(\.name) == ["Aorta", "Liver", "Spleen"]) // from the app's copy of the names
             #expect(viewer.organs.allSatisfy { $0.millilitres == nil })
             #expect(!viewer.hidesOrgansIn3D)
-            #expect(viewer.shownMeshStyle == nil)
+            #expect(!viewer.showsMesh)
         }
     }
 
     @Test func aModelThatDoesNotMatchItsTableStillShows() async throws {
         let wrongTable: [String: PretendServer.Reply] = ["/files/abc-mesh_parts": .json(#"[{"label": 1, "first_face": 0, "face_count": 2}]"#)]
-        try await PretendServer.run(Self.result(files: wrongTable)) {
+        let requests = try await PretendServer.run(Self.result(files: wrongTable)) {
             let viewer = await makeViewer()
-            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("mesh1", "mz3", "coloured"),
-                                   ("abc-mesh_parts", "mesh_parts", nil)]))
+            viewer.loadResult(job())
             #expect(await loaded(viewer))
-            #expect(viewer.shownMeshStyle == .coloured)
+            #expect(viewer.showsMesh)
             #expect(!viewer.hidesOrgansIn3D) // organs can't be hidden one by one in 3D
             #expect(viewer.organs.count == 3)
         }
+        #expect(requests.contains { $0.url.path == "/files/abc-mesh_parts" }) // the table was read, and didn't match
+    }
+
+    @Test func aRecordWithOnlyAColouredMeshShowsNoMesh() async throws {
+        let requests = try await PretendServer.run(Self.result()) {
+            let viewer = await makeViewer()
+            viewer.loadResult(job([("ct1", "nifti", nil), ("lab1", "nifti_segmented", nil), ("tab1", "label_table", nil),
+                                   ("mesh1", "mz3", "coloured"), ("abc-mesh_parts", "mesh_parts", nil)]))
+            #expect(await loaded(viewer))
+            #expect(!viewer.showsMesh)
+            #expect(!viewer.hidesOrgansIn3D)
+            #expect(viewer.organs.count == 3) // the slices are shown
+            #expect(viewer.status == .ready)
+        }
+        #expect(!requests.contains { $0.url.path == "/files/mesh1" || $0.url.path == "/files/abc-mesh_parts" })
     }
 
     @Test func aResultTheServerNoLongerHasFails() async throws {
