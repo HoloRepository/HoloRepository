@@ -130,14 +130,28 @@ struct SendToServerSheet: View {
                 }
                 LabeledContent("Model", value: ServerJobs.modelTitle)
                 LabeledContent("Also find") {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(ServerClient.Addon.allCases) { addon in
-                            Toggle(addon.title, isOn: Binding(
-                                get: { addons.contains(addon) },
-                                set: { if $0 { addons.insert(addon) } else { addons.remove(addon) } }))
-                                .help(addon.help)
+                    // Twelve add-ons are tall, so they scroll instead of making the sheet huge.
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(ServerClient.Addon.Group.allCases, id: \.self) { group in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(group.title).font(.subheadline.weight(.semibold))
+                                    ForEach(ServerClient.Addon.allCases.filter { $0.group == group }) { addon in
+                                        Toggle(addon.needsLicence ? "\(addon.title) *" : addon.title, isOn: Binding(
+                                            get: { addons.contains(addon) },
+                                            set: { if $0 { addons.insert(addon) } else { addons.remove(addon) } }))
+                                            .help(addon.help)
+                                    }
+                                }
+                            }
+                            Text("* Needs a TotalSegmentator licence on the server. Without one it's skipped.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(height: 230)
                 }
             }
             .formStyle(.columns)

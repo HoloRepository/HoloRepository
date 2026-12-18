@@ -7,6 +7,45 @@ import Testing
 struct ServerClientTests {
     let client = ServerClient(baseURL: PretendServer.address)
 
+    // MARK: - Add-ons
+
+    private static let licenceAddons: Set<String> = ["heart_chambers", "coronary_arteries", "abdominal_arteries",
+                                                     "venous_sinuses", "brain_regions"]
+
+    @Test func theAddonsAreTheServersTwelve() {
+        #expect(ServerClient.Addon.allCases.map(\.rawValue) == [
+            "kidney", "liver", "heart_chambers", "lung_vessels", "airway_wall", "neck_vessels", "larynx",
+            "coronary_arteries", "abdominal_arteries", "venous_sinuses", "brain_regions", "head_glands"])
+        #expect(ServerClient.Addon.allCases.allSatisfy { !$0.title.isEmpty && !$0.help.isEmpty })
+        #expect(Set(ServerClient.Addon.allCases.map(\.title)).count == 12)
+    }
+
+    @Test func fiveAddonsNeedALicence() {
+        let needing = Set(ServerClient.Addon.allCases.filter(\.needsLicence).map(\.rawValue))
+        #expect(needing == Self.licenceAddons)
+    }
+
+    @Test func everyAddonIsInOneGroup() {
+        #expect(ServerClient.Addon.Group.allCases.map(\.title) == ["Blood vessels and heart", "Other structures"])
+        let grouped = ServerClient.Addon.Group.allCases.flatMap { group in ServerClient.Addon.allCases.filter { $0.group == group } }
+        #expect(Set(grouped).count == 12)
+        #expect(ServerClient.Addon.kidney.group == .structures)
+        #expect(ServerClient.Addon.liver.group == .circulatory)
+    }
+
+    @Test func aJobSavedWithTheOldTwoAddonsStillLoads() throws {
+        let job = ServerJob(id: UUID(), serverID: "job1", server: PretendServer.address, scanName: "Scan", scanID: UUID(),
+                            addons: [.kidney], sentAt: .now, state: .done)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        var saved = try #require(JSONSerialization.jsonObject(with: encoder.encode(job)) as? [String: Any])
+        saved["addons"] = ["kidney"]
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let loaded = try decoder.decode(ServerJob.self, from: JSONSerialization.data(withJSONObject: saved))
+        #expect(loaded.addons == [.kidney])
+    }
+
     // MARK: - Server addresses
 
     @Test func addressesAreTidiedUp() {

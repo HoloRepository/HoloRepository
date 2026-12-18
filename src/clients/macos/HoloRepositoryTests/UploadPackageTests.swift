@@ -47,6 +47,16 @@ struct UploadPackageTests {
         #expect(text.hasSuffix("\r\n--\(package.boundary)--\r\n"))
     }
 
+    @Test func everyAddonIsSentAsItsOwnField() throws {
+        let folder = try TestFolder()
+        let package = try UploadPackage.make(format: .dicom, files: try dicomFiles(in: folder), model: "m",
+                                             addons: [.kidney, .coronaryArteries, .headGlands])
+        let text = String(decoding: try body(of: package), as: UTF8.self)
+        #expect(text.components(separatedBy: "name=\"addons\"").count - 1 == 3)
+        #expect(text.contains("name=\"addons\"\r\n\r\ncoronary_arteries\r\n"))
+        #expect(text.contains("name=\"addons\"\r\n\r\nhead_glands\r\n"))
+    }
+
     @Test func theLengthWorkedOutFirstIsTheLengthSent() throws {
         let folder = try TestFolder()
         let dicom = try UploadPackage.make(format: .dicom, files: try dicomFiles(in: folder), model: "m", addons: [])
