@@ -16,7 +16,7 @@ The macOS app for HoloRepository. It opens CT scans (DICOM or NIfTI) and shows t
 - Open several windows, to look at two scans side by side.
 - Every scan you open stays under **Unsegmented Scans** until you segment it; then it's listed once, under **Segmented Scans**. The app remembers where each scan is and never copies it.
 - Send a CT scan to the HoloRepository server for segmentation, and follow its progress.
-- See the organs the server found: as a 3D model with tissue textures, and coloured in on the slices in the same colours. The organs are listed in groups (organs, vessels, bones and so on, with the vertebrae, ribs and lung lobes in their own groups). Find an organ or group, jump to an organ, hide it on the slices and in 3D, show it on its own, or make it see-through in 3D, one organ or a whole group at a time. Point at an organ to see its name, or click it in the 3D model to find it in the list.
+- See the organs the server found: as a 3D model with tissue textures, and coloured in on the slices in the same colours. The organs are listed in groups (organs, vessels, bones and so on, with the vertebrae, ribs and lung lobes in their own groups). Find an organ or group, jump to an organ, hide it on the slices and in 3D, show it on its own, or make it see-through in 3D, one organ or a whole group at a time. Point at an organ to see its name at the bottom of the view, or click it in the 3D model to find it in the list.
 - Rename a scan or any job: the name is the same everywhere the app shows it, and on the server. Remove a job from this Mac's list, or delete it from the server.
 - See at a glance whether the server answers: a dot with its name at the bottom of the sidebar.
 - Browse every finished job on the server, also ones sent from other computers, and open one in the app.
@@ -63,7 +63,7 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
    ![Sending a scan to the server](docs/screenshots/segment-sheet.jpg)
 
 4. The job appears under **Segmented Scans** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
-5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Point at an organ, on a slice or in the 3D model, to see its name next to the pointer (click it on a slice to see it in the status bar too). Click an organ in the 3D model to find it in the list on the right: its groups open, and it is highlighted.
+5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Point at an organ, on a slice or in the 3D model, to see its name at the bottom of the view the pointer is in (click it on a slice to see it in the status bar too). Click an organ in the 3D model to find it in the list on the right: its groups open, and it is highlighted.
 
 The dot at the bottom of the sidebar shows whether the server answers: green when it does, orange when it can't be reached (hover over it to see why), grey while the app checks. It's checked at launch, right after you change Settings and every 30 seconds. Click it to open Settings. With the address in Settings left empty, it says **No server set**; an address the app can't use is shown as you typed it.
 

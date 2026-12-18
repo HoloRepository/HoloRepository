@@ -333,7 +333,7 @@ private struct ResultViewSection: View {
         } footer: {
             Text(!viewer.showsMesh
                  ? "The server made no 3D model for this scan."
-                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model. Point at an organ to see its name; click one in the 3D model to find it in the list.")
+                 : "The 3D view shows the model; the slices show the scan with each organ in its colour from the model. Point at an organ to see its name at the bottom of the view; click one in the 3D model to find it in the list.")
                 .font(.caption2)
         }
     }

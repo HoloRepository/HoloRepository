@@ -8,6 +8,7 @@ import { Niivue, NVMesh, SLICE_TYPE, SHOW_RENDER, DRAG_MODE } from './vendor/nii
 import { Dcm2niix } from './vendor/dcm2niix/index.jpeg.js'
 import { addTissueShader } from './tissueShader.js'
 import { scanFileError, ReceivedBytes } from './downloads.js'
+import { tileAt, tipSpot } from './organTip.js'
 import { findOrgans, labelEntry, labelName, organTitle, readLabelTable } from './labels.js'
 import { KeptInMemory } from './memory.js'
 import { partCentre, partsFit, readMeshParts } from './meshParts.js'
@@ -562,7 +563,7 @@ async function showMesh(buffer) {
 
 // ---- The organ under the pointer -----------------------------------------
 //
-// In a server result, the organ under the pointer is named next to it: on the slices from the label map, in
+// In a server result, the organ under the pointer is named at the bottom of its view: on the slices from the label map, in
 // the 3D view from the model. Clicking an organ in the 3D view tells the app, which finds it in the list.
 // The 3D picking is the server viewer's (src/server/src/holo/viewer.py): the model is drawn again, off
 // screen, into a 3×3 pixel buffer round the pointer, with each pixel holding the vertex drawn there.
@@ -741,6 +742,7 @@ const organNameTip = document.getElementById('organ-name')
 // In the 3D view, finding the organ means drawing the model again and waiting for the graphics card to hand
 // back the pixels, so it's done once the pointer rests for a moment, not on every frame while it moves.
 const MODEL_HOVER_DELAY = 60 // ms
+const ORGAN_NAME_GAP = 6 // px above the bottom edge of the view
 let hoverEvent = null
 let hoverFrame = 0
 let hoverTimer = 0
@@ -752,13 +754,16 @@ function hideOrganName() {
   organNameTip.hidden = true
 }
 
-/** Below and right of the pointer, or on its other side near the window's edges. */
-function placeOrganName({ clientX, clientY }) {
-  const { offsetWidth: width, offsetHeight: height } = organNameTip
-  const left = clientX + 14 + width > innerWidth ? clientX - width - 8 : clientX + 14
-  const top = clientY + 18 + height > innerHeight ? clientY - height - 8 : clientY + 18
-  organNameTip.style.left = `${Math.max(left, 0)}px`
-  organNameTip.style.top = `${Math.max(top, 0)}px`
+/** Centred at the bottom of the view the pointer is in, just above its edge. */
+function placeOrganName(event) {
+  const [x, y] = canvasPoint(event)
+  const tile = tileAt(nv.screenSlices, x, y)
+  if (!tile) return false
+  const spot = tipSpot(tile, canvas.getBoundingClientRect(), canvas, innerHeight, ORGAN_NAME_GAP)
+  organNameTip.style.left = `${spot.x}px`
+  organNameTip.style.bottom = `${spot.bottom}px`
+  organNameTip.style.maxWidth = `${spot.maxWidth}px`
+  return true
 }
 
 function nameOrgan() {
@@ -768,9 +773,10 @@ function nameOrgan() {
     organNameTip.hidden = true
     return
   }
-  organNameTip.textContent = organTitleOf(label)
-  organNameTip.hidden = false
-  placeOrganName(hoverEvent)
+  const title = organTitleOf(label)
+  organNameTip.textContent = title
+  organNameTip.title = title // the whole name, when it is cut short to fit its view
+  organNameTip.hidden = !placeOrganName(hoverEvent)
 }
 
 /** Names the organ under the pointer: on a slice once per frame, in the 3D view once the pointer rests. */
@@ -781,7 +787,6 @@ function nameOrganSoon(event) {
     hoverFrame = 0
     clearTimeout(hoverTimer)
     hoverTimer = setTimeout(nameOrgan, MODEL_HOVER_DELAY)
-    if (!organNameTip.hidden) placeOrganName(event) // the name follows the pointer meanwhile
   } else if (!hoverFrame) {
     clearTimeout(hoverTimer)
     hoverTimer = 0

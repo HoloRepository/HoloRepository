@@ -16,7 +16,7 @@ The app is a SwiftUI app with a web page in the middle of each window. The page 
 | `AppModel` | `Model/` | One per window. What the window shows, opening files (each goes straight into the list, or to its results if it was segmented) and sending scans. |
 | `ViewerController` | `Viewer/` | One per window. Owns the window's web view and is the only code that talks to the page. |
 | `ViewerSchemeHandler` | `Viewer/` | Serves the page, and the scan's files, over a private `holo://` address. |
-| `viewer.js` | `WebViewer/` | The page's code: loads scans and results into NiiVue and does what the app asks. Its logic that needs no page or NiiVue is in small files beside it (`labels.js`, `memory.js`, `meshParts.js`, `readout.js`, `downloads.js`, `pageGuards.js`, `tools.js`), so it can be tested on its own. |
+| `viewer.js` | `WebViewer/` | The page's code: loads scans and results into NiiVue and does what the app asks. Its logic that needs no page or NiiVue is in small files beside it (`labels.js`, `memory.js`, `meshParts.js`, `organTip.js`, `readout.js`, `downloads.js`, `pageGuards.js`, `tools.js`), so it can be tested on its own. |
 | Views | `Views/` | Sidebar, toolbar, the panel on the right, the status bar, the Browse Server window, Settings, About and Help. |
 
 Each window has its own `AppModel` and `ViewerController`, and so its own web view: two windows can show two scans at once. The scan list and server jobs are shared, so a scan added or a job sent in one window shows in every window. When one window removes or renames something another shows, the other catches up (`AppModel.listsChanged`).

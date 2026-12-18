@@ -42,7 +42,7 @@ struct HelpView: View {
                     Tip("The dot at the bottom of the sidebar shows whether the server answers: **green** when it does, **orange** when it can't be reached, grey while it checks. Hover over it for the reason, or click it to change the server in Settings.")
                     Tip("Give a scan or a job your own name with **Rename…** in the sidebar. A scan and its jobs share one name, everywhere in the app and on the server; the scan's files keep theirs. A job not finished yet gets the name on the server when it's done. Names can be at most 100 characters.")
                     Tip("**Browse Server…** (⇧⌘B, or the button at the bottom of the sidebar) lists every finished job on the server in Settings, newest first. Search it (⌘F), then double-click a job to add it to Segmented Scans and open it.")
-                    Tip("**Point at an organ**, on a slice or in the 3D model, to see its name.")
+                    Tip("**Point at an organ**, on a slice or in the 3D model, to see its name at the bottom of the view.")
                     Tip("**Click an organ in the 3D model** to find it in the list on the right.")
                     Tip("In the list, click an organ to move the crosshair to it, untick it to hide it, and use its slider to make it see-through in 3D. Groups work the same way for everything in them. Right-click for **Show Only**.")
                 }
