@@ -68,7 +68,8 @@ struct ServerJobsTests {
             #expect(jobs.uploadsInProgress == 1)
             #expect(jobs.hasActiveJobs)
 
-            #expect(await waitUntil { jobs.jobs.first?.state == .inQueue })
+            // The upload's answer already makes it waiting: the first status check brings its place and time left.
+            #expect(await waitUntil { jobs.jobs.first?.state == .inQueue && jobs.jobs.first?.jobsAhead != nil })
             let waiting = try #require(jobs.jobs.first)
             #expect(waiting.serverID == "srv1")
             #expect(waiting.jobsAhead == 2)
@@ -107,6 +108,37 @@ struct ServerJobsTests {
         #expect(form.contains("nv-segment-ct"))
         #expect(form.contains("liver"))
         #expect(requests.filter { $0.url.path == "/new-job" }.count == 1)
+    }
+
+    /// The sidebar redraws its list whenever a job changes, and a redraw drops a drag that is under way there. So a
+    /// check whose answer changes nothing shown leaves the list alone: the time left counts down on its own.
+    @Test func checksThatChangeNothingShownLeaveTheListAlone() async throws {
+        let started = Date()
+        let eta = Shared(300)
+        try await PretendServer.run({ request in
+            switch request.url.path {
+            case "/new-job": .json(#"{"id": "srv1"}"#)
+            // The server counts down as the time passes, as the real one does.
+            case "/job-status": .json(#"{"status": "in_progress", "eta_seconds": \#(eta.value - Int(Date().timeIntervalSince(started)))}"#)
+            default: .notFound
+            }
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            jobs.send(try niftiScan(), to: client, addons: [])
+            #expect(await waitUntil { jobs.jobs.first?.state == .inProgress && jobs.jobs.first?.secondsLeft != nil })
+            let changed = Shared(false)
+            withObservationTracking { _ = jobs.jobs } onChange: { changed.value = true }
+
+            let asked = statusRequests()
+            #expect(await waitUntil { statusRequests() >= asked + 5 })
+            #expect(!changed.value)
+
+            // An estimate far from the countdown replaces it.
+            eta.value = 120
+            #expect(await waitUntil { (jobs.jobs.first?.secondsLeft ?? 0) <= 120 })
+            #expect(changed.value)
+            stopFollowing(jobs)
+        }
     }
 
     @Test func anUploadTheServerRefusesFailsWithItsReason() async throws {
@@ -315,7 +347,7 @@ struct ServerJobsTests {
         try save([ServerJob.make(serverID: "srv1", state: .inQueue), ServerJob.make(serverID: "srv2", state: .inQueue)])
         try await PretendServer.run({ request in
             switch request.url.query {
-            case "job_id=srv1": .json(#"{"detail": "No job srv1."}"#, status: 404)
+            case "job_id=srv1": .json(#"{"detail": "No job srv1.", "code": "job_not_found"}"#, status: 404)
             // Something else answering at the server's address: only a passing problem.
             default: .notFound
             }
@@ -654,7 +686,7 @@ struct ServerJobsTests {
         try save([done])
         try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
-            case ("PATCH", "/records/srv1"): .json(#"{"detail": "No record srv1."}"#, status: 404)
+            case ("PATCH", "/records/srv1"): .json(#"{"detail": "No record srv1.", "code": "record_not_found"}"#, status: 404)
             case ("GET", "/records"): .json("[]")
             default: .notFound
             }
@@ -664,6 +696,78 @@ struct ServerJobsTests {
             #expect(error?.message == "The server no longer has this job. It may have been deleted from another computer.")
             #expect(jobs.jobs.first?.name == nil)
         }
+    }
+
+    @Test func aGoneRecordIsToldByItsCodeNotItsWords() async throws {
+        let done = ServerJob.make(serverID: "srv1", state: .done, files: true)
+        let other = ServerJob.make(serverID: "srv2", state: .done, files: true)
+        try save([done, other])
+        try await PretendServer.run({ request in
+            switch (request.method, request.url.path) {
+            case ("PATCH", "/records/srv1"): .json(#"{"detail": "Record vanished", "code": "record_not_found"}"#, status: 404)
+            case ("DELETE", "/records/srv2"): .json(#"{"detail": "Record vanished", "code": "record_not_found"}"#, status: 404)
+            case ("GET", "/records"): .json("[]")
+            default: .notFound
+            }
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            let error = await #expect(throws: ServerError.self) { try await jobs.rename(done, to: "Liver") }
+            #expect(error?.message == ServerJobs.goneMessage)
+            #expect(error?.code == ErrorCode.recordNotFound)
+            try await jobs.deleteFromServer(other)
+            #expect(!jobs.jobs.contains { $0.serverID == "srv2" })
+            stopFollowing(jobs)
+        }
+    }
+
+    @Test func aJobGoneIsToldByItsCodeNotItsWords() async throws {
+        try save([ServerJob.make(serverID: "srv1", state: .inQueue)])
+        try await PretendServer.run({ _ in .json(#"{"detail": "Vanished", "code": "job_not_found"}"#, status: 404) }) {
+            let jobs = ServerJobs.forTest(store)
+            #expect(await waitUntil { jobs.jobs.first?.isActive == false })
+            #expect(jobs.jobs[0].state == .failed("The server no longer has this job. Its data may have been cleared."))
+        }
+    }
+
+    @Test func aNotFoundWithoutACodeDoesNotDropTheJob() async throws {
+        let done = ServerJob.make(serverID: "srv1", state: .done, files: true)
+        try save([done])
+        try await PretendServer.run({ request in
+            switch (request.method, request.url.path) {
+            case ("PATCH", "/records/srv1"), ("DELETE", "/records/srv1"): .json(#"{"detail": "No record srv1."}"#, status: 404)
+            case ("GET", "/records"): .json("[]")
+            default: .notFound
+            }
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            let error = await #expect(throws: ServerError.self) { try await jobs.rename(done, to: "Liver") }
+            #expect(error?.message == "No record srv1.")
+            let deleting = await #expect(throws: ServerError.self) { try await jobs.deleteFromServer(done) }
+            #expect(deleting?.message == "No record srv1.")
+            #expect(jobs.jobs.map(\.serverID) == ["srv1"])
+            stopFollowing(jobs)
+        }
+    }
+
+    @Test(arguments: ["upload_too_large", "scan_too_large"])
+    func aTooLargeUploadSaysWhichLimit(code: String) async throws {
+        try await PretendServer.run({ request in
+            request.url.path == "/new-job" ? .json(#"{"detail": "Over the limit.", "code": "\#(code)"}"#, status: 413) : .notFound
+        }) {
+            let jobs = ServerJobs.forTest(store)
+            jobs.send(try niftiScan(), to: client, addons: [])
+            #expect(await waitUntil { jobs.jobs.first?.isActive == false })
+            #expect(jobs.jobs.first?.state == .failed("The scan is too large for this server. Over the limit."))
+        }
+    }
+
+    @Test func addonsAreListedSeparatedBySemicolons() {
+        func job(_ addons: [ServerClient.Addon]) -> ServerJob {
+            ServerJob(id: UUID(), serverID: "srv1", server: PretendServer.address, scanName: "Scan", scanID: UUID(),
+                      addons: addons, sentAt: .now, state: .done)
+        }
+        #expect(job([.larynx, .headGlands]).addonList == "Larynx, hyoid and cartilages; Eyes, optic nerves, glands and cavities")
+        #expect(job([.kidney, .coronaryArteries]).addonList == "\(ServerClient.Addon.kidney.title); \(ServerClient.Addon.coronaryArteries.title) *")
     }
 
     @Test func namesAreCountedAsTheServerCountsThem() async throws {
@@ -755,7 +859,7 @@ struct ServerJobsTests {
         job.nameToSend = "Liver"
         try save([job])
         _ = try await PretendServer.run({ request in
-            request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1."}"#, status: 404) : .notFound
+            request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1.", "code": "job_not_found"}"#, status: 404) : .notFound
         }) {
             let jobs = ServerJobs.forTest(store)
             var changed: [(String, String?)] = []
@@ -798,7 +902,7 @@ struct ServerJobsTests {
         let requests = try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
             case ("DELETE", "/records/srv1"): .json("{}")
-            case ("DELETE", "/records/srv2"): .json(#"{"detail": "No record srv2."}"#, status: 404) // gone already
+            case ("DELETE", "/records/srv2"): .json(#"{"detail": "No record srv2.", "code": "record_not_found"}"#, status: 404) // gone already
             case ("DELETE", "/records/srv4"): .json(#"{"detail": "The disk is full."}"#, status: 500)
             case ("GET", "/job-status"): .json(#"{"status": "in_progress"}"#)
             case ("GET", "/records"): .json("[]")
@@ -994,6 +1098,66 @@ struct ServerJobsTests {
         jobs.fillContentIDs(from: [scan])
         #expect(jobs.jobs.map(\.scanContentID) == ["dicom:1.2:4", nil])
         #expect(try saved().map(\.scanContentID) == ["dicom:1.2:4", nil])
+    }
+
+    // MARK: - Order
+
+    @Test func aMovedJobKeepsItsPlaceAfterARestart() throws {
+        let first = ServerJob.make(serverID: "srv1", state: .failed("x"))
+        let second = ServerJob.make(serverID: "srv2", state: .failed("x"))
+        let third = ServerJob.make(serverID: "srv3", state: .failed("x"))
+        try save([first, second, third])
+        let jobs = ServerJobs.forTest(store)
+        jobs.move(fromOffsets: [0], toOffset: 3) // the first dragged to the bottom
+        #expect(jobs.jobs.map(\.id) == [second.id, third.id, first.id])
+        #expect(try saved().map(\.id) == [second.id, third.id, first.id])
+        #expect(ServerJobs.forTest(store).jobs.map(\.id) == [second.id, third.id, first.id])
+        jobs.move(fromOffsets: [1, 2], toOffset: 0) // two at once, to the top
+        #expect(ServerJobs.forTest(store).jobs.map(\.id) == [third.id, first.id, second.id])
+    }
+
+    @Test func droppingAJobWhereItWasChangesNothing() throws {
+        try save([.make(serverID: "srv1", state: .failed("x")), .make(serverID: "srv2", state: .failed("x"))])
+        let jobs = ServerJobs.forTest(store)
+        let before = jobs.jobs.map(\.id)
+        let file = try Data(contentsOf: store)
+        jobs.move(fromOffsets: [0], toOffset: 0)
+        jobs.move(fromOffsets: [0], toOffset: 1)
+        jobs.move(fromOffsets: [], toOffset: 2)
+        #expect(jobs.jobs.map(\.id) == before)
+        #expect(try Data(contentsOf: store) == file) // not saved again
+    }
+
+    @Test func aNewJobGoesOnTopOfAMovedList() throws {
+        let mine = ServerJob.make(serverID: "srv1", state: .done, files: true)
+        let failed = ServerJob.make(serverID: "srv2", state: .failed("x"))
+        try save([mine, failed])
+        let jobs = ServerJobs.forTest(store)
+        jobs.move(fromOffsets: [0], toOffset: 2)
+        #expect(jobs.jobs.map(\.id) == [failed.id, mine.id])
+        // One from Browse Server.
+        let added = try #require(jobs.add(try record("srv3"), on: PretendServer.address))
+        #expect(jobs.jobs.map(\.id) == [added.id, failed.id, mine.id])
+        // One taken off the list and brought back from the server goes on top, not back where it was.
+        jobs.removeFromList(mine)
+        let back = try #require(jobs.add(try record("srv1"), on: PretendServer.address))
+        #expect(jobs.jobs.map(\.id) == [back.id, added.id, failed.id])
+        #expect(ServerJobs.forTest(store).jobs.map(\.id) == [back.id, added.id, failed.id])
+    }
+
+    @Test func aListSavedBeforeJobsCouldBeMovedLoadsInItsOrder() throws {
+        let jobs = [ServerJob.make(serverID: "srv1", state: .failed("x")), .make(serverID: "srv2", state: .failed("x")),
+                    .make(serverID: "srv3", state: .failed("x"))]
+        try save(jobs)
+        let keys = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+            .reduce(into: Set<String>()) { $0.formUnion($1.keys) }
+        let list = ServerJobs.forTest(store)
+        #expect(list.jobs.map(\.id) == jobs.map(\.id))
+        // A move saves nothing new with each job, so an older version still reads the list.
+        list.move(fromOffsets: [2], toOffset: 0)
+        let written = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        #expect(written.reduce(into: Set<String>()) { $0.formUnion($1.keys) } == keys)
+        #expect(written.map { $0["serverID"] as? String } == ["srv3", "srv1", "srv2"])
     }
 
     // MARK: - One job
@@ -1285,13 +1449,22 @@ struct ServerJobsTests {
         var job = ServerJob.make(state: .done)
         job.resultFiles = [file("t", "label_table"), file("c", "mz3", "coloured"), file("x", "mz3", "textured")]
         #expect(job.labelTableFile?.id == "t")
-        #expect(job.meshFile(.coloured)?.id == "c")
-        #expect(job.shownMesh?.file.id == "x") // the textured model when there is one
-        #expect(job.shownMesh?.style == .textured)
+        #expect(job.meshPartsFile == nil)
+        job.resultFiles.append(file("p", "mesh_parts"))
+        #expect(job.meshPartsFile?.id == "p")
         job.resultFiles.removeLast()
-        #expect(job.shownMesh?.style == .coloured)
+        #expect(job.shownMesh?.id == "x")
         job.resultFiles = [file("c", "mz3")]
         #expect(job.shownMesh == nil) // a model without a style isn't shown
+    }
+
+    @Test func onlyTheTexturedMeshIsShown() {
+        var job = ServerJob.make(state: .done)
+        job.resultFiles = [ServerClient.FileRecord(id: "c", fileType: "mz3", meshStyle: "coloured"),
+                           ServerClient.FileRecord(id: "x", fileType: "mz3", meshStyle: "textured")]
+        #expect(job.shownMesh?.id == "x")
+        job.resultFiles.removeLast()
+        #expect(job.shownMesh == nil) // a coloured model alone isn't shown
     }
 }
 

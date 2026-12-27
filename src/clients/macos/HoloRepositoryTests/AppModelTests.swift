@@ -166,6 +166,60 @@ final class AppModelTests {
         #expect(model.unsegmentedScans.map(\.id) == model.recents.scans.map(\.id))
     }
 
+    @Test func movingScansInOneSectionNeverMovesTheOther() async throws {
+        let chest = try dicomScan("Chest", series: "1.1")
+        let liver = try dicomScan("Liver", series: "1.2")
+        let head = try dicomScan("Head", series: "1.3")
+        let lung = try dicomScan("Lung", series: "1.4")
+        let jobs = [
+            ServerJob.make(serverID: "a", state: .done, files: true, for: liver),
+            ServerJob.make(serverID: "b", state: .done, files: true, for: lung, server: other),
+            ServerJob.make(serverID: "c", state: .failed("No CT"), for: head),
+        ]
+        let model = try await makeModel(jobs: jobs)
+        model.addAllToRecents([chest, liver, head, lung])
+        #expect(model.recents.scans.map(\.id) == [lung.id, head.id, liver.id, chest.id])
+        #expect(model.unsegmentedScans.map(\.id) == [lung.id, head.id, chest.id])
+
+        // Chest dragged to the top of Unsegmented Scans: the segmented Liver isn't listed there, and stays so.
+        model.moveUnsegmentedScans(fromOffsets: [2], toOffset: 0)
+        #expect(model.unsegmentedScans.map(\.id) == [chest.id, lung.id, head.id])
+        #expect(model.serverJobs.jobs.map(\.id) == jobs.map(\.id))
+        #expect(model.segmentedJob(for: liver)?.serverID == "a")
+        // With the other server chosen in Settings, Liver is listed where it was among the others.
+        model.serverAddress = { self.other.absoluteString }
+        #expect(model.unsegmentedScans.map(\.id) == [chest.id, liver.id, head.id])
+        model.serverAddress = { PretendServer.address.absoluteString }
+
+        // A job dragged under Segmented Scans: no scan moves.
+        model.serverJobs.move(fromOffsets: [0], toOffset: 3)
+        #expect(model.serverJobs.jobs.map(\.serverID) == ["b", "c", "a"])
+        #expect(model.unsegmentedScans.map(\.id) == [chest.id, lung.id, head.id])
+        #expect(model.recents.scans.map(\.id) == [chest.id, lung.id, liver.id, head.id])
+
+        // Chest dragged to the bottom, past the hidden Liver: Liver keeps its place.
+        model.moveUnsegmentedScans(fromOffsets: [0], toOffset: 3)
+        #expect(model.unsegmentedScans.map(\.id) == [lung.id, head.id, chest.id])
+        #expect(model.recents.scans.map(\.id) == [lung.id, head.id, liver.id, chest.id])
+    }
+
+    @Test func aScanOpensItsNewestJobWhateverTheOrder() async throws {
+        let chest = try dicomScan("Chest", series: "1.1")
+        func job(_ serverID: String, sent: Date) -> ServerJob {
+            ServerJob(id: UUID(), serverID: serverID, server: PretendServer.address, scanName: chest.name, scanID: chest.id,
+                      scanContentID: chest.contentID, addons: [], sentAt: sent, state: .done,
+                      resultFiles: [ServerClient.FileRecord(id: "ct1", fileType: "nifti", meshStyle: nil)])
+        }
+        let model = try await makeModel(jobs: [job("new", sent: .now), job("old", sent: .now - 3600)])
+        model.addAllToRecents([chest])
+        #expect(model.segmentedJob(for: chest)?.serverID == "new")
+        // The older job dragged above the newer one.
+        model.serverJobs.move(fromOffsets: [1], toOffset: 0)
+        #expect(model.serverJobs.jobs.map(\.serverID) == ["old", "new"])
+        #expect(model.segmentedJob(for: chest)?.serverID == "new")
+        #expect(model.existingJob(for: chest)?.serverID == "new")
+    }
+
     // MARK: - Segmenting the selected scan
 
     @Test func segmentingAScanNotSentYetAsksHowToSendIt() async throws {
@@ -713,7 +767,7 @@ final class AppModelTests {
         let job = ServerJob.make(state: .done, files: true, for: chest)
         try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
-            case ("PATCH", _): .json(#"{"detail": "No record srv1."}"#, status: 404)
+            case ("PATCH", _): .json(#"{"detail": "No record srv1.", "code": "record_not_found"}"#, status: 404)
             case ("GET", "/records"): .json("[]")
             default: .notFound
             }
@@ -940,7 +994,7 @@ final class AppModelTests {
         try await PretendServer.run({ request in
             switch (request.method, request.url.path) {
             case ("GET", "/records"): .json("[]")
-            case ("PATCH", _): .json(#"{"detail": "No record srv2."}"#, status: 404)
+            case ("PATCH", _): .json(#"{"detail": "No record srv2.", "code": "record_not_found"}"#, status: 404)
             default: .notFound
             }
         }) {
@@ -963,7 +1017,7 @@ final class AppModelTests {
         let deleted = Shared(false)
         try await PretendServer.run({ request in
             guard deleted.value else { return .json(#"{"detail": "Busy"}"#, status: 503) }
-            return request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1."}"#, status: 404) : .notFound
+            return request.url.path == "/job-status" ? .json(#"{"detail": "No job srv1.", "code": "job_not_found"}"#, status: 404) : .notFound
         }) {
             let model = try await makeModel(jobs: [job])
             let before = AppModel.frontmost

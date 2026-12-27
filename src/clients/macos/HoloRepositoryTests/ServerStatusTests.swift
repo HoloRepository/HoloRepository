@@ -88,6 +88,33 @@ struct ServerStatusTests {
         }
     }
 
+    @Test func settingsTestConnectionShowsOnTheDotToo() async throws {
+        try await PretendServer.run({ _ in .json(Self.openAPI, delay: 0.5) }) {
+            let status = ServerStatus()
+            let address = PretendServer.address.absoluteString
+            status.address = { address }
+            // An answer about another address isn't about the server in Settings.
+            status.record(.connected, for: Self.offServer)
+            #expect(status.state == .checking)
+
+            // Settings answers while the dot's own check is on its way: the newer answer stays.
+            let own = Task { await status.checkNow() }
+            try await Task.sleep(for: .milliseconds(100))
+            status.record(.unreachable("Settings couldn't reach it"), for: address)
+            #expect(status.state == .unreachable("Settings couldn't reach it"))
+            await own.value
+            #expect(status.state == .unreachable("Settings couldn't reach it"))
+
+            status.record(.connected, for: address)
+            #expect(status.state == .connected)
+        }
+        // With no address set, Settings tests the server on this Mac.
+        let status = ServerStatus()
+        status.address = { nil }
+        status.record(.connected, for: ServerClient.defaultAddress)
+        #expect(status.state == .connected && status.serverName == "This Mac")
+    }
+
     @Test func aCancelledCheckSaysNothing() async throws {
         try await PretendServer.run({ _ in .json(Self.openAPI, delay: 0.5) }) {
             let status = ServerStatus()

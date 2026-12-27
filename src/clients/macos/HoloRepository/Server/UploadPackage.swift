@@ -28,6 +28,11 @@ nonisolated struct UploadPackage: Sendable {
         let size: Int64
     }
 
+    /// The most files one ZIP can hold: in the classic format, 65,535 means "see the larger record" to some readers.
+    /// The server has its own limit, which can be set on it, so only the server knows it: it refuses more with
+    /// `upload_too_large`.
+    static let maxFiles = 65_534
+
     /// Temporary files earlier versions of the app wrote while sending, removed at launch.
     static let filePrefix = "holo-upload-"
 
@@ -61,7 +66,9 @@ nonisolated struct UploadPackage: Sendable {
             fileName = "scan.zip"
             contentType = "application/zip"
             guard !files.isEmpty else { throw ServerError("The scan has no files to send.") }
-            guard files.count < 0xFFFF else { throw ServerError("The scan has too many files to send in one piece (65,535 or more).") }
+            guard files.count <= Self.maxFiles else {
+                throw ServerError("The scan has \(files.count.formatted()) files, more than fit in one upload (\(maxFiles.formatted())). Choose a folder with only the series you want segmented.")
+            }
             body = .zip(try files.enumerated().map { index, file in
                 // Numbered names: slices from different folders can share a file name.
                 ZipEntry(url: file, name: Data((String(format: "%05d", index + 1) + ".dcm").utf8), size: try size(of: file))

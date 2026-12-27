@@ -47,6 +47,16 @@ struct UploadPackageTests {
         #expect(text.hasSuffix("\r\n--\(package.boundary)--\r\n"))
     }
 
+    @Test func everyAddonIsSentAsItsOwnField() throws {
+        let folder = try TestFolder()
+        let package = try UploadPackage.make(format: .dicom, files: try dicomFiles(in: folder), model: "m",
+                                             addons: [.kidney, .coronaryArteries, .headGlands])
+        let text = String(decoding: try body(of: package), as: UTF8.self)
+        #expect(text.components(separatedBy: "name=\"addons\"").count - 1 == 3)
+        #expect(text.contains("name=\"addons\"\r\n\r\ncoronary_arteries\r\n"))
+        #expect(text.contains("name=\"addons\"\r\n\r\nhead_glands\r\n"))
+    }
+
     @Test func theLengthWorkedOutFirstIsTheLengthSent() throws {
         let folder = try TestFolder()
         let dicom = try UploadPackage.make(format: .dicom, files: try dicomFiles(in: folder), model: "m", addons: [])
@@ -132,7 +142,15 @@ struct UploadPackageTests {
         // 65,535 is already too many: in a ZIP's last record, it means "see the larger record" to some readers.
         let files = (0..<65_535).map { URL(fileURLWithPath: "/nowhere/\($0).dcm") } // counted before they are read
         let error = #expect(throws: ServerError.self) { try UploadPackage.make(format: .dicom, files: files, model: "m", addons: []) }
-        #expect(error?.message == "The scan has too many files to send in one piece (65,535 or more).")
+        #expect(error?.message == "The scan has 65,535 files, more than fit in one upload (65,534). Choose a folder with only the series you want segmented.")
+        #expect(error?.code == nil) // it says what's wrong on its own, without "too large for this server" before it
+
+        // One fewer is allowed, though it is over the server's default limit: a server can be set to take more, so it
+        // is left to the server to refuse. These fail only because they don't exist.
+        let allowed = #expect(throws: ServerError.self) {
+            try UploadPackage.make(format: .dicom, files: Array(files.dropLast()), model: "m", addons: [])
+        }
+        #expect(allowed?.message.hasPrefix("Couldn't read the scan's files") == true)
     }
 
     // MARK: - The ZIP

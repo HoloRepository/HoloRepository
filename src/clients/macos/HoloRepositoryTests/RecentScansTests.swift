@@ -135,6 +135,89 @@ struct RecentScansTests {
         #expect(RecentScans(storeURL: store).scans.isEmpty)
     }
 
+    // MARK: - Order
+
+    /// Three scans, added Chest, then Head, then Liver, so listed Liver, Head, Chest.
+    private func threeScans(in list: RecentScans) throws -> (chest: Scan, head: Scan, liver: Scan) {
+        let chest = try list.add(try dicomScan(in: "Chest", series: "1.1"))
+        let head = try list.add(try dicomScan(in: "Head", series: "1.2"))
+        let liver = try list.add(try dicomScan(in: "Liver", series: "1.3"))
+        return (chest, head, liver)
+    }
+
+    @Test func aNewScanGoesOnTop() throws {
+        let list = RecentScans(storeURL: store)
+        let (chest, head, liver) = try threeScans(in: list)
+        #expect(list.scans.map(\.id) == [liver.id, head.id, chest.id])
+        // Also after the user has put them in an order of their own.
+        list.move(list.scans.map(\.id), fromOffsets: [0], toOffset: 3)
+        let lung = try list.add(try dicomScan(in: "Lung", series: "1.4"))
+        #expect(list.scans.map(\.id) == [lung.id, head.id, chest.id, liver.id])
+    }
+
+    @Test func aMovedScanKeepsItsPlaceAfterARestart() throws {
+        let list = RecentScans(storeURL: store)
+        let (chest, head, liver) = try threeScans(in: list)
+        list.move(list.scans.map(\.id), fromOffsets: [2], toOffset: 0) // Chest dragged to the top
+        #expect(list.scans.map(\.id) == [chest.id, liver.id, head.id])
+        #expect(RecentScans(storeURL: store).scans.map(\.id) == [chest.id, liver.id, head.id])
+        list.move(list.scans.map(\.id), fromOffsets: [0, 1], toOffset: 3) // two at once, to the bottom
+        #expect(list.scans.map(\.id) == [head.id, chest.id, liver.id])
+        #expect(RecentScans(storeURL: store).scans.map(\.id) == [head.id, chest.id, liver.id])
+    }
+
+    @Test func movingAmongTheShownScansLeavesTheOthersWhereTheyAre() throws {
+        let list = RecentScans(storeURL: store)
+        let (chest, head, liver) = try threeScans(in: list)
+        // Head isn't shown (it is listed as its job): Chest goes above Liver, and Head stays second.
+        list.move([liver.id, chest.id], fromOffsets: [1], toOffset: 0)
+        #expect(list.scans.map(\.id) == [chest.id, head.id, liver.id])
+        #expect(RecentScans(storeURL: store).scans.map(\.id) == [chest.id, head.id, liver.id])
+        // And back down, past Head again: Head still stays second.
+        list.move([chest.id, liver.id], fromOffsets: [0], toOffset: 2)
+        #expect(list.scans.map(\.id) == [liver.id, head.id, chest.id])
+        #expect(RecentScans(storeURL: store).scans.map(\.id) == [liver.id, head.id, chest.id])
+    }
+
+    @Test func aScanDraggedDownPastHiddenOnesLandsAmongTheShown() throws {
+        let list = RecentScans(storeURL: store)
+        let (chest, head, liver) = try threeScans(in: list)
+        let lung = try list.add(try dicomScan(in: "Lung", series: "1.4"))
+        // Listed Lung, Liver, Head, Chest; Liver and Head aren't shown. Lung dragged below Chest.
+        list.move([lung.id, chest.id], fromOffsets: [0], toOffset: 2)
+        #expect(list.scans.map(\.id) == [chest.id, liver.id, head.id, lung.id])
+        #expect(RecentScans(storeURL: store).scans.map(\.id) == [chest.id, liver.id, head.id, lung.id])
+    }
+
+    @Test func droppingAScanWhereItWasChangesNothing() throws {
+        let list = RecentScans(storeURL: store)
+        let (chest, head, liver) = try threeScans(in: list)
+        let before = try Data(contentsOf: store)
+        list.move(list.scans.map(\.id), fromOffsets: [1], toOffset: 1)
+        list.move(list.scans.map(\.id), fromOffsets: [1], toOffset: 2)
+        list.move([], fromOffsets: [0], toOffset: 1) // nothing shown
+        #expect(list.scans.map(\.id) == [liver.id, head.id, chest.id])
+        #expect(try Data(contentsOf: store) == before)
+    }
+
+    @Test func aListSavedBeforeScansCouldBeMovedLoadsInItsOrder() throws {
+        let list = RecentScans(storeURL: store)
+        let (chest, head, liver) = try threeScans(in: list)
+        let keys = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]]).reduce(into: Set<String>()) { $0.formUnion($1.keys) }
+        // An older version saved them in this order.
+        var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        entries.swapAt(0, 2)
+        try JSONSerialization.data(withJSONObject: entries).write(to: store)
+
+        let reopened = RecentScans(storeURL: store)
+        #expect(reopened.scans.map(\.id) == [chest.id, head.id, liver.id])
+        // A move saves nothing new with each scan, so an older version still reads the list.
+        reopened.move(reopened.scans.map(\.id), fromOffsets: [0], toOffset: 3)
+        let written = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: store)) as? [[String: Any]])
+        #expect(written.reduce(into: Set<String>()) { $0.formUnion($1.keys) } == keys)
+        #expect(written.compactMap { $0["id"] as? String } == [head.id, liver.id, chest.id].map(\.uuidString))
+    }
+
     // MARK: - Moved files
 
     @Test func movedFilesAreFollowed() throws {

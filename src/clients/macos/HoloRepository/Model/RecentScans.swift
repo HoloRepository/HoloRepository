@@ -204,6 +204,14 @@ final class RecentScans {
         try? persist()
     }
 
+    /// Puts scans the user dragged in the sidebar in their new place, and saves the list once. `shown` are the
+    /// scans the sidebar lists, which `offsets` and `destination` count; the others (segmented ones) keep their places.
+    func move(_ shown: [Scan.ID], fromOffsets offsets: IndexSet, toOffset destination: Int) {
+        guard let moved = scans.moving(shown, fromOffsets: offsets, toOffset: destination) else { return }
+        scans = moved
+        try? persist()
+    }
+
     /// Gives a scan a name of the user's (`nameChosen`). The same name again changes nothing, unless `choosing`
     /// (the user gave its job that name): then the name the app made up becomes theirs.
     func rename(_ scan: Scan, to newName: String, choosing: Bool = false) {
