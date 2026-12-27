@@ -63,7 +63,7 @@ The organs are found by the team's HoloRepository server (`src/server` in this r
 
    ![Sending a scan to the server](docs/screenshots/segment-sheet.jpg)
 
-   A DICOM folder of more than 50,000 files isn't sent: the server would refuse it after the whole upload. Choose a folder with only the series you want segmented.
+   A DICOM folder of more than 65,534 files isn't sent, as it doesn't fit in one upload. The server has its own limit too (50,000 files unless it is set otherwise), and says so after the upload. Choose a folder with only the series you want segmented.
 
 4. The job appears under **Segmented Scans** in the sidebar, with its place in the queue and the time left. You can keep working meanwhile, or quit: the app checks on the job again next time.
 5. When it's done, select the job to see the results. The 3D view shows the server's 3D model of the organs, and the slices show the scan with each organ coloured in, in the same colour as in the model. Point at an organ, on a slice or in the 3D model, to see its name at the bottom of the view the pointer is in (click it on a slice to see it in the status bar too). The name goes when the view changes under a resting pointer (Reset, Look from, another layout, or hiding, fading or going to an organ), and comes back when you move the pointer. Click an organ in the 3D model to find it in the list on the right: its groups open, and it is highlighted.
@@ -170,7 +170,7 @@ They check:
 - scan names: only a name you chose is sent to the server, once, after the job finishes, and is tried again when the server is down;
 - the server status dot: connected, can't be reached (with the reason) and checking, checks after Settings change, and Settings' Test Connection showing on it;
 - Browse Server…: the list of jobs on the server, which have results to open, search, and adding a job to Segmented Scans;
-- the upload: the form, a DICOM folder over the server's 50,000 files refused before it is sent, and the ZIP of DICOM files, which Python's `zipfile` (what the server uses) must open with every file's bytes unchanged;
+- the upload: the form, a DICOM folder with too many files for one ZIP refused before it is sent, and the ZIP of DICOM files, which Python's `zipfile` (what the server uses) must open with every file's bytes unchanged;
 - what each window does: opening scans (one, several, dropped, moved, gone), which scans can be segmented, removing jobs from the list or the server, and renaming, with a scan and its jobs sharing one name;
 - the viewer page itself, run in a hidden web view: opening NIfTI and DICOM scans, server results and their organs, the view controls, Pan in 3D, finding the organ under the pointer and naming it, not keeping files already closed, drag and drop, the page stopping while it opens a scan, losing its drawing, and never being reloaded;
 - the files the page reads, and that it can't read anything outside its own folder;
